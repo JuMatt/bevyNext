@@ -73,7 +73,7 @@ use bevy_render::{
 use bevy_shader::load_shader_library;
 use bevy_transform::components::Transform;
 use derive_more::From;
-use tracing::error;
+use tracing::{error, info};
 
 /// Provides a plugin for rendering large amounts of high-poly 3d meshes using an efficient GPU-driven method. See also [`MeshletMesh`].
 ///
@@ -91,7 +91,9 @@ use tracing::error;
 /// * Requires preprocessing meshes. See [`MeshletMesh`] for details.
 /// * Limitations on the kinds of materials you can use. See [`MeshletMesh`] for details.
 ///
-/// This plugin requires a fairly recent GPU that supports [`WgpuFeatures::TEXTURE_INT64_ATOMIC`].
+/// This plugin requires a fairly recent GPU that supports [`WgpuFeatures::TEXTURE_INT64_ATOMIC`],
+/// or failing that [`WgpuFeatures::SHADER_INT64_ATOMIC_MIN_MAX`], in which case the visibility
+/// buffer is a storage buffer instead of a texture (for example on Apple M2-class GPUs).
 ///
 /// This plugin currently works only on the Vulkan and Metal backends.
 ///
@@ -116,14 +118,26 @@ pub struct MeshletPlugin {
 }
 
 impl MeshletPlugin {
-    /// [`WgpuFeatures`] required for this plugin to function.
+    /// [`WgpuFeatures`] required for this plugin to function, in addition to one of
+    /// [`MeshletPlugin::visibility_buffer_wgpu_features`].
     pub fn required_wgpu_features() -> WgpuFeatures {
-        WgpuFeatures::TEXTURE_INT64_ATOMIC
-            | WgpuFeatures::TEXTURE_ATOMIC
+        WgpuFeatures::TEXTURE_ATOMIC
             | WgpuFeatures::SHADER_INT64
             | WgpuFeatures::SUBGROUP
             | WgpuFeatures::DEPTH_CLIP_CONTROL
             | WgpuFeatures::IMMEDIATES
+    }
+
+    /// [`WgpuFeatures`] that can each back the 64-bit visibility buffer. At least one is required.
+    ///
+    /// [`WgpuFeatures::TEXTURE_INT64_ATOMIC`] is preferred. Without it, the visibility buffer is a
+    /// storage buffer written with 64-bit atomic max, which only needs
+    /// [`WgpuFeatures::SHADER_INT64_ATOMIC_MIN_MAX`] (available on e.g. Apple M2-class GPUs).
+    pub fn visibility_buffer_wgpu_features() -> [WgpuFeatures; 2] {
+        [
+            WgpuFeatures::TEXTURE_INT64_ATOMIC,
+            WgpuFeatures::SHADER_INT64_ATOMIC_MIN_MAX,
+        ]
     }
 }
 
@@ -222,6 +236,22 @@ fn check_meshlet_features(render_device: Res<RenderDevice>) {
             MeshletPlugin::required_wgpu_features().difference(features)
         );
         std::process::exit(1);
+    }
+    if !MeshletPlugin::visibility_buffer_wgpu_features()
+        .iter()
+        .any(|feature| features.contains(*feature))
+    {
+        error!(
+            "MeshletPlugin can't be used. GPU supports neither {:?} nor {:?}.",
+            WgpuFeatures::TEXTURE_INT64_ATOMIC,
+            WgpuFeatures::SHADER_INT64_ATOMIC_MIN_MAX,
+        );
+        std::process::exit(1);
+    }
+    if !features.contains(WgpuFeatures::TEXTURE_INT64_ATOMIC) {
+        info!(
+            "MeshletPlugin: no 64-bit texture atomics, using a storage-buffer visibility buffer."
+        );
     }
 }
 

@@ -1,5 +1,7 @@
 //! Compute shader for rasterizing small clusters into a visibility buffer.
 
+@if(MESHLET_VISIBILITY_BUFFER_STORAGE)
+import package::meshlet::bindings::meshlet_visibility_buffer_atomic_max;
 import package::{
     meshlet::bindings::{
         meshlet_cluster_meshlet_ids,
@@ -173,6 +175,9 @@ fn write_visibility_buffer_pixel(x: f32, y: f32, z: f32, packed_ids: u32) {
     let visibility = (u64(depth) << 32u) | u64(packed_ids);
     @else
     let visibility = depth;
+    @if(MESHLET_VISIBILITY_BUFFER_STORAGE)
+    meshlet_visibility_buffer_atomic_max(vec2(u32(x), u32(y)), visibility);
+    @else
     textureAtomicMax(meshlet_visibility_buffer, vec2(u32(x), u32(y)), visibility);
 }
 

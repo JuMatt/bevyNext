@@ -1,5 +1,7 @@
 //! Vertex/fragment shader for rasterizing large clusters into a visibility buffer.
 
+@if(MESHLET_VISIBILITY_BUFFER_STORAGE)
+import package::meshlet::bindings::meshlet_visibility_buffer_atomic_max;
 import package::{
     meshlet::bindings::{
         meshlet_cluster_meshlet_ids,
@@ -62,6 +64,9 @@ fn fragment(vertex_output: VertexOutput) {
     let visibility = (u64(depth) << 32u) | u64(vertex_output.packed_ids);
     @else
     let visibility = depth;
+    @if(MESHLET_VISIBILITY_BUFFER_STORAGE)
+    meshlet_visibility_buffer_atomic_max(vec2<u32>(vertex_output.position.xy), visibility);
+    @else
     textureAtomicMax(meshlet_visibility_buffer, vec2<u32>(vertex_output.position.xy), visibility);
 }
 

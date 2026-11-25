@@ -48,6 +48,11 @@ pub struct ResourceManager {
 
     // TODO
     previous_depth_pyramids: EntityHashMap<TextureView>,
+    /// Per-view 64-bit visibility buffers, used when [`Self::visibility_buffer_storage`] is set
+    visibility_buffers: EntityHashMap<Buffer>,
+    /// Whether non-shadow views keep their 64-bit visibility buffer in a storage buffer written
+    /// with 64-bit atomic max, because the GPU lacks [`WgpuFeatures::TEXTURE_INT64_ATOMIC`]
+    pub visibility_buffer_storage: bool,
 
     // Bind group layouts
     pub clear_visibility_buffer_bind_group_layout: BindGroupLayoutDescriptor,
@@ -72,6 +77,18 @@ pub struct ResourceManager {
 
 impl ResourceManager {
     pub fn new(cluster_buffer_slots: u32, render_device: &RenderDevice) -> Self {
+        let visibility_buffer_storage = !render_device
+            .features()
+            .contains(WgpuFeatures::TEXTURE_INT64_ATOMIC);
+        // Layout entry for a non-shadow view's 64-bit visibility buffer
+        let visibility_buffer_entry =
+            |access: StorageTextureAccess| match (visibility_buffer_storage, access) {
+                (true, StorageTextureAccess::ReadOnly) => {
+                    storage_buffer_read_only_sized(false, None)
+                }
+                (true, _) => storage_buffer_sized(false, None),
+                (false, access) => texture_storage_2d(TextureFormat::R64Uint, access),
+            };
         let needs_dispatch_remap =
             cluster_buffer_slots > render_device.limits().max_compute_workgroups_per_dimension;
         // The IDs are a (u32, u32) of instance and index.
@@ -132,13 +149,15 @@ impl ResourceManager {
             ),
 
             previous_depth_pyramids: EntityHashMap::default(),
+            visibility_buffers: EntityHashMap::default(),
+            visibility_buffer_storage,
 
             // TODO: Buffer min sizes
             clear_visibility_buffer_bind_group_layout: BindGroupLayoutDescriptor::new(
                 "meshlet_clear_visibility_buffer_bind_group_layout",
                 &BindGroupLayoutEntries::single(
                     ShaderStages::COMPUTE,
-                    texture_storage_2d(TextureFormat::R64Uint, StorageTextureAccess::WriteOnly),
+                    visibility_buffer_entry(StorageTextureAccess::WriteOnly),
                 ),
             ),
             clear_visibility_buffer_shadow_view_bind_group_layout: BindGroupLayoutDescriptor::new(
@@ -283,7 +302,7 @@ impl ResourceManager {
                         texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly)
                     };
                     (
-                        texture_storage_2d(TextureFormat::R64Uint, StorageTextureAccess::ReadOnly),
+                        visibility_buffer_entry(StorageTextureAccess::ReadOnly),
                         write_only_r32float(),
                         write_only_r32float(),
                         write_only_r32float(),
@@ -342,7 +361,7 @@ impl ResourceManager {
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
-                        texture_storage_2d(TextureFormat::R64Uint, StorageTextureAccess::Atomic),
+                        visibility_buffer_entry(StorageTextureAccess::Atomic),
                         uniform_buffer::<ViewUniform>(true),
                     ),
                 ),
@@ -368,7 +387,7 @@ impl ResourceManager {
                 "meshlet_resolve_depth_bind_group_layout",
                 &BindGroupLayoutEntries::single(
                     ShaderStages::FRAGMENT,
-                    texture_storage_2d(TextureFormat::R64Uint, StorageTextureAccess::ReadOnly),
+                    visibility_buffer_entry(StorageTextureAccess::ReadOnly),
                 ),
             ),
             resolve_depth_shadow_view_bind_group_layout: BindGroupLayoutDescriptor::new(
@@ -383,7 +402,7 @@ impl ResourceManager {
                 &BindGroupLayoutEntries::sequential(
                     ShaderStages::FRAGMENT,
                     (
-                        texture_storage_2d(TextureFormat::R64Uint, StorageTextureAccess::ReadOnly),
+                        visibility_buffer_entry(StorageTextureAccess::ReadOnly),
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
                     ),
@@ -394,7 +413,7 @@ impl ResourceManager {
                 &BindGroupLayoutEntries::sequential(
                     ShaderStages::FRAGMENT,
                     (
-                        texture_storage_2d(TextureFormat::R64Uint, StorageTextureAccess::ReadOnly),
+                        visibility_buffer_entry(StorageTextureAccess::ReadOnly),
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
@@ -456,7 +475,7 @@ pub struct MeshletViewResources {
     pub max_bvh_depth: u32,
     instance_visibility: Buffer,
     pub dummy_render_target: CachedTexture,
-    pub visibility_buffer: CachedTexture,
+    pub visibility_buffer: MeshletVisibilityBuffer,
     pub second_pass_count: Buffer,
     pub second_pass_dispatch: Buffer,
     pub second_pass_candidates: Buffer,
@@ -482,6 +501,25 @@ pub struct MeshletViewResources {
     pub material_depth: Option<CachedTexture>,
     pub view_size: UVec2,
     not_shadow_view: bool,
+}
+
+/// A view's visibility buffer.
+///
+/// Shadow views, and every view on GPUs with [`WgpuFeatures::TEXTURE_INT64_ATOMIC`], use a storage
+/// texture. Otherwise non-shadow views use a storage buffer of `u64`s, row-major and
+/// `MeshletViewResources::view_size.x` wide.
+pub enum MeshletVisibilityBuffer {
+    Texture(CachedTexture),
+    Buffer(Buffer),
+}
+
+impl MeshletVisibilityBuffer {
+    pub fn binding(&self) -> BindingResource<'_> {
+        match self {
+            Self::Texture(texture) => BindingResource::TextureView(&texture.default_view),
+            Self::Buffer(buffer) => buffer.as_entire_binding(),
+        }
+    }
 }
 
 #[derive(Component)]
@@ -602,23 +640,43 @@ pub fn prepare_meshlet_per_frame_resources(
             },
         );
 
-        let visibility_buffer = texture_cache.get(
-            &render_device,
-            TextureDescriptor {
-                label: Some("meshlet_visibility_buffer"),
-                size: view.viewport.zw().to_extents(),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: if not_shadow_view {
-                    TextureFormat::R64Uint
-                } else {
-                    TextureFormat::R32Uint
+        let visibility_buffer = if not_shadow_view && resource_manager.visibility_buffer_storage {
+            let size = size_of::<u64>() as u64 * view.viewport.z as u64 * view.viewport.w as u64;
+            let buffer = match resource_manager.visibility_buffers.get(&view_entity) {
+                Some(buffer) if buffer.size() == size => buffer.clone(),
+                _ => {
+                    let buffer = render_device.create_buffer(&BufferDescriptor {
+                        label: Some("meshlet_visibility_buffer"),
+                        size,
+                        usage: BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    });
+                    resource_manager
+                        .visibility_buffers
+                        .insert(view_entity, buffer.clone());
+                    buffer
+                }
+            };
+            MeshletVisibilityBuffer::Buffer(buffer)
+        } else {
+            MeshletVisibilityBuffer::Texture(texture_cache.get(
+                &render_device,
+                TextureDescriptor {
+                    label: Some("meshlet_visibility_buffer"),
+                    size: view.viewport.zw().to_extents(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: if not_shadow_view {
+                        TextureFormat::R64Uint
+                    } else {
+                        TextureFormat::R32Uint
+                    },
+                    usage: TextureUsages::STORAGE_ATOMIC | TextureUsages::STORAGE_BINDING,
+                    view_formats: &[],
                 },
-                usage: TextureUsages::STORAGE_ATOMIC | TextureUsages::STORAGE_BINDING,
-                view_formats: &[],
-            },
-        );
+            ))
+        };
 
         let second_pass_count = render_device.create_buffer_with_data(&BufferInitDescriptor {
             label: Some("meshlet_second_pass_count"),
@@ -790,6 +848,11 @@ pub fn prepare_meshlet_per_frame_resources(
             not_shadow_view,
         });
     }
+
+    // Free storage-buffer visibility buffers of views that no longer exist
+    resource_manager
+        .visibility_buffers
+        .retain(|view_entity, _| views.contains(*view_entity));
 }
 
 pub fn prepare_meshlet_view_bind_groups(
@@ -819,7 +882,7 @@ pub fn prepare_meshlet_view_bind_groups(
             } else {
                 &resource_manager.clear_visibility_buffer_shadow_view_bind_group_layout
             }),
-            &BindGroupEntries::single(&view_resources.visibility_buffer.default_view),
+            &BindGroupEntries::single(view_resources.visibility_buffer.binding()),
         );
 
         let first_instance_cull = render_device.create_bind_group(
@@ -1075,7 +1138,7 @@ pub fn prepare_meshlet_view_bind_groups(
             } else {
                 &resource_manager.downsample_depth_shadow_view_bind_group_layout
             }),
-            &view_resources.visibility_buffer.default_view,
+            view_resources.visibility_buffer.binding(),
             &resource_manager.depth_pyramid_sampler,
         );
 
@@ -1100,7 +1163,7 @@ pub fn prepare_meshlet_view_bind_groups(
                 resource_manager
                     .software_raster_cluster_count
                     .as_entire_binding(),
-                &view_resources.visibility_buffer.default_view,
+                view_resources.visibility_buffer.binding(),
                 view_uniforms.clone(),
             )),
         );
@@ -1112,7 +1175,7 @@ pub fn prepare_meshlet_view_bind_groups(
             } else {
                 &resource_manager.resolve_depth_shadow_view_bind_group_layout
             }),
-            &BindGroupEntries::single(&view_resources.visibility_buffer.default_view),
+            &BindGroupEntries::single(view_resources.visibility_buffer.binding()),
         );
 
         let resolve_material_depth = view_resources.material_depth.as_ref().map(|_| {
@@ -1122,7 +1185,7 @@ pub fn prepare_meshlet_view_bind_groups(
                     &resource_manager.resolve_material_depth_bind_group_layout,
                 ),
                 &BindGroupEntries::sequential((
-                    &view_resources.visibility_buffer.default_view,
+                    view_resources.visibility_buffer.binding(),
                     resource_manager
                         .visibility_buffer_raster_clusters
                         .as_entire_binding(),
@@ -1137,7 +1200,7 @@ pub fn prepare_meshlet_view_bind_groups(
                 &pipeline_cache
                     .get_bind_group_layout(&resource_manager.material_shade_bind_group_layout),
                 &BindGroupEntries::sequential((
-                    &view_resources.visibility_buffer.default_view,
+                    view_resources.visibility_buffer.binding(),
                     resource_manager
                         .visibility_buffer_raster_clusters
                         .as_entire_binding(),

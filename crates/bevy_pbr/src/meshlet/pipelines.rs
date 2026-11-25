@@ -92,6 +92,14 @@ pub fn init_meshlet_pipelines(
         .clone();
 
     let downsample_depth_shader = downsample_shaders.depth.clone();
+    // Added to every pipeline that touches a non-shadow view's 64-bit visibility buffer
+    let visibility_buffer_storage_def: bevy_shader::ShaderDefVal =
+        if resource_manager.visibility_buffer_storage {
+            "MESHLET_VISIBILITY_BUFFER_STORAGE"
+        } else {
+            ""
+        }
+        .into();
     let vertex_state = fullscreen_shader.to_vertex_state();
     let fill_counts_layout = resource_manager.fill_counts_bind_group_layout.clone();
 
@@ -122,7 +130,10 @@ pub fn init_meshlet_pipelines(
             layout: vec![clear_visibility_buffer_bind_group_layout],
             immediate_size: 8,
             shader: clear_visibility_buffer.clone(),
-            shader_defs: vec!["MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into()],
+            shader_defs: vec![
+                "MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into(),
+                visibility_buffer_storage_def.clone(),
+            ],
             ..default()
         }),
 
@@ -211,11 +222,12 @@ pub fn init_meshlet_pipelines(
         downsample_depth_first: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_downsample_depth_first_pipeline".into()),
             layout: vec![downsample_depth_layout.clone()],
-            immediate_size: 4,
+            immediate_size: 12,
             shader: downsample_depth_shader.clone(),
             shader_defs: vec![
                 "MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into(),
                 "MESHLET".into(),
+                visibility_buffer_storage_def.clone(),
             ],
             entry_point: Some("downsample_depth_first".into()),
             ..default()
@@ -224,11 +236,12 @@ pub fn init_meshlet_pipelines(
         downsample_depth_second: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_downsample_depth_second_pipeline".into()),
             layout: vec![downsample_depth_layout.clone()],
-            immediate_size: 4,
+            immediate_size: 12,
             shader: downsample_depth_shader.clone(),
             shader_defs: vec![
                 "MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into(),
                 "MESHLET".into(),
+                visibility_buffer_storage_def.clone(),
             ],
             entry_point: Some("downsample_depth_second".into()),
             ..default()
@@ -238,7 +251,7 @@ pub fn init_meshlet_pipelines(
             ComputePipelineDescriptor {
                 label: Some("meshlet_downsample_depth_first_pipeline".into()),
                 layout: vec![downsample_depth_shadow_view_layout.clone()],
-                immediate_size: 4,
+                immediate_size: 12,
                 shader: downsample_depth_shader.clone(),
                 shader_defs: vec!["MESHLET".into()],
                 entry_point: Some("downsample_depth_first".into()),
@@ -250,7 +263,7 @@ pub fn init_meshlet_pipelines(
             ComputePipelineDescriptor {
                 label: Some("meshlet_downsample_depth_second_pipeline".into()),
                 layout: vec![downsample_depth_shadow_view_layout],
-                immediate_size: 4,
+                immediate_size: 12,
                 shader: downsample_depth_shader,
                 shader_defs: vec!["MESHLET".into()],
                 entry_point: Some("downsample_depth_second".into()),
@@ -268,6 +281,7 @@ pub fn init_meshlet_pipelines(
                 shader_defs: vec![
                     "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
                     "MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into(),
+                    visibility_buffer_storage_def.clone(),
                     if remap_1d_to_2d_dispatch_layout.is_some() {
                         "MESHLET_2D_DISPATCH"
                     } else {
@@ -310,6 +324,7 @@ pub fn init_meshlet_pipelines(
                     shader_defs: vec![
                         "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
                         "MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into(),
+                        visibility_buffer_storage_def.clone(),
                     ],
                     ..default()
                 },
@@ -318,6 +333,7 @@ pub fn init_meshlet_pipelines(
                     shader_defs: vec![
                         "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
                         "MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into(),
+                        visibility_buffer_storage_def.clone(),
                     ],
                     targets: vec![Some(ColorTargetState {
                         format: TextureFormat::R8Uint,
@@ -385,6 +401,7 @@ pub fn init_meshlet_pipelines(
         resolve_depth: pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("meshlet_resolve_depth_pipeline".into()),
             layout: vec![resolve_depth_layout],
+            immediate_size: 8,
             vertex: vertex_state.clone(),
             depth_stencil: Some(DepthStencilState {
                 format: CORE_3D_DEPTH_FORMAT,
@@ -395,7 +412,10 @@ pub fn init_meshlet_pipelines(
             }),
             fragment: Some(FragmentState {
                 shader: resolve_render_targets.clone(),
-                shader_defs: vec!["MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into()],
+                shader_defs: vec![
+                    "MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into(),
+                    visibility_buffer_storage_def.clone(),
+                ],
                 entry_point: Some("resolve_depth".into()),
                 ..default()
             }),
@@ -405,6 +425,7 @@ pub fn init_meshlet_pipelines(
         resolve_depth_shadow_view: pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("meshlet_resolve_depth_pipeline".into()),
             layout: vec![resolve_depth_shadow_view_layout],
+            immediate_size: 8,
             vertex: vertex_state.clone(),
             depth_stencil: Some(DepthStencilState {
                 format: CORE_3D_SHADOW_MAP_FORMAT,
@@ -424,6 +445,7 @@ pub fn init_meshlet_pipelines(
         resolve_material_depth: pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("meshlet_resolve_material_depth_pipeline".into()),
             layout: vec![resolve_material_depth_layout],
+            immediate_size: 8,
             vertex: vertex_state,
             primitive: PrimitiveState::default(),
             depth_stencil: Some(DepthStencilState {
@@ -435,7 +457,10 @@ pub fn init_meshlet_pipelines(
             }),
             fragment: Some(FragmentState {
                 shader: resolve_render_targets,
-                shader_defs: vec!["MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into()],
+                shader_defs: vec![
+                    "MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT".into(),
+                    visibility_buffer_storage_def,
+                ],
                 entry_point: Some("resolve_material_depth".into()),
                 targets: vec![],
                 constants: vec![],

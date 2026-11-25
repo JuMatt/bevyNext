@@ -4,7 +4,9 @@
 //! `mip_0` may be of any size, but `mip_1` and down must have side lengths that
 //! are powers of two.
 
-@if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
+@if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT && MESHLET_VISIBILITY_BUFFER_STORAGE)
+@group(0) @binding(0) var<storage, read> mip_0: array<u64>;
+@elif(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
 @group(0) @binding(0) var mip_0: texture_storage_2d<r64uint, read>;
 @elif(MESHLET)
 @group(0) @binding(0) var mip_0: texture_storage_2d<r32uint, read>;
@@ -25,7 +27,8 @@
 @group(0) @binding(11) var mip_11: texture_storage_2d<r32float, write>;
 @group(0) @binding(12) var mip_12: texture_storage_2d<r32float, write>;
 @group(0) @binding(13) var samplr: sampler;
-struct Constants { max_mip_level: u32 }
+// `mip_0_width` and `mip_0_height` are only read when `mip_0` is a storage buffer.
+struct Constants { max_mip_level: u32, mip_0_width: u32, mip_0_height: u32 }
 var<immediate> constants: Constants;
 
 // TODO:
@@ -314,6 +317,9 @@ fn reduce_load_mip_6(tex: vec2u) -> f32 {
 /// See the comments in `ViewDepthPyramid::downsample_depth` for more
 /// information.
 fn load_mip_0(x: u32, y: u32) -> f32 {
+    @if(MESHLET_VISIBILITY_BUFFER_STORAGE)
+    let actual_size = vec2<u32>(constants.mip_0_width, constants.mip_0_height);
+    @else
     let actual_size = textureDimensions(mip_0).xy;
     let virtual_size = vec2<u32>(
         next_power_of_two(actual_size.x),
@@ -349,15 +355,39 @@ fn load_mip_0(x: u32, y: u32) -> f32 {
 ///
 /// `st` should be in texels, not in the [0, 1] range like UVs. That is, `st` is
 /// `uv * textureDimensions(mip_0).xy`.
-@if(MESHLET)
+@if(MESHLET && !MESHLET_VISIBILITY_BUFFER_STORAGE)
 fn load_mip_0_meshlet(st: vec2<f32>, shift: u32) -> vec4<f32> {
     let st0 = vec2<u32>(floor(st - 0.5));
     let st1 = st0 + 1u;
+    // Shift before truncating to u32: WGSL takes shift amounts modulo the bit width.
     return vec4<f32>(
-        bitcast<f32>(u32(textureLoad(mip_0, vec2<u32>(st0.x, st0.y)).r) >> shift),
-        bitcast<f32>(u32(textureLoad(mip_0, vec2<u32>(st0.x, st1.y)).r) >> shift),
-        bitcast<f32>(u32(textureLoad(mip_0, vec2<u32>(st1.x, st0.y)).r) >> shift),
-        bitcast<f32>(u32(textureLoad(mip_0, vec2<u32>(st1.x, st1.y)).r) >> shift)
+        bitcast<f32>(u32(textureLoad(mip_0, vec2<u32>(st0.x, st0.y)).r >> shift)),
+        bitcast<f32>(u32(textureLoad(mip_0, vec2<u32>(st0.x, st1.y)).r >> shift)),
+        bitcast<f32>(u32(textureLoad(mip_0, vec2<u32>(st1.x, st0.y)).r >> shift)),
+        bitcast<f32>(u32(textureLoad(mip_0, vec2<u32>(st1.x, st1.y)).r >> shift))
+    );
+}
+
+/// Loads one texel of a storage-buffer visibility buffer. Like an out-of-bounds `textureLoad`,
+/// anything outside mip 0 reads as zero (the far plane, with reverse Z).
+@if(MESHLET_VISIBILITY_BUFFER_STORAGE)
+fn load_mip_0_meshlet_texel(coord: vec2<u32>, size: vec2<u32>, shift: u32) -> f32 {
+    if any(coord >= size) { return 0.0; }
+    return bitcast<f32>(u32(mip_0[coord.y * size.x + coord.x] >> shift));
+}
+
+/// Storage-buffer version of `load_mip_0_meshlet`, for 64-bit visibility buffers on GPUs
+/// without 64-bit texture atomics. The buffer is row-major and `constants.mip_0_width` wide.
+@if(MESHLET_VISIBILITY_BUFFER_STORAGE)
+fn load_mip_0_meshlet(st: vec2<f32>, shift: u32) -> vec4<f32> {
+    let size = vec2<u32>(constants.mip_0_width, constants.mip_0_height);
+    let st0 = vec2<u32>(floor(st - 0.5));
+    let st1 = st0 + 1u;
+    return vec4<f32>(
+        load_mip_0_meshlet_texel(vec2<u32>(st0.x, st0.y), size, shift),
+        load_mip_0_meshlet_texel(vec2<u32>(st0.x, st1.y), size, shift),
+        load_mip_0_meshlet_texel(vec2<u32>(st1.x, st0.y), size, shift),
+        load_mip_0_meshlet_texel(vec2<u32>(st1.x, st1.y), size, shift)
     );
 }
 
