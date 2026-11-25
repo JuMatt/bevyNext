@@ -1696,6 +1696,18 @@ category = "3D Rendering"
 wasm = false
 
 [[example]]
+name = "meshlet_forest"
+path = "examples/3d/meshlet_forest.rs"
+doc-scrape-examples = true
+required-features = ["meshlet", "meshlet_processor", "free_camera"]
+
+[package.metadata.example.meshlet_forest]
+name = "Meshlet Forest"
+description = "Trade Wind bench: a forest of one tree drawn as meshlet clusters (experimental)"
+category = "3D Rendering"
+wasm = false
+
+[[example]]
 name = "meshlet"
 path = "examples/3d/meshlet.rs"
 doc-scrape-examples = true

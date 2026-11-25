@@ -60,6 +60,67 @@ pub struct MeshletMesh {
     pub(crate) bvh_depth: u32,
 }
 
+impl MeshletMesh {
+    /// Writes this mesh in the `.meshlet_mesh` format, synchronously.
+    ///
+    /// Produces the same bytes as [`MeshletMeshSaver`], for tools that bake meshes outside the
+    /// asset processor.
+    pub fn write_to(&self, writer: &mut dyn Write) -> Result<(), MeshletMeshSaveOrLoadError> {
+        writer.write_all(&MESHLET_MESH_ASSET_MAGIC.to_le_bytes())?;
+        writer.write_all(&MESHLET_MESH_ASSET_VERSION.to_le_bytes())?;
+        writer.write_all(bytemuck::bytes_of(&self.aabb))?;
+        writer.write_all(bytemuck::bytes_of(&self.bvh_depth))?;
+
+        let mut writer = FrameEncoder::new(writer);
+        write_slice(&self.vertex_positions, &mut writer)?;
+        write_slice(&self.vertex_normals, &mut writer)?;
+        write_slice(&self.vertex_uvs, &mut writer)?;
+        write_slice(&self.indices, &mut writer)?;
+        write_slice(&self.bvh, &mut writer)?;
+        write_slice(&self.meshlets, &mut writer)?;
+        write_slice(&self.meshlet_cull_data, &mut writer)?;
+        writer.finish()?;
+
+        Ok(())
+    }
+
+    /// Reads a mesh in the `.meshlet_mesh` format, synchronously.
+    pub fn read_from(reader: &mut dyn Read) -> Result<Self, MeshletMeshSaveOrLoadError> {
+        if read_u64(reader)? != MESHLET_MESH_ASSET_MAGIC {
+            return Err(MeshletMeshSaveOrLoadError::WrongFileType);
+        }
+        let version = read_u64(reader)?;
+        if version != MESHLET_MESH_ASSET_VERSION {
+            return Err(MeshletMeshSaveOrLoadError::WrongVersion { found: version });
+        }
+
+        let mut bytes = [0u8; size_of::<MeshletAabb>()];
+        reader.read_exact(&mut bytes)?;
+        let aabb = bytemuck::cast(bytes);
+        let mut bytes = [0u8; size_of::<u32>()];
+        reader.read_exact(&mut bytes)?;
+        let bvh_depth = u32::from_le_bytes(bytes);
+
+        let reader = &mut FrameDecoder::new(reader);
+        Ok(Self {
+            vertex_positions: read_slice(reader)?,
+            vertex_normals: read_slice(reader)?,
+            vertex_uvs: read_slice(reader)?,
+            indices: read_slice(reader)?,
+            bvh: read_slice(reader)?,
+            meshlets: read_slice(reader)?,
+            meshlet_cull_data: read_slice(reader)?,
+            aabb,
+            bvh_depth,
+        })
+    }
+
+    /// The number of clusters in this mesh, across every level of detail.
+    pub fn cluster_count(&self) -> usize {
+        self.meshlets.len()
+    }
+}
+
 /// A single BVH8 node in the BVH used for culling and LOD selection of a [`MeshletMesh`].
 #[derive(Copy, Clone, Default, Pod, Zeroable)]
 #[repr(C)]
