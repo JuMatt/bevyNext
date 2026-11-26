@@ -18,6 +18,11 @@
 //! | `CHURN`       | 0       | With `CELL`: cells despawned and spawned again every frame, to time streaming. |
 //! | `CELL`        | 0       | Side in metres of the square cells trees are grouped into, one entity per cell and part (`MeshletCell`). `0` = one entity per tree and part. |
 //! | `ALTITUDE`    | 60      | Camera height in metres above the ground on the bench path. |
+//! | `GRASS`       | 0       | Grass blades per square metre, in 2 m patches streamed around the camera. `0` = no grass. Try 100. |
+//! | `GRASS_RADIUS`| 80      | With `GRASS`: radius in metres of the grass around the camera. |
+//! | `LOOK`        | 1       | Sunlight exposure, AgX tonemapping, SMAA and haze. `0` = the plain look of the earlier history rows. |
+//! | `FOG`         | 9000    | With `LOOK`: distance in metres at which haze hides most of the view. |
+//! | `LAYOUT`      | grid    | `grid` plants every grid point. `meadow` keeps a point with the probability of a forest-cover field, giving forest masses and open meadows; `TREES` then counts grid points, not trees, and grass thins under the canopy. |
 //! | `HILLS`       | 0       | Height in metres of rolling hills under the forest. `0` = flat ground. |
 //! | `TERRAIN`     | clusters | With `HILLS`: `clusters` draws the hills as a meshlet mesh, so they hide the trees behind them; `mesh` draws an ordinary mesh, which hides nothing from meshlet culling. |
 //! | `HEIGHT`      | 1080    | Window height in pixels, at 16:9. `720` shows what rendering at 720p for an upscaler would cost. |
@@ -37,17 +42,22 @@
 
 use bevy::platform::collections::HashMap;
 use bevy::{
+    anti_alias::smaa::Smaa,
+    camera::Exposure,
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
+    core_pipeline::tonemapping::Tonemapping,
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
-    light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap},
+    light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster},
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
         MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin,
         MeshletTwoSided, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     },
+    pbr::{DistanceFog, FogFalloff},
     prelude::*,
     render::view::screenshot::{save_to_disk, Screenshot},
     window::{PresentMode, WindowResolution},
+    winit::{UpdateMode, WinitSettings},
 };
 use std::{
     f32::consts::{PI, TAU},
@@ -129,6 +139,11 @@ struct Config {
     spacing: f32,
     cell: f32,
     hills: f32,
+    grass: f32,
+    look: bool,
+    meadow: bool,
+    fog: f32,
+    grass_radius: f32,
     terrain_clusters: bool,
     churn: usize,
     altitude: f32,
@@ -151,6 +166,11 @@ impl Config {
             spacing: env_or("SPACING", 8.0),
             cell: env_or("CELL", 0.0),
             hills: env_or("HILLS", 0.0),
+            grass: env_or("GRASS", 0.0),
+            look: env_or("LOOK", 1u8) != 0,
+            meadow: env_or("LAYOUT", "grid".to_string()) == "meadow",
+            fog: env_or("FOG", 9000.0),
+            grass_radius: env_or("GRASS_RADIUS", 80.0),
             terrain_clusters: env_or("TERRAIN", "clusters".to_string()) != "mesh",
             churn: env_or("CHURN", 0),
             altitude: env_or("ALTITUDE", 60.0),
@@ -189,6 +209,29 @@ impl Config {
             wavelength /= 2.1;
         }
         self.hills * 0.5 * (sum / total + 1.0)
+    }
+
+    /// Fraction of the ground covered by forest at `x`, `z`, from 0 (meadow) to 1 (closed
+    /// canopy). Always 1 on the `grid` layout.
+    fn forest_cover(&self, x: f32, z: f32) -> f32 {
+        if !self.meadow {
+            return 1.0;
+        }
+        let (mut sum, mut amplitude, mut total, mut wavelength) = (0.0, 1.0, 0.0, 700.0);
+        for octave in 0..4 {
+            let (sin, cos) = (octave as f32 * 2.3 + 1.1).sin_cos();
+            let u = x * cos - z * sin + 1234.0;
+            let v = x * sin + z * cos - 567.0;
+            sum += amplitude
+                * (u / wavelength * TAU + octave as f32).sin()
+                * (v / (wavelength * 0.8) * TAU + octave as f32 * 2.0).cos();
+            total += amplitude;
+            amplitude *= 0.5;
+            wavelength /= 2.3;
+        }
+        // About half the land under forest, with edges a few tens of metres wide
+        let t = (sum / total) * 5.0 + 0.5;
+        t.clamp(0.0, 1.0)
     }
 
     /// Half the side of the square the forest covers, in metres.
@@ -254,13 +297,29 @@ fn main() {
 
     App::new()
         .insert_resource(DirectionalLightShadowMap { size: 2048 })
-        .insert_resource(GlobalAmbientLight {
-            brightness: 300.0,
-            ..default()
+        .insert_resource(if config.look {
+            // Sky light, at sunlight exposure
+            GlobalAmbientLight {
+                color: Color::srgb(0.85, 0.92, 1.0),
+                brightness: 6000.0,
+                ..default()
+            }
+        } else {
+            GlobalAmbientLight {
+                brightness: 300.0,
+                ..default()
+            }
         })
         .insert_resource(ClearColor(Color::srgb(0.55, 0.72, 0.9)))
         .insert_resource(config)
         .init_resource::<Sweep>()
+        // Bevy's default updates an unfocused window at 60 Hz, which turned every bench run
+        // made while another app had focus into a 16.67 ms reading
+        .insert_resource(WinitSettings {
+            focused_mode: UpdateMode::Continuous,
+            unfocused_mode: UpdateMode::Continuous,
+        })
+        .init_resource::<GrassCells>()
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
                 primary_window: Some(Window {
@@ -279,7 +338,14 @@ fn main() {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (bake_when_loaded, run_sweep, fly_bench_path, churn_cells).chain(),
+            (
+                bake_when_loaded,
+                run_sweep,
+                fly_bench_path,
+                churn_cells,
+                stream_grass,
+            )
+                .chain(),
         )
         .run();
 }
@@ -308,6 +374,19 @@ fn setup(
         )
         .looking_at(Vec3::new(0.0, 0.0, 0.0), Vec3::Y),
     ));
+    if config.look {
+        camera.insert((
+            Exposure::SUNLIGHT,
+            Tonemapping::AgX,
+            Smaa::default(),
+            DistanceFog {
+                color: Color::srgb(0.72, 0.80, 0.88),
+                directional_light_color: Color::srgb(1.0, 0.92, 0.78),
+                directional_light_exponent: 24.0,
+                falloff: FogFalloff::from_visibility(config.fog),
+            },
+        ));
+    }
     if config.fly {
         camera.insert(FreeCamera::default());
     } else {
@@ -316,7 +395,11 @@ fn setup(
 
     commands.spawn((
         DirectionalLight {
-            illuminance: light_consts::lux::FULL_DAYLIGHT,
+            illuminance: if config.look {
+                light_consts::lux::RAW_SUNLIGHT
+            } else {
+                light_consts::lux::FULL_DAYLIGHT
+            },
             shadow_maps_enabled: true,
             ..default()
         },
@@ -332,7 +415,11 @@ fn setup(
 
     let ground = half * 2.0 + 400.0;
     let ground_material = MeshMaterial3d(materials.add(StandardMaterial {
-        base_color: Color::srgb(0.20, 0.26, 0.12),
+        base_color: if config.look {
+            Color::srgb(0.17, 0.33, 0.05)
+        } else {
+            Color::srgb(0.20, 0.26, 0.12)
+        },
         perceptual_roughness: 1.0,
         ..default()
     }));
@@ -351,6 +438,23 @@ fn setup(
             Mesh3d(meshes.add(terrain_mesh(&config, ground))),
             ground_material,
         ));
+    }
+
+    if config.grass > 0.0 {
+        let shades = [(0.16, 0.38, 0.04), (0.24, 0.46, 0.06), (0.12, 0.30, 0.04)];
+        commands.insert_resource(GrassAssets {
+            patch: meshlets.add(grass_patch_meshlet_mesh(&config)),
+            materials: shades
+                .map(|(r, g, b)| {
+                    materials.add(StandardMaterial {
+                        base_color: Color::srgb(r, g, b),
+                        perceptual_roughness: 0.9,
+                        reflectance: 0.35,
+                        ..default()
+                    })
+                })
+                .to_vec(),
+        });
     }
 
     // Load the cached meshlet meshes if both are there, else wait for the glTF and bake.
@@ -621,7 +725,11 @@ fn plant_forest(
         ..default()
     });
     let leaf_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.13, 0.33, 0.08),
+        base_color: if config.look {
+            Color::srgb(0.10, 0.28, 0.04)
+        } else {
+            Color::srgb(0.13, 0.33, 0.08)
+        },
         perceptual_roughness: 0.7,
         ..default()
     });
@@ -629,6 +737,7 @@ fn plant_forest(
     let side = (config.trees as f32).sqrt().ceil() as usize;
     let half = config.half_extent();
     let mut cells: HashMap<(i32, i32), Vec<Transform>> = HashMap::default();
+    let mut planted = 0;
     for i in 0..config.trees {
         let seed = i as u32 * 4 + 17;
         let (col, row) = ((i % side) as f32, (i / side) as f32);
@@ -637,6 +746,10 @@ fn plant_forest(
             (col + 0.5 + jitter.x * 0.8) * config.spacing - half,
             (row + 0.5 + jitter.y * 0.8) * config.spacing - half,
         );
+        if hash(seed + 5) >= config.forest_cover(x, z) {
+            continue;
+        }
+        planted += 1;
         // Sunk a little so roots stay in the ground on slopes
         let transform = Transform::from_xyz(x, config.ground_height(x, z) - 0.3, z)
             .with_rotation(Quat::from_rotation_y(hash(seed + 2) * TAU))
@@ -693,8 +806,8 @@ fn plant_forest(
     let parts = if config.leaves { 2 } else { 1 };
     info!(
         "Planted {} trees ({} meshlet instances, {}) over {:.0} m x {:.0} m.",
-        config.trees,
-        config.trees * parts,
+        planted,
+        planted * parts,
         if cell_count > 0 {
             format!("{} cells of {} m", cell_count * parts, config.cell)
         } else {
@@ -815,6 +928,17 @@ fn run_sweep(
         config.trees,
         config.spacing,
         match (config.hills > 0.0, config.terrain_clusters) {
+            _ if config.grass > 0.0 => format!(
+                "{} blades/m2 grass to {} m, {} m hills{}",
+                config.grass,
+                config.grass_radius,
+                config.hills,
+                if config.terrain_clusters {
+                    " as clusters"
+                } else {
+                    ""
+                }
+            ),
             (false, _) => "flat ground".to_string(),
             (true, true) => format!("{} m hills as clusters", config.hills),
             (true, false) => format!("{} m hills as a mesh", config.hills),
@@ -983,4 +1107,198 @@ fn terrain_meshlet_mesh(config: &Config, size: f32) -> MeshletMesh {
         let _ = mesh.write_to(&mut BufWriter::new(file));
     }
     mesh
+}
+
+/// Side in metres of one grass patch mesh.
+const GRASS_PATCH: f32 = 2.0;
+/// Side in metres of the cells grass patches are streamed in.
+const GRASS_CELL: f32 = 16.0;
+
+#[derive(Resource)]
+struct GrassAssets {
+    patch: Handle<MeshletMesh>,
+    /// A few shades; each cell spreads its patches over all of them.
+    materials: Vec<Handle<StandardMaterial>>,
+}
+
+/// Grass cells currently spawned, by cell coordinates.
+#[derive(Resource, Default)]
+struct GrassCells(HashMap<(i32, i32), Vec<Entity>>);
+
+/// One `GRASS_PATCH` square of blades, about `GRASS` blades per square metre. Each blade is a
+/// curved, tapering strip of five triangles. Normals lean up so blades light like a lawn
+/// rather than like paper.
+fn grass_patch_mesh(config: &Config) -> Mesh {
+    let blades = (config.grass * GRASS_PATCH * GRASS_PATCH).round() as u32;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::new();
+    // Height along the blade and half width there, from the base to just under the tip
+    const ROWS: [(f32, f32); 3] = [(0.0, 1.0), (0.45, 0.8), (0.8, 0.45)];
+    for blade in 0..blades {
+        let seed = blade * 8 + 1001;
+        let base = Vec3::new(
+            (hash(seed) - 0.5) * GRASS_PATCH,
+            0.0,
+            (hash(seed + 1) - 0.5) * GRASS_PATCH,
+        );
+        let height = 0.25 + hash(seed + 2).powf(1.5) * 0.45;
+        let half_width = 0.012 + hash(seed + 3) * 0.01;
+        let facing = hash(seed + 4) * TAU;
+        let across = Vec3::new(facing.cos(), 0.0, facing.sin());
+        let lean = Vec3::new(-facing.sin(), 0.0, facing.cos());
+        let bend = 0.1 + hash(seed + 5) * 0.35;
+        let point = |t: f32| base + Vec3::Y * (height * t) + lean * (bend * height * t * t);
+
+        let first = positions.len() as u32;
+        for (t, width) in ROWS {
+            let centre = point(t);
+            for side in [-1.0, 1.0] {
+                positions.push((centre + across * (side * half_width * width)).to_array());
+                uvs.push([(side + 1.0) * 0.5, t]);
+            }
+        }
+        positions.push(point(1.0).to_array());
+        uvs.push([0.5, 1.0]);
+        // Face normal of the bent blade, pulled towards the sky
+        let tangent = (point(0.5) - point(0.4)).normalize();
+        let normal = (tangent.cross(across).normalize() * 0.4 + Vec3::Y).normalize();
+        for _ in 0..7 {
+            normals.push(normal.to_array());
+        }
+        for row in 0..2 {
+            let a = first + row * 2;
+            indices.extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+        }
+        indices.extend_from_slice(&[first + 4, first + 5, first + 6]);
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(indices))
+}
+
+/// [`grass_patch_mesh`] as a meshlet mesh, baked once and cached next to the tree.
+fn grass_patch_meshlet_mesh(config: &Config) -> MeshletMesh {
+    let path = config.cache_path(&format!("grass_{:.0}", config.grass));
+    if let Some(mesh) = File::open(&path)
+        .ok()
+        .and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok())
+    {
+        return mesh;
+    }
+    let started = Instant::now();
+    let mesh = MeshletMesh::from_mesh(
+        &grass_patch_mesh(config),
+        MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
+    )
+    .expect("grass patch converts to a meshlet mesh");
+    info!(
+        "Baked a grass patch in {:.1} s ({} clusters).",
+        started.elapsed().as_secs_f32(),
+        mesh.cluster_count()
+    );
+    if let Ok(file) = File::create(&path) {
+        let _ = mesh.write_to(&mut BufWriter::new(file));
+    }
+    mesh
+}
+
+/// Keeps grass cells spawned within `GRASS_RADIUS` of the camera and despawns the rest, a few
+/// cells per frame. Grass receives shadows but casts none.
+fn stream_grass(
+    mut commands: Commands,
+    config: Res<Config>,
+    grass: Option<Res<GrassAssets>>,
+    mut cells: ResMut<GrassCells>,
+    camera: Query<&GlobalTransform, With<Camera3d>>,
+) {
+    let (Some(grass), Ok(camera)) = (grass, camera.single()) else {
+        return;
+    };
+    let eye = camera.translation();
+    let radius = config.grass_radius;
+    let reach = (radius / GRASS_CELL).ceil() as i32 + 1;
+    let centre = (
+        (eye.x / GRASS_CELL).floor() as i32,
+        (eye.z / GRASS_CELL).floor() as i32,
+    );
+    let distance = |(i, j): (i32, i32)| {
+        let middle = Vec2::new(i as f32 + 0.5, j as f32 + 0.5) * GRASS_CELL;
+        // Nearest point of the cell to the camera
+        let nearest =
+            Vec2::new(eye.x, eye.z).clamp(middle - GRASS_CELL * 0.5, middle + GRASS_CELL * 0.5);
+        nearest.distance(Vec2::new(eye.x, eye.z))
+    };
+
+    cells.0.retain(|key, entities| {
+        if distance(*key) <= radius + GRASS_CELL {
+            return true;
+        }
+        for entity in entities.drain(..) {
+            commands.entity(entity).despawn();
+        }
+        false
+    });
+
+    // Nearest missing cells first, a bounded number per frame
+    let mut missing: Vec<((i32, i32), f32)> = (-reach..=reach)
+        .flat_map(|di| (-reach..=reach).map(move |dj| (centre.0 + di, centre.1 + dj)))
+        .filter(|key| !cells.0.contains_key(key))
+        .map(|key| (key, distance(key)))
+        .filter(|(_, d)| *d <= radius)
+        .collect();
+    missing.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for (key, _) in missing.into_iter().take(16) {
+        let shades = grass.materials.len();
+        let mut patches = vec![Vec::new(); shades];
+        let per_side = (GRASS_CELL / GRASS_PATCH) as i32;
+        for pi in 0..per_side {
+            for pj in 0..per_side {
+                let seed = ((key.0 * 7919 + key.1 * 104_729) * 64 + pi * per_side + pj) as u32;
+                let x = (key.0 as f32 * GRASS_CELL)
+                    + (pi as f32 + 0.5 + (hash(seed) - 0.5) * 0.5) * GRASS_PATCH;
+                let z = (key.1 as f32 * GRASS_CELL)
+                    + (pj as f32 + 0.5 + (hash(seed + 1) - 0.5) * 0.5) * GRASS_PATCH;
+                // Little grass under a closed canopy
+                if config.meadow && hash(seed + 6) < config.forest_cover(x, z) * 1.2 - 0.3 {
+                    continue;
+                }
+                // Tilt the patch onto the ground
+                let step = 0.5;
+                let normal = Vec3::new(
+                    config.ground_height(x - step, z) - config.ground_height(x + step, z),
+                    2.0 * step,
+                    config.ground_height(x, z - step) - config.ground_height(x, z + step),
+                )
+                .normalize();
+                let transform = Transform::from_xyz(x, config.ground_height(x, z) - 0.03, z)
+                    .with_rotation(
+                        Quat::from_rotation_arc(Vec3::Y, normal)
+                            * Quat::from_rotation_y(hash(seed + 2) * TAU),
+                    )
+                    .with_scale(Vec3::new(1.0, 0.8 + hash(seed + 3) * 0.5, 1.0));
+                patches[(hash(seed + 4) * shades as f32) as usize % shades].push(transform);
+            }
+        }
+        let entities = patches
+            .into_iter()
+            .zip(&grass.materials)
+            .filter(|(transforms, _)| !transforms.is_empty())
+            .map(|(transforms, material)| {
+                commands
+                    .spawn((
+                        MeshletMesh3d(grass.patch.clone()),
+                        MeshMaterial3d(material.clone()),
+                        MeshletCell::new(transforms),
+                        MeshletTwoSided,
+                        NotShadowCaster,
+                    ))
+                    .id()
+            })
+            .collect();
+        cells.0.insert(key, entities);
+    }
 }

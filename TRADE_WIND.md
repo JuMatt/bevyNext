@@ -127,11 +127,12 @@ is untested with this fork.
 | Screen-space shadows | Bevy ships contact shadows (needs a depth prepass); not wired into the bench |
 | Near-field GI | Bevy's ambient occlusion is already a visibility bitmask; the bounce-light gather is missing |
 | Far-field voxel clipmap GI, cooked opacity volumes | Not started |
-| AgX | In Bevy; the contrast control and ratio preservation are missing |
+| AgX | In Bevy and used by the bench (`LOOK`); the contrast control and ratio preservation are missing |
 | Volumetric clouds, water | Not started; Bevy has neither |
 | Sky scattering, volumetric fog, screen-space reflections | In Bevy; not wired in |
-| Wind, textures, grass | Not started (see below) |
-| Spatial upscaling | Not started |
+| Grass | Bench: real blade geometry in meshlet patches, streamed cells, no wind, no shadow casting |
+| Wind, textures | Not started (see below) |
+| Spatial upscaling | Not started (the bench uses SMAA for anti-aliasing) |
 
 ## Layout
 
@@ -204,9 +205,24 @@ under the forest (trees and camera follow the ground); `TERRAIN=clusters` (defau
 as a meshlet mesh so they occlude trees, `TERRAIN=mesh` as an ordinary mesh. The terrain bake
 is cached like the tree (2.7 s for 2 km, 17 s for 4.4 km).
 
+`GRASS=<blades per m2>` streams grass cells (16 m, of 2 m blade patches baked as a meshlet
+mesh) within `GRASS_RADIUS` (80 m) of the camera; grass casts no shadow-map shadows.
+`LAYOUT=meadow` keeps each grid point with the probability of a forest-cover noise field, for
+forest masses and open meadows; `TREES` then counts grid points. `LOOK=1` (default) adds
+sunlight exposure with raw sunlight, AgX, SMAA, sky ambient and distance haze (`FOG`, 9 km);
+`LOOK=0` restores the plain look of the older history rows.
+
+The scene closest to the reference images so far:
+
+```
+LAYOUT=meadow TREES=160000 SPACING=5 CELL=64 HILLS=60 GRASS=100 ALTITUDE=15 cargo run --release --example meshlet_forest --features "meshlet meshlet_processor free_camera"
+```
+
 Two traps in the table: with cluster terrain, "forest ms" is wrong, because the empty stage
-draws the terrain's shadows at full detail and can cost more than later stages; and a stage
-reading exactly 16.67 ms was capped at 60 Hz by macOS (seen with the window not in front).
+draws the terrain's shadows at full detail and can cost more than later stages. And before
+2026-11-26 the bench ran at 60 Hz whenever its window lost focus (Bevy's default
+`WinitSettings` update unfocused windows every 1/60 s), so any stage reading exactly 16.67 ms
+in older runs is void. The bench now updates continuously.
 The first stage is the scene before planting, so "forest ms" is the forest alone. Options are
 environment variables, documented at the top of `examples/3d/meshlet_forest.rs`
 (`TREES`, `HEIGHT=720`, `FLY=1`, `SCREENSHOT`, ...). The first run after a builder change
@@ -242,6 +258,10 @@ rasterised on its own, which is the job of the coarsest-level shortcut and the H
 On hills (250,000 trees, 64 m cells, 120 m hills, camera 25 m above ground, 1 px): no
 shadows 7.5 ms with the terrain as a mesh, 6.5 ms as clusters; shadows matched 24.8 and
 21.7 ms. Images are identical. The gain is small because the camera sees over most hills.
+
+The meadow scene above (80,000 trees planted, 100 blades/m2 grass, `LOOK` on, 1 px): no
+shadows 5.6 ms without grass, 7.1 ms with; shadows matched 17.4 and 19.2 ms. Grass costs
+about 1.5 to 2 ms.
 
 Streaming 8 cells per frame (250,000 trees) costs nothing measurable; 64 cells (about 3,900
 trees) per frame costs about 0.7 ms.
