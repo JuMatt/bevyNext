@@ -1,13 +1,13 @@
 # Trade Wind engine notes
 
-Working notes for the private Bevy fork behind Trade Wind, an albatross flight game over
+Working notes for the Bevy fork behind Trade Wind, an albatross flight game over
 Tahiti and Moorea rebuilt 1:1. Read this first when picking the work up.
 
 ## Ground rules
 
-- **Private.** `origin` is the public fork `JuMatt/bevyNext`. Do not push this branch there,
-  and do not open upstream pull requests. Work stays in local commits until a private remote
-  exists.
+- **Public is fine.** `origin` is the public fork `JuMatt/bevyNext`, and this branch may be
+  pushed there (`git push origin trade-wind-0.20`). Pull requests to upstream Bevy are a
+  separate decision: do not open one unless Julien asks.
 - **Target machine only:** Apple M2 Pro, 16 GB, Metal. No other GPU matters.
 - **Performance target:** 1080p at 30 fps (33.3 ms per frame). Rendering at 720p with a
   spatial upscaler is acceptable. No temporal upscaling, no frame interpolation, no ray tracing.
