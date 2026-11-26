@@ -177,6 +177,15 @@ pub struct Cascades {
 /// some overlap for blending at cascade transitions. Farther away cascades
 /// are larger and have a lower effective shadowmap texel per world unit
 /// resolution. All cascades have the same pixel dimensions however.
+/// Renders the shadow cascades of a [`DirectionalLight`] after the first only every this many
+/// frames, staggered so they do not all fall on the same frame. In between, a cascade keeps
+/// its previous projection and shadow map, which a far cascade's large texels hide well.
+///
+/// `1`, the behavior without this component, renders every cascade every frame.
+#[derive(Component, Clone, Copy, Debug, Reflect)]
+#[reflect(Component, Debug, Clone)]
+pub struct ShadowCascadeUpdateInterval(pub u32);
+
 #[derive(Clone, Debug, Default, Reflect)]
 #[reflect(Clone, Default)]
 pub struct Cascade {
@@ -190,6 +199,9 @@ pub struct Cascade {
     pub clip_from_world: Mat4,
     /// Size of each shadow map texel in world units.
     pub texel_size: f32,
+    /// Kept from the previous frame by [`ShadowCascadeUpdateInterval`]: its shadow map is not
+    /// rendered this frame.
+    pub stale: bool,
 }
 
 /// Sets up [`Cascades`] for all shadow mapped [`DirectionalLight`]s.
@@ -201,8 +213,11 @@ pub fn build_directional_light_cascades(
         &DirectionalLight,
         &CascadeShadowConfig,
         &mut Cascades,
+        Option<&ShadowCascadeUpdateInterval>,
     )>,
+    mut frame: Local<u32>,
 ) {
+    *frame = frame.wrapping_add(1);
     let views = views
         .iter()
         .filter_map(|(entity, transform, projection, camera)| {
@@ -214,11 +229,12 @@ pub fn build_directional_light_cascades(
         })
         .collect::<Vec<_>>();
 
-    for (transform, directional_light, cascades_config, mut cascades) in &mut lights {
+    for (transform, directional_light, cascades_config, mut cascades, interval) in &mut lights {
         if !directional_light.shadow_maps_enabled {
             continue;
         }
-        cascades.cascades.clear();
+        let interval = interval.map_or(1, |interval| interval.0.max(1));
+        let mut previous = core::mem::take(&mut cascades.cascades);
 
         // It is very important to the numerical and thus visual stability of shadows that
         // `world_from_light` has orthogonal upper-left 3x3 and zero translation.
@@ -237,9 +253,24 @@ pub fn build_directional_light_cascades(
             let near_bounds = [cascades_config.minimum_distance]
                 .into_iter()
                 .chain(far_bounds.clone().map(|bound| overlap_factor * bound));
+            let mut kept = previous
+                .remove(&view_entity)
+                .filter(|kept| kept.len() == cascades_config.bounds.len())
+                .map(Vec::into_iter);
             let view_cascades = near_bounds
                 .zip(far_bounds)
-                .map(|(near_bound, far_bound)| {
+                .enumerate()
+                .map(|(index, (near_bound, far_bound))| {
+                    let kept = kept.as_mut().and_then(Iterator::next);
+                    // Stagger the far cascades over the interval
+                    if index > 0
+                        && interval > 1
+                        && !frame.wrapping_add(index as u32).is_multiple_of(interval)
+                        && let Some(mut kept) = kept
+                    {
+                        kept.stale = true;
+                        return kept;
+                    }
                     // Negate bounds as -z is camera forward direction.
                     let corners = projection.get_frustum_corners(-near_bound, -far_bound);
                     calculate_cascade(
@@ -332,5 +363,6 @@ fn calculate_cascade(
         clip_from_cascade,
         clip_from_world,
         texel_size: cascade_texel_size,
+        stale: false,
     }
 }

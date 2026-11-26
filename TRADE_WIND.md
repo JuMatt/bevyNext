@@ -123,7 +123,7 @@ is untested with this fork.
 | Coarsest-level shortcut | Not started |
 | HLOD voxel proxies for forest patches | Not started |
 | Terrain as clusters, so it can occlude | Bench only: `HILLS` + `TERRAIN=clusters`, one meshlet mesh, no streaming |
-| Virtual shadow maps | Not started; Bevy has none. Needs cells first |
+| Virtual shadow maps | Not started; Bevy has none. Interim: staggered far cascades (fork change 8) |
 | Screen-space shadows | Bevy ships contact shadows (needs a depth prepass); not wired into the bench |
 | Near-field GI | Bevy's ambient occlusion is already a visibility bitmask; the bounce-light gather is missing |
 | Far-field voxel clipmap GI, cooked opacity volumes | Not started |
@@ -188,6 +188,11 @@ is untested with this fork.
      data is still a full `MeshUniform` plus an AABB (about 220 bytes), so 10 million instances
      would need about 2 GB on the GPU and as much again in the CPU mirror. Slim it before the
      10 million test.
+8. **Staggered shadow cascades** (`bevy_light::ShadowCascadeUpdateInterval`, `render/light.rs`).
+   On a directional light, cascades after the first are rendered only every N frames,
+   staggered. In between a cascade keeps its previous matrices and shadow-map layer, so
+   static shadows stay exact; only the edges of its coverage lag. Changing the light's
+   direction while cascades are stale is not handled (a frame or two of wrong shadows).
 
 The builder logs one line per level at debug level:
 `RUST_LOG=warn,bevy_pbr::meshlet=debug,meshlet_forest=info`.
@@ -263,6 +268,12 @@ On hills (250,000 trees, 64 m cells, 120 m hills, camera 25 m above ground, 1 px
 shadows 7.5 ms with the terrain as a mesh, 6.5 ms as clusters; shadows matched 24.8 and
 21.7 ms. Images are identical. The gain is small because the camera sees over most hills.
 
+Shadow cost on the meadow scene (shadows matched minus no shadows, 1 px), by setting:
+4 cascades x 2048 12.2 ms; terrain not casting 12.0; 300 m reach 9.5; 3 cascades 8.9;
+1024 maps 8.4; 3 x 1024 6.4; far cascades every 2nd frame 6.9; every 3rd frame 5.2. The
+meshlet shadow path costs per texel (clear, raster, resolve, depth pyramid per cascade), so
+cost follows map area, not casters. The bench now defaults to `CASCADE_EVERY=2`.
+
 The meadow scene above (80,000 trees planted, 100 blades/m2 grass, `LOOK` on, 1 px): no
 shadows 5.6 ms without grass, 7.1 ms with; shadows matched 17.4 and 19.2 ms. Grass costs
 about 1.5 to 2 ms.
@@ -297,6 +308,9 @@ bound by triangle count.
 Each step gets a number from the bench or a scene like it before the next one starts.
 
 ## Things that cost time once already
+
+- zsh does not split an unquoted `$var` into words: `env $base ...` with `base="A=1 B=2"` sets
+  one variable `A` to `1 B=2`. Use an array, `base=(A=1 B=2)`, or `${=base}`.
 
 - This worktree was created inside a sandbox, so its `.git` file and
   `../bevyNext/.git/worktrees/bevy-0.20/gitdir` held `/sessions/...` paths and git failed with

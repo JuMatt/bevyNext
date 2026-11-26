@@ -1982,6 +1982,18 @@ pub fn prepare_lights(
 
                 directional_depth_texture_array_index += 1;
 
+                // A cascade kept from the previous frame keeps its shadow map: no pass renders
+                // into it this frame, so its layer is neither cleared nor redrawn
+                if cascade.stale {
+                    commands.entity(view_light_entity).remove::<ShadowView>();
+                    live_shadow_mapping_lights.insert(RetainedViewEntity::new(
+                        *light_main_entity,
+                        Some(camera_main_entity.into()),
+                        cascade_index as u32,
+                    ));
+                    continue;
+                }
+
                 let mut frustum = *frustum;
                 // Push the near clip plane out to infinity for directional lights
                 frustum.half_spaces[ViewFrustum::NEAR_PLANE_IDX] = HalfSpace::new(

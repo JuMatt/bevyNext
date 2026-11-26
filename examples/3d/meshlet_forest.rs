@@ -23,6 +23,12 @@
 //! | `LOOK`        | 1       | Sunlight exposure, AgX tonemapping, SMAA and haze. `0` = the plain look of the earlier history rows. |
 //! | `FOG`         | 9000    | With `LOOK`: distance in metres at which haze hides most of the view. |
 //! | `LAYOUT`      | grid    | `grid` plants every grid point. `meadow` keeps a point with the probability of a forest-cover field, giving forest masses and open meadows; `TREES` then counts grid points, not trees, and grass thins under the canopy. |
+//! | `STAGES`      | all     | Comma-separated stage numbers to measure, e.g. `1,3`. The empty scene (0) always runs. |
+//! | `CASCADES`    | 4       | Sun shadow cascades. |
+//! | `SHADOW_DIST` | 600     | Distance in metres the sun's shadows reach. |
+//! | `SHADOW_MAP`  | 2048    | Side in texels of each cascade's shadow map. |
+//! | `CASCADE_EVERY` | 2     | Render the sun's cascades after the first every N frames, staggered (`ShadowCascadeUpdateInterval`). |
+//! | `TERRAIN_SHADOWS` | 1   | With `HILLS`: whether the terrain casts shadows. |
 //! | `HILLS`       | 0       | Height in metres of rolling hills under the forest. `0` = flat ground. |
 //! | `TERRAIN`     | clusters | With `HILLS`: `clusters` draws the hills as a meshlet mesh, so they hide the trees behind them; `mesh` draws an ordinary mesh, which hides nothing from meshlet culling. |
 //! | `HEIGHT`      | 1080    | Window height in pixels, at 16:9. `720` shows what rendering at 720p for an upscaler would cost. |
@@ -47,7 +53,10 @@ use bevy::{
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     core_pipeline::tonemapping::Tonemapping,
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
-    light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster},
+    light::{
+        CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster,
+        ShadowCascadeUpdateInterval,
+    },
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
         MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin,
@@ -141,6 +150,12 @@ struct Config {
     hills: f32,
     grass: f32,
     look: bool,
+    stages: Option<Vec<usize>>,
+    cascades: usize,
+    shadow_distance: f32,
+    shadow_map: usize,
+    terrain_shadows: bool,
+    cascade_every: u32,
     meadow: bool,
     fog: f32,
     grass_radius: f32,
@@ -168,6 +183,16 @@ impl Config {
             hills: env_or("HILLS", 0.0),
             grass: env_or("GRASS", 0.0),
             look: env_or("LOOK", 1u8) != 0,
+            stages: std::env::var("STAGES").ok().map(|list| {
+                list.split(',')
+                    .filter_map(|stage| stage.trim().parse().ok())
+                    .collect()
+            }),
+            cascades: env_or("CASCADES", 4),
+            shadow_distance: env_or("SHADOW_DIST", 600.0),
+            shadow_map: env_or("SHADOW_MAP", 2048),
+            terrain_shadows: env_or("TERRAIN_SHADOWS", 1u8) != 0,
+            cascade_every: env_or("CASCADE_EVERY", 2),
             meadow: env_or("LAYOUT", "grid".to_string()) == "meadow",
             fog: env_or("FOG", 9000.0),
             grass_radius: env_or("GRASS_RADIUS", 120.0),
@@ -281,6 +306,8 @@ struct Sweep {
     stage: usize,
     stage_started: Option<Instant>,
     planted: bool,
+    /// The stage the forest was planted in, which needs the long warm-up.
+    first_tree_stage: usize,
     frame_ms: Vec<f32>,
     /// Mean and 95th percentile frame time of each finished stage, in milliseconds.
     results: Vec<(f32, f32)>,
@@ -296,7 +323,9 @@ fn main() {
         .with_scale_factor_override(1.0);
 
     App::new()
-        .insert_resource(DirectionalLightShadowMap { size: 2048 })
+        .insert_resource(DirectionalLightShadowMap {
+            size: config.shadow_map,
+        })
         .insert_resource(if config.look {
             // Sky light, at sunlight exposure
             GlobalAmbientLight {
@@ -404,12 +433,13 @@ fn setup(
             ..default()
         },
         CascadeShadowConfigBuilder {
-            num_cascades: 4,
-            first_cascade_far_bound: 30.0,
-            maximum_distance: 600.0,
+            num_cascades: config.cascades,
+            first_cascade_far_bound: 30.0_f32.min(config.shadow_distance * 0.25),
+            maximum_distance: config.shadow_distance,
             ..default()
         }
         .build(),
+        ShadowCascadeUpdateInterval(config.cascade_every),
         Transform::from_rotation(Quat::from_euler(EulerRot::ZYX, 0.0, PI * -0.2, PI * -0.22)),
     ));
 
@@ -429,15 +459,21 @@ fn setup(
             ground_material,
         ));
     } else if config.terrain_clusters {
-        commands.spawn((
+        let mut terrain = commands.spawn((
             MeshletMesh3d(meshlets.add(terrain_meshlet_mesh(&config, ground))),
             ground_material,
         ));
+        if !config.terrain_shadows {
+            terrain.insert(NotShadowCaster);
+        }
     } else {
-        commands.spawn((
+        let mut terrain = commands.spawn((
             Mesh3d(meshes.add(terrain_mesh(&config, ground))),
             ground_material,
         ));
+        if !config.terrain_shadows {
+            terrain.insert(NotShadowCaster);
+        }
     }
 
     if config.grass > 0.0 {
@@ -878,6 +914,23 @@ fn run_sweep(
         return;
     };
 
+    // Skip stages left out of `STAGES`
+    if sweep.stage_started.is_none()
+        && sweep.stage > 0
+        && config
+            .stages
+            .as_ref()
+            .is_some_and(|stages| !stages.contains(&sweep.stage))
+    {
+        sweep.results.push((f32::NAN, f32::NAN));
+        sweep.stage += 1;
+        if sweep.stage == STAGES.len() {
+            print_results(&config, &sweep);
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
+
     // Entering a stage
     let Some(stage_started) = sweep.stage_started else {
         *lod_settings = stage.lod;
@@ -886,6 +939,7 @@ fn run_sweep(
         }
         if stage.trees && !sweep.planted {
             sweep.planted = true;
+            sweep.first_tree_stage = sweep.stage;
             plant_forest(&mut commands, &config, &tree, &mut materials);
         }
         sweep.stage_started = Some(Instant::now());
@@ -895,7 +949,7 @@ fn run_sweep(
     };
 
     // The first stage compiles the ordinary pipelines, the second the meshlet ones
-    let settle = if sweep.stage < 2 {
+    let settle = if sweep.stage == 0 || sweep.stage == sweep.first_tree_stage {
         config.warmup_secs
     } else {
         config.settle_secs
@@ -928,6 +982,12 @@ fn run_sweep(
         return;
     }
 
+    print_results(&config, &sweep);
+    exit.write(AppExit::Success);
+}
+
+/// Prints the table of [`STAGES`] results.
+fn print_results(config: &Config, sweep: &Sweep) {
     let empty = sweep.results[0].0;
     println!("\n===== meshlet_forest bench =====");
     println!(
@@ -972,6 +1032,9 @@ fn run_sweep(
         "stage", "frame ms", "fps", "forest ms", "p95 ms"
     );
     for (stage, (mean, p95)) in STAGES.iter().zip(&sweep.results) {
+        if mean.is_nan() {
+            continue;
+        }
         let forest = if stage.trees {
             format!("{:.2}", mean - empty)
         } else {
@@ -987,7 +1050,6 @@ fn run_sweep(
         );
     }
     println!("================================\n");
-    exit.write(AppExit::Success);
 }
 
 /// A slow circle over the forest, looking ahead and down, like a glide over the canopy.
