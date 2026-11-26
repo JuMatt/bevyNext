@@ -15,6 +15,7 @@
 //! | `ALTITUDE`   | 60      | Camera height in metres on the bench path. |
 //! | `SHADOWS`    | 1       | Sun shadow cascades on or off. |
 //! | `TWO_SIDED`  | 1       | Bake leaf cards with back faces, since meshlets cull back faces. |
+//! | `LEAVES`     | 1       | Plant the leaf meshes. `0` draws bare trees. |
 //! | `SLOTS_LOG2` | 21      | log2 of `MeshletPlugin::cluster_buffer_slots`. |
 //! | `TREE`       | trade_wind/Tree_Japanese_Medlar_01_A.glb | Asset path of the tree. |
 //! | `SCREENSHOT` | none    | Path of a PNG saved when measuring starts. |
@@ -58,6 +59,7 @@ struct Config {
     altitude: f32,
     shadows: bool,
     two_sided: bool,
+    leaves: bool,
     tree: String,
     max_parts: usize,
 }
@@ -72,6 +74,7 @@ impl Config {
             altitude: env_or("ALTITUDE", 60.0),
             shadows: env_or("SHADOWS", 1u8) != 0,
             two_sided: env_or("TWO_SIDED", 1u8) != 0,
+            leaves: env_or("LEAVES", 1u8) != 0,
             tree: env_or(
                 "TREE",
                 "trade_wind/Tree_Japanese_Medlar_01_A.glb".to_string(),
@@ -447,6 +450,23 @@ fn report_tree(bark: &MeshletMesh, leaves: &MeshletMesh) {
         bark.cluster_count(),
         leaves.cluster_count()
     );
+    // Triangles one tree costs at a given distance, if a one-pixel error is tolerated
+    // at 1080p with the default 45 degree field of view.
+    let metres_per_pixel = 2.0 * (PI / 8.0).tan() / 1080.0;
+    for distance in [0.0, 10.0, 25.0, 50.0, 100.0, 200.0, 400.0, f32::INFINITY] {
+        let error = if distance.is_finite() {
+            distance * metres_per_pixel
+        } else {
+            1.0e30
+        };
+        let (bark_clusters, bark_triangles) = bark.cut_at_error(error);
+        let (leaf_clusters, leaf_triangles) = leaves.cut_at_error(error);
+        info!(
+            "  at {distance:>5} m: {:>8} triangles in {:>6} clusters (bark {bark_triangles}, leaves {leaf_triangles})",
+            bark_triangles + leaf_triangles,
+            bark_clusters + leaf_clusters,
+        );
+    }
 }
 
 /// Small deterministic hash, so every run plants the same forest.
@@ -495,6 +515,9 @@ fn plant_forest(
             MeshMaterial3d(bark_material.clone()),
             transform,
         ));
+        if !config.leaves {
+            continue;
+        }
         commands.spawn((
             MeshletMesh3d(tree.leaves.clone()),
             MeshMaterial3d(leaf_material.clone()),
@@ -504,7 +527,7 @@ fn plant_forest(
     info!(
         "Planted {} trees ({} meshlet instances) over {:.0} m x {:.0} m.",
         config.trees,
-        config.trees * 2,
+        config.trees * if config.leaves { 2 } else { 1 },
         half * 2.0,
         half * 2.0
     );
@@ -569,8 +592,13 @@ fn measure(
 
     println!("\n===== meshlet_forest bench =====");
     println!(
-        "trees {}  spacing {} m  altitude {} m  shadows {}  two-sided leaves {}",
-        config.trees, config.spacing, config.altitude, config.shadows, config.two_sided
+        "trees {}  spacing {} m  altitude {} m  shadows {}  leaves {}  two-sided leaves {}",
+        config.trees,
+        config.spacing,
+        config.altitude,
+        config.shadows,
+        config.leaves,
+        config.two_sided
     );
     println!(
         "frames {}  mean {:.2} ms ({:.1} fps)  median {:.2}  p95 {:.2}  p99 {:.2}  max {:.2}",

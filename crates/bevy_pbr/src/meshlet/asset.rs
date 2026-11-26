@@ -115,6 +115,31 @@ impl MeshletMesh {
         })
     }
 
+    /// The clusters and triangles drawn when the tolerated simplification error is `error`
+    /// (in mesh units), ignoring culling. A huge finite error gives the coarsest level of detail.
+    pub fn cut_at_error(&self, error: f32) -> (usize, usize) {
+        let (mut clusters, mut triangles) = (0, 0);
+        for node in self.bvh.iter() {
+            for (aabb, &count) in node.aabbs.iter().zip(&node.child_counts) {
+                if count == u8::MAX || count == 0 {
+                    continue;
+                }
+                // A group is drawn when its own error is tolerated and its parent's is not.
+                if aabb.error <= error {
+                    continue;
+                }
+                let start = aabb.child_offset as usize;
+                for id in start..start + count as usize {
+                    if self.meshlet_cull_data[id].aabb.error <= error {
+                        clusters += 1;
+                        triangles += self.meshlets[id].triangle_count as usize;
+                    }
+                }
+            }
+        }
+        (clusters, triangles)
+    }
+
     /// The number of clusters in this mesh, across every level of detail.
     pub fn cluster_count(&self) -> usize {
         self.meshlets.len()
