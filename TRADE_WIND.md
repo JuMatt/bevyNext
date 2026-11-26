@@ -17,6 +17,122 @@ Tahiti and Moorea rebuilt 1:1. Read this first when picking the work up.
   - proxies without instance data for very far representations.
 - `assets/trade_wind/` is git-ignored: it holds a licensed tree and baked caches.
 
+## Target
+
+Two reference images sit in `../targets/` (outside git):
+
+- `target_forest_meadow.png`: a meadow of dense grass and flowers, lone trees, a hillside
+  under closed forest with bare rock showing through, hazy forested hills behind, and
+  volumetric cumulus clouds. This is the look to reach for vegetation, haze and clouds.
+- `target_tahiti_coast.jpg`: jungle-covered volcanic ridges with cloud caps, palms, a black
+  rock shore with breaking surf and foam, a lagoon going from turquoise shallows to deep
+  blue with a reef break line. This is the look to reach for the island and its water.
+
+Order agreed with Julien:
+
+1. The forest (in progress, see the bench below).
+2. Volumetric clouds, sky light scattering, and water with screen-space reflections, or
+   anything better that is not ray tracing.
+3. The whole island of Tahiti, then Moorea, at 1:1 from the elevation model.
+
+Scale goals: a stress test of 10 million trees on 15 km2 once instance scaling exists; the
+whole island after that. Procedural worlds up to planet size are a curiosity for later, and
+would also need a floating origin and spherical terrain level of detail.
+
+Water wishes: ocean waves, ripples, and river flow that adapts to rocks and terrain. Avian
+is rigid-body physics only; it can float bodies if fed the wave height, it cannot simulate
+water.
+
+### Frame budget at 1080p30 (33.3 ms), from the game design document
+
+| Item | Flying (ms) | Landed (ms) |
+|---|---|---|
+| Terrain | 3.5 | 3.0 |
+| Vegetation and rocks | 10.0 | 11.5 |
+| Ocean | 3.0 | 1.5 |
+| Atmosphere and clouds | 2.5 | 1.5 |
+| Shadows | 4.5 | 5.0 |
+| Global illumination | 3.0 | 4.0 |
+| Close-up lighting | 0.0 | 2.0 |
+| Particles | 1.0 | 0.8 |
+| Post-processing | 1.5 | 1.5 |
+| Bird, UI, other | 0.8 | 0.8 |
+| Headroom | 3.5 | 1.7 |
+
+Gates: the forest bench at or under 10 ms for vegetation; global illumination at or under
+4 ms when landed; the world and a playable slice at 30 fps. Physics runs at 120 Hz.
+
+## Rendering design to build
+
+This is the design Julien wants followed. It comes from a developer building a similar
+engine for the same kind of scene, and it matches the architecture in the ground rules.
+
+### Shadows
+
+- High-resolution **virtual shadow maps**, plus **screen-space shadows** for anything
+  already visible on screen.
+- The principle: people do not notice whether a shadow is pixel-perfect. Some occlusion in
+  roughly the right place is enough, so spend on coverage and stability, not on exactness.
+
+### Global illumination and large-scale occlusion
+
+Split into a screen-space near field and a world-space voxel far field.
+
+- **Near field:** a visibility bitmask per pixel works out which directions are blocked,
+  and bounce light is gathered from the previous frame's lit surfaces (SSILVB, Therrien,
+  Levesque and Gilet 2023).
+- **Far field:** cones traced through a camera-centred voxel clipmap. The clipmap is built
+  from the terrain and from an opacity volume cooked for each asset. Its voxels store light
+  scattered from the sun, the sky and the surrounding canopy.
+- **Combining them:** add the near-field bounce, and let far-field light through wherever
+  the near field is open. That gives small contact occlusion and the large darkening under
+  trees at once.
+- Consequence for the asset pipeline: each asset needs a cooked opacity volume next to its
+  cluster hierarchy. The builder's voxel levels are the natural source.
+
+### Culling and level of detail
+
+Schedule culling from coarse to fine, and tie geometric complexity to screen footprint.
+
+1. The GPU first skips whole **cells of trees**, by terrain occlusion and frustum.
+2. For visible trees it works down from the whole tree to smaller groups of branches and
+   leaves. A group is skipped as soon as it is known hidden, and refinement stops at the
+   level where finer geometry would make no visible difference (projected screen error).
+3. **Shortcut:** keep the coarsest voxel levels of each tree model where the GPU can check
+   them while it tests the tree itself. If one is detailed enough for the tree's size on
+   screen, draw it directly. The result is what the walk would have picked, without the walk.
+4. At far distances an **HLOD** system draws voxel proxies for whole patches of forest, so
+   the renderer stops processing trees one by one.
+
+### Tonemapping
+
+AgX, with an added contrast control and preservation of the input colour ratios.
+
+### Upscaling
+
+Spatial only. `bevy_metalfx` 0.5 targets Bevy 0.20 and wgpu 30 and has a spatial mode; it
+is untested with this fork.
+
+### Where the fork stands against that design
+
+| Piece | State |
+|---|---|
+| Per-tree coarse-to-fine culling with occlusion and screen error | Done (upstream cluster renderer, steps 2 above) |
+| Voxel levels inside each tree | Done (this fork) |
+| Cells of trees, culled and streamed as units | Not started |
+| Coarsest-level shortcut | Not started |
+| HLOD voxel proxies for forest patches | Not started |
+| Terrain as clusters, so it can occlude | Not started |
+| Virtual shadow maps | Not started; Bevy has none. Needs cells first |
+| Screen-space shadows | Bevy ships contact shadows (needs a depth prepass); not wired into the bench |
+| Near-field GI | Bevy's ambient occlusion is already a visibility bitmask; the bounce-light gather is missing |
+| Far-field voxel clipmap GI, cooked opacity volumes | Not started |
+| AgX | In Bevy; the contrast control and ratio preservation are missing |
+| Volumetric clouds, water | Not started; Bevy has neither |
+| Sky scattering, volumetric fog, screen-space reflections | In Bevy; not wired in |
+| Wind, textures, grass | Not started (see below) |
+| Spatial upscaling | Not started |
+
 ## Layout
 
 - This worktree: branch `trade-wind-0.20`, based on Bevy `v0.20.1` (Rust 1.97.1, wgpu 30).
@@ -88,28 +204,26 @@ detail 17.7 ms; 1 px with shadows matched to the camera 14.0 ms; the 2 px stages
 faster, so the remaining shadow cost (about 10 ms for four 2048 cascades) is no longer
 bound by triangle count.
 
-## Not done yet, roughly in order
+## Build order
 
 1. **Scaling to millions of instances.** Today every instance is an entity, re-sent to the GPU
-   every frame, and tested one by one. Needed before any large-world test:
-   - cells of trees culled and streamed as units;
-   - drawing a far tree's coarsest level straight from the instance test, skipping the
-     hierarchy walk;
-   - one merged proxy per forest patch beyond some distance (the "proxies without instance
-     data" of the architecture).
+   every frame, and tested one by one. In order: cells of trees culled and streamed as
+   units; the coarsest-level shortcut; HLOD forest patches. Then run the 10 million tree test.
 2. **Terrain through the cluster path.** Only cluster geometry occludes cluster geometry, so
-   mountains must be clusters to hide the forest behind them.
-3. **Shadows.** Options, cheapest first: update far cascades less often; coarser shadow maps
-   plus Bevy's screen-space contact shadows for near detail; virtual shadow maps (best
-   quality, largest build, and it needs item 1 first).
+   mountains must be clusters to hide the forest behind them, and cells need terrain
+   occlusion.
+3. **Shadows:** virtual shadow maps plus screen-space shadows. Until then the bench uses
+   four 2048 cascades, which cost about 10 ms; updating far cascades less often is a cheap
+   interim saving.
 4. **Wind, textures, grass.** The bench tree is untextured and static. The cluster path has
-   no vertex animation and no alpha masking; the grass asset is alpha cards.
-5. **Spatial upscaling.** `bevy_metalfx` 0.5 targets Bevy 0.20 and wgpu 30 and has a spatial
-   mode. Untested with this fork.
-6. Sky, volumetric clouds, water, global illumination. Bevy 0.20.1 ships atmospheric
-   scattering, volumetric fog, screen-space reflections, contact shadows, visibility-bitmask
-   ambient occlusion and AgX tonemapping. It has no water, no volumetric clouds and no
-   virtual shadow maps.
+   no vertex animation and no alpha masking, and the grass asset is alpha cards. Wind also
+   decides how much a shadow cache can save, so settle its design before virtual shadow
+   maps are finished.
+5. **Global illumination:** near field first (extend the existing visibility-bitmask pass
+   to gather bounce light), then opacity volumes in the builder, then the voxel clipmap.
+6. **Sky, volumetric clouds, water, AgX controls, spatial upscaling.**
+
+Each step gets a number from the bench or a scene like it before the next one starts.
 
 ## Things that cost time once already
 
