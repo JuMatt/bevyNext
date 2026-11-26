@@ -122,7 +122,7 @@ is untested with this fork.
 | Cells of trees, culled and streamed as units | Done (this fork, `MeshletCell`) |
 | Coarsest-level shortcut | Not started |
 | HLOD voxel proxies for forest patches | Not started |
-| Terrain as clusters, so it can occlude | Not started |
+| Terrain as clusters, so it can occlude | Bench only: `HILLS` + `TERRAIN=clusters`, one meshlet mesh, no streaming |
 | Virtual shadow maps | Not started; Bevy has none. Needs cells first |
 | Screen-space shadows | Bevy ships contact shadows (needs a depth prepass); not wired into the bench |
 | Near-field GI | Bevy's ambient occlusion is already a visibility bitmask; the bounce-light gather is missing |
@@ -199,7 +199,14 @@ cargo run --release --example meshlet_forest --features "meshlet meshlet_process
 
 Plants 2,500 trees on 400 m x 400 m, flies the same arc once per stage and prints a table.
 `CELL=64` plants them as 64 m cells instead of one entity per tree and part; `CHURN=N` then
-despawns and respawns N cells every frame to time streaming.
+despawns and respawns N cells every frame to time streaming. `HILLS=<m>` puts rolling hills
+under the forest (trees and camera follow the ground); `TERRAIN=clusters` (default) draws them
+as a meshlet mesh so they occlude trees, `TERRAIN=mesh` as an ordinary mesh. The terrain bake
+is cached like the tree (2.7 s for 2 km, 17 s for 4.4 km).
+
+Two traps in the table: with cluster terrain, "forest ms" is wrong, because the empty stage
+draws the terrain's shadows at full detail and can cost more than later stages; and a stage
+reading exactly 16.67 ms was capped at 60 Hz by macOS (seen with the window not in front).
 The first stage is the scene before planting, so "forest ms" is the forest alone. Options are
 environment variables, documented at the top of `examples/3d/meshlet_forest.rs`
 (`TREES`, `HEIGHT=720`, `FLY=1`, `SCREENSHOT`, ...). The first run after a builder change
@@ -232,6 +239,10 @@ At one entity per tree, 1 px and 2 px cost the same: the time is fixed per-insta
 (extraction and upload every frame), not triangles. With cells, the million-tree forest
 renders to its 8 km horizon. Most of its 15 ms is the distant trees, each still walked and
 rasterised on its own, which is the job of the coarsest-level shortcut and the HLOD patches.
+On hills (250,000 trees, 64 m cells, 120 m hills, camera 25 m above ground, 1 px): no
+shadows 7.5 ms with the terrain as a mesh, 6.5 ms as clusters; shadows matched 24.8 and
+21.7 ms. Images are identical. The gain is small because the camera sees over most hills.
+
 Streaming 8 cells per frame (250,000 trees) costs nothing measurable; 64 cells (about 3,900
 trees) per frame costs about 0.7 ms.
 

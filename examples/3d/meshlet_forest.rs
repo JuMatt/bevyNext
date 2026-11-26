@@ -17,7 +17,9 @@
 //! | `SPACING`     | 8       | Grid spacing in metres, jittered. |
 //! | `CHURN`       | 0       | With `CELL`: cells despawned and spawned again every frame, to time streaming. |
 //! | `CELL`        | 0       | Side in metres of the square cells trees are grouped into, one entity per cell and part (`MeshletCell`). `0` = one entity per tree and part. |
-//! | `ALTITUDE`    | 60      | Camera height in metres on the bench path. |
+//! | `ALTITUDE`    | 60      | Camera height in metres above the ground on the bench path. |
+//! | `HILLS`       | 0       | Height in metres of rolling hills under the forest. `0` = flat ground. |
+//! | `TERRAIN`     | clusters | With `HILLS`: `clusters` draws the hills as a meshlet mesh, so they hide the trees behind them; `mesh` draws an ordinary mesh, which hides nothing from meshlet culling. |
 //! | `HEIGHT`      | 1080    | Window height in pixels, at 16:9. `720` shows what rendering at 720p for an upscaler would cost. |
 //! | `STAGE_SECS`  | 8       | Seconds measured per stage. |
 //! | `SETTLE_SECS` | 3       | Seconds ignored at the start of each stage. |
@@ -126,6 +128,8 @@ struct Config {
     trees: usize,
     spacing: f32,
     cell: f32,
+    hills: f32,
+    terrain_clusters: bool,
     churn: usize,
     altitude: f32,
     height: u32,
@@ -146,6 +150,8 @@ impl Config {
             trees: env_or("TREES", 2500),
             spacing: env_or("SPACING", 8.0),
             cell: env_or("CELL", 0.0),
+            hills: env_or("HILLS", 0.0),
+            terrain_clusters: env_or("TERRAIN", "clusters".to_string()) != "mesh",
             churn: env_or("CHURN", 0),
             altitude: env_or("ALTITUDE", 60.0),
             height: env_or("HEIGHT", 1080),
@@ -162,6 +168,27 @@ impl Config {
             max_parts: env_or("MAX_PARTS", usize::MAX),
             screenshot: std::env::var("SCREENSHOT").ok(),
         }
+    }
+
+    /// Ground height in metres at `x`, `z`: a few octaves of crossed waves, rotated against
+    /// each other so no ridge lines up with the planting grid. Between 0 and `HILLS`.
+    fn ground_height(&self, x: f32, z: f32) -> f32 {
+        if self.hills <= 0.0 {
+            return 0.0;
+        }
+        let (mut sum, mut amplitude, mut total, mut wavelength) = (0.0, 1.0, 0.0, 500.0);
+        for octave in 0..4 {
+            let (sin, cos) = (octave as f32 * 1.1 + 0.3).sin_cos();
+            let u = x * cos - z * sin;
+            let v = x * sin + z * cos;
+            sum += amplitude
+                * (u / wavelength * TAU + octave as f32 * 1.7).sin()
+                * (v / (wavelength * 1.3) * TAU + octave as f32 * 0.9).cos();
+            total += amplitude;
+            amplitude *= 0.45;
+            wavelength /= 2.1;
+        }
+        self.hills * 0.5 * (sum / total + 1.0)
     }
 
     /// Half the side of the square the forest covers, in metres.
@@ -274,8 +301,12 @@ fn setup(
             far: 20_000.0,
             ..default()
         }),
-        Transform::from_xyz(half * 0.6, config.altitude, half * 0.6)
-            .looking_at(Vec3::new(0.0, 0.0, 0.0), Vec3::Y),
+        Transform::from_xyz(
+            half * 0.6,
+            config.ground_height(half * 0.6, half * 0.6) + config.altitude,
+            half * 0.6,
+        )
+        .looking_at(Vec3::new(0.0, 0.0, 0.0), Vec3::Y),
     ));
     if config.fly {
         camera.insert(FreeCamera::default());
@@ -300,14 +331,27 @@ fn setup(
     ));
 
     let ground = half * 2.0 + 400.0;
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(ground, ground))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.20, 0.26, 0.12),
-            perceptual_roughness: 1.0,
-            ..default()
-        })),
-    ));
+    let ground_material = MeshMaterial3d(materials.add(StandardMaterial {
+        base_color: Color::srgb(0.20, 0.26, 0.12),
+        perceptual_roughness: 1.0,
+        ..default()
+    }));
+    if config.hills <= 0.0 {
+        commands.spawn((
+            Mesh3d(meshes.add(Plane3d::default().mesh().size(ground, ground))),
+            ground_material,
+        ));
+    } else if config.terrain_clusters {
+        commands.spawn((
+            MeshletMesh3d(meshlets.add(terrain_meshlet_mesh(&config, ground))),
+            ground_material,
+        ));
+    } else {
+        commands.spawn((
+            Mesh3d(meshes.add(terrain_mesh(&config, ground))),
+            ground_material,
+        ));
+    }
 
     // Load the cached meshlet meshes if both are there, else wait for the glTF and bake.
     let cached = ["bark", "leaves"].map(|part| {
@@ -589,13 +633,14 @@ fn plant_forest(
         let seed = i as u32 * 4 + 17;
         let (col, row) = ((i % side) as f32, (i / side) as f32);
         let jitter = Vec2::new(hash(seed), hash(seed + 1)) - 0.5;
-        let transform = Transform::from_xyz(
+        let (x, z) = (
             (col + 0.5 + jitter.x * 0.8) * config.spacing - half,
-            0.0,
             (row + 0.5 + jitter.y * 0.8) * config.spacing - half,
-        )
-        .with_rotation(Quat::from_rotation_y(hash(seed + 2) * TAU))
-        .with_scale(Vec3::splat(0.8 + hash(seed + 3) * 0.6));
+        );
+        // Sunk a little so roots stay in the ground on slopes
+        let transform = Transform::from_xyz(x, config.ground_height(x, z) - 0.3, z)
+            .with_rotation(Quat::from_rotation_y(hash(seed + 2) * TAU))
+            .with_scale(Vec3::splat(0.8 + hash(seed + 3) * 0.6));
 
         if config.cell > 0.0 {
             let key = (
@@ -766,9 +811,14 @@ fn run_sweep(
     let empty = sweep.results[0].0;
     println!("\n===== meshlet_forest bench =====");
     println!(
-        "{} trees, {} m spacing, {}, camera at {} m, {}x{}, leaves {}",
+        "{} trees, {} m spacing, {}, {}, camera at {} m, {}x{}, leaves {}",
         config.trees,
         config.spacing,
+        match (config.hills > 0.0, config.terrain_clusters) {
+            (false, _) => "flat ground".to_string(),
+            (true, true) => format!("{} m hills as clusters", config.hills),
+            (true, false) => format!("{} m hills as a mesh", config.hills),
+        },
         if config.cell > 0.0 {
             format!(
                 "{} m cells, {} streamed per frame",
@@ -825,9 +875,16 @@ fn fly_bench_path(
     let radius = (config.half_extent() * 0.55).max(20.0);
     // About 25 m/s, an albatross glide, whatever the forest size.
     let angle = seconds * 25.0 / radius;
-    let position = Vec3::new(angle.cos() * radius, config.altitude, angle.sin() * radius);
     let ahead = Vec3::new(-angle.sin(), 0.0, angle.cos());
-    let target = position + ahead * (radius * 1.2).min(150.0) - Vec3::Y * config.altitude * 0.9;
+    let (x, z) = (angle.cos() * radius, angle.sin() * radius);
+    let distance = (radius * 1.2).min(150.0);
+    // Stay `ALTITUDE` above the ground under the camera and a little ahead of it
+    let ground = config
+        .ground_height(x, z)
+        .max(config.ground_height(x + ahead.x * 40.0, z + ahead.z * 40.0));
+    let position = Vec3::new(x, ground + config.altitude, z);
+    let mut target = position + ahead * distance;
+    target.y = config.ground_height(target.x, target.z) + config.altitude * 0.1;
     *transform = Transform::from_translation(position).looking_at(target, Vec3::Y);
 }
 
@@ -862,4 +919,68 @@ fn churn_cells(
         }
     }
     *next += config.churn;
+}
+
+/// A square heightfield of side `size` centred on the origin, following
+/// [`Config::ground_height`], with about one vertex every 4 m.
+fn terrain_mesh(config: &Config, size: f32) -> Mesh {
+    let quads = ((size / 4.0).ceil() as u32).clamp(16, 1024);
+    let step = size / quads as f32;
+    let row = quads + 1;
+    let mut positions = Vec::with_capacity((row * row) as usize);
+    let mut normals = Vec::with_capacity((row * row) as usize);
+    let mut uvs = Vec::with_capacity((row * row) as usize);
+    for j in 0..row {
+        for i in 0..row {
+            let x = i as f32 * step - size * 0.5;
+            let z = j as f32 * step - size * 0.5;
+            positions.push([x, config.ground_height(x, z), z]);
+            let dx = config.ground_height(x + step, z) - config.ground_height(x - step, z);
+            let dz = config.ground_height(x, z + step) - config.ground_height(x, z - step);
+            normals.push(Vec3::new(-dx, 2.0 * step, -dz).normalize().to_array());
+            uvs.push([i as f32 / quads as f32, j as f32 / quads as f32]);
+        }
+    }
+    let mut indices = Vec::with_capacity((quads * quads * 6) as usize);
+    for j in 0..quads {
+        for i in 0..quads {
+            let a = j * row + i;
+            let (b, c, d) = (a + 1, a + row, a + row + 1);
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(indices))
+}
+
+/// [`terrain_mesh`] as a meshlet mesh, baked once and cached next to the tree.
+fn terrain_meshlet_mesh(config: &Config, size: f32) -> MeshletMesh {
+    let path = config.cache_path(&format!("terrain_{size:.0}m_{:.0}m", config.hills));
+    if let Some(mesh) = File::open(&path)
+        .ok()
+        .and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok())
+    {
+        return mesh;
+    }
+    let started = Instant::now();
+    let mesh = MeshletMesh::from_mesh(
+        &terrain_mesh(config, size),
+        MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
+    )
+    .expect("terrain mesh converts to a meshlet mesh");
+    info!(
+        "Baked the terrain in {:.1} s ({} clusters).",
+        started.elapsed().as_secs_f32(),
+        mesh.cluster_count()
+    );
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(file) = File::create(&path) {
+        let _ = mesh.write_to(&mut BufWriter::new(file));
+    }
+    mesh
 }

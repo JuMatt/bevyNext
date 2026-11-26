@@ -1635,7 +1635,7 @@ fn verify_bvh(
                 let sphere_error = (sphere.center - child.lod_bounds[i].center).length()
                     - (sphere.radius - child.lod_bounds[i].radius);
                 assert!(
-                    sphere_error <= 0.0001,
+                    sphere_error <= lod_sphere_tolerance(sphere.center.into(), sphere.radius),
                     "BVH lod spheres are not monotonic ({sphere_error})"
                 );
             }
@@ -1649,13 +1649,20 @@ fn verify_bvh(
                     .length()
                     - (sphere.radius - meshlet.lod_group_sphere.radius());
                 assert!(
-                    sphere_error <= 0.0001,
+                    sphere_error <= lod_sphere_tolerance(sphere.center.into(), sphere.radius),
                     "meshlet lod spheres are not monotonic: ({sphere_error})"
                 );
                 reachable[mid] = true;
             }
         }
     }
+}
+
+/// How far a child's lod sphere may stick out of its parent's before the hierarchy counts as
+/// broken: a tenth of a millimetre, or what `f32` rounding leaves on a sphere this large or
+/// this far from the origin (kilometre-wide meshes such as terrain).
+fn lod_sphere_tolerance(center: Vec3A, radius: f32) -> f32 {
+    0.0001_f32.max((center.length() + radius.abs()) * 8.0 * f32::EPSILON)
 }
 
 fn aabb_default() -> Aabb3d {
