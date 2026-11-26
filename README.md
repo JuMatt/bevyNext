@@ -6,6 +6,44 @@
 [![Docs](https://docs.rs/bevy/badge.svg)](https://docs.rs/bevy/latest/bevy/)
 [![Discord](https://img.shields.io/discord/691052431525675048.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/bevy)
 
+## Trade Wind fork
+
+This branch (`trade-wind-0.20`) is a fork of Bevy 0.20.1 built for Trade Wind, a flight game
+over huge forested islands. It targets one machine, an Apple M2 Pro at 1080p and 30 fps, and
+pushes Bevy's virtual geometry (meshlet) renderer towards lush forests at a giant scale.
+Working notes, design and benchmark history are in [`TRADE_WIND.md`](TRADE_WIND.md).
+
+What the fork adds to Bevy:
+
+- **Virtual geometry on Apple M1/M2.** The meshlet visibility buffer works without 64-bit
+  texture atomics (a storage-buffer path), and an upstream depth-pyramid bug is fixed.
+- **Voxel levels of detail.** Foliage that triangle simplification cannot reduce turns into
+  area-preserving voxel proxies, so whole trees stay cheap at any distance.
+- **`MeshletLodSettings`**: detail error in pixels for cameras and shadow maps, with shadows
+  capped to what the camera can resolve.
+- **`MeshletTwoSided`**: two-sided leaves without baked back faces.
+- **`MeshletCell`**: one entity draws thousands of instances. Instance data persists on the
+  GPU, cells are culled and streamed as units, and a million trees render to an 8 km horizon.
+- **`ShadowCascadeUpdateInterval`**: far shadow cascades redrawn every N frames, staggered
+  (12.2 ms to 6.9 ms on the forest scene).
+- **`MeshletWind` / `MeshletWindSway`**: gusting wind on trees, grass and flowers, identical in
+  both rasterizers, with correct motion vectors and culling.
+- **Atmosphere with meshlets**: Bevy's procedural atmosphere now works on meshlet views.
+- Fixes to the cluster builder's bounding spheres, and hidden-entity extraction.
+
+The `meshlet_forest` example is the benchmark and showcase: rolling hills, a closed forest of
+four tree variants, streamed grass with flower meadows out to 200 m, Bevy's physical sky,
+raymarched volumetric cumulus lit through the atmosphere, and wind. It runs in about 23 ms per
+frame on the M2 Pro with shadows.
+
+```sh
+FLY=1 FLY_PITCH=10 LAYOUT=meadow TREES=50000 SPACING=9 TREE_SCALE=3 CELL=64 HILLS=60 GRASS=100 ALTITUDE=15 \
+  cargo run --release --example meshlet_forest --features "meshlet meshlet_processor free_camera"
+```
+
+The tree assets are licensed and not in the repository (`assets/trade_wind/` is git-ignored);
+see `TRADE_WIND.md` for how they are converted.
+
 ## What is Bevy?
 
 Bevy is a refreshingly simple data-driven game engine built in Rust. It is free and open-source forever!

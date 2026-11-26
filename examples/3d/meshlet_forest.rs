@@ -19,11 +19,13 @@
 //! | `CELL`        | 0       | Side in metres of the square cells trees are grouped into, one entity per cell and part (`MeshletCell`). `0` = one entity per tree and part. |
 //! | `ALTITUDE`    | 60      | Camera height in metres above the ground on the bench path. |
 //! | `GRASS`       | 0       | Grass blades per square metre, in 2 m patches streamed around the camera. `0` = no grass. Try 100. |
-//! | `GRASS_RADIUS`| 120     | With `GRASS`: radius in metres of the grass around the camera. |
+//! | `GRASS_RADIUS`| 200     | With `GRASS`: radius in metres of the grass around the camera. |
 //! | `LOOK`        | 1       | Sunlight exposure, AgX tonemapping, SMAA and haze. `0` = the plain look of the earlier history rows. |
 //! | `SKY`         | 1       | With `LOOK`: Bevy's physical atmosphere for the sky and aerial perspective, instead of a flat colour and distance fog. |
 //! | `SKY_ENV_SIZE`| 0       | With `SKY`: side of the environment map the atmosphere lights the scene with. `0` = a constant sky-coloured ambient instead, 2.6 ms cheaper. |
-//! | `CLOUDS`      | 0.42    | With `LOOK`: coverage threshold of a cumulus layer 1.8 km up (lower = more cloud). `0` = no clouds. |
+//! | `CLOUDS`      | 0.42    | With `LOOK`: coverage threshold of volumetric cumulus 1.8 km up (lower = more cloud). `0` = no clouds. |
+//! | `CLOUD_STEPS` | 16      | View-ray samples through the cloud slab. |
+//! | `CLOUD_THICKNESS` | 1000 | Depth of the cloud slab in metres. |
 //! | `WIND`        | 1       | Wind strength (`MeshletWind`); trees, grass and flowers sway (`MeshletWindSway`). `0` = still. |
 //! | `FOG`         | 9000    | With `LOOK`: distance in metres at which haze hides most of the view. |
 //! | `LAYOUT`      | grid    | `grid` plants every grid point. `meadow` keeps a point with the probability of a forest-cover field, giving forest masses and open meadows; `TREES` then counts grid points, not trees, and grass thins under the canopy. |
@@ -164,6 +166,8 @@ struct Config {
     look: bool,
     sky: bool,
     clouds: f32,
+    cloud_steps: u32,
+    cloud_thickness: f32,
     wind: f32,
     stages: Option<Vec<usize>>,
     cascades: usize,
@@ -201,6 +205,8 @@ impl Config {
             look: env_or("LOOK", 1u8) != 0,
             sky: env_or("SKY", 1u8) != 0,
             clouds: env_or("CLOUDS", 0.42),
+            cloud_steps: env_or("CLOUD_STEPS", 16),
+            cloud_thickness: env_or("CLOUD_THICKNESS", 1000.0),
             wind: env_or("WIND", 1.0),
             stages: std::env::var("STAGES").ok().map(|list| {
                 list.split(',')
@@ -214,7 +220,7 @@ impl Config {
             cascade_every: env_or("CASCADE_EVERY", 2),
             meadow: env_or("LAYOUT", "grid".to_string()) == "meadow",
             fog: env_or("FOG", 9000.0),
-            grass_radius: env_or("GRASS_RADIUS", 120.0),
+            grass_radius: env_or("GRASS_RADIUS", 200.0),
             terrain_clusters: env_or("TERRAIN", "clusters".to_string()) != "mesh",
             churn: env_or("CHURN", 0),
             altitude: env_or("ALTITUDE", 60.0),
@@ -530,8 +536,14 @@ fn setup(
                 Vec2::splat(CLOUD_LAYER_HALF_SIDE),
             ))),
             MeshMaterial3d(cloud_materials.add(CloudMaterial {
-                params: Vec4::new(config.clouds, 0.22, 6.0, 2.0),
-                sun: towards_sun.extend(if config.sky { 2.2 } else { 1.0 }),
+                params: Vec4::new(config.clouds, 0.12, 6.0, 2.0),
+                sun: towards_sun.extend(1.0),
+                slab: Vec4::new(
+                    CLOUD_ALTITUDE,
+                    config.cloud_thickness,
+                    config.cloud_steps as f32,
+                    CLOUD_LONGEST_MARCH,
+                ),
             })),
             Transform::from_xyz(0.0, CLOUD_ALTITUDE, 0.0),
             NotShadowCaster,
@@ -1674,10 +1686,12 @@ fn sun_rotation() -> Quat {
 
 /// Height in metres of the cloud layer.
 const CLOUD_ALTITUDE: f32 = 1800.0;
+/// Longest stretch of a view ray marched through the cloud slab, in metres.
+const CLOUD_LONGEST_MARCH: f32 = 3500.0;
 /// Half the side in metres of the cloud plane, which follows the camera.
 const CLOUD_LAYER_HALF_SIDE: f32 = 18_000.0;
 
-/// A cumulus layer drawn on a plane (`assets/shaders/trade_wind_clouds.wesl`).
+/// Volumetric cumulus marched from a plane at the cloud base (`assets/shaders/trade_wind_clouds.wesl`).
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 struct CloudMaterial {
     /// Coverage threshold, edge softness, wind x and z in m/s.
@@ -1686,6 +1700,9 @@ struct CloudMaterial {
     /// Direction towards the sun, and brightness of the sunlit tops.
     #[uniform(1)]
     sun: Vec4,
+    /// Base altitude, thickness, view-ray steps, longest march in metres.
+    #[uniform(2)]
+    slab: Vec4,
 }
 
 impl Material for CloudMaterial {

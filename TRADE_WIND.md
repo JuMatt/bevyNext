@@ -128,7 +128,7 @@ is untested with this fork.
 | Near-field GI | Bevy's ambient occlusion is already a visibility bitmask; the bounce-light gather is missing |
 | Far-field voxel clipmap GI, cooked opacity volumes | Not started |
 | AgX | In Bevy and used by the bench (`LOOK`); the contrast control and ratio preservation are missing |
-| Volumetric clouds, water | Bench: a 2D cumulus layer (`assets/shaders/trade_wind_clouds.wesl`) 1.8 km up; no volume, no cloud shadows. Water not started |
+| Volumetric clouds, water | Bench: raymarched cumulus (`assets/shaders/trade_wind_clouds.wesl`) in a 1.8 to 2.8 km slab, lit by the scene's sun through the atmosphere's transmittance LUT; about 1 to 1.5 ms. No cloud shadows on the ground, no temporal reprojection. Water not started |
 | Sky scattering, volumetric fog, screen-space reflections | Atmosphere wired into the bench (`SKY`); its sky-driven lighting costs 2.6 ms, so a constant ambient is the default. Volumetric fog and SSR not wired in |
 | Grass | Bench: real blade geometry in meshlet patches, streamed cells, no wind, no shadow casting |
 | Wind | Done for meshlets (fork change 11): trees, grass and flowers sway |
@@ -237,7 +237,7 @@ as a meshlet mesh so they occlude trees, `TERRAIN=mesh` as an ordinary mesh. The
 is cached like the tree (2.7 s for 2 km, 17 s for 4.4 km).
 
 `GRASS=<blades per m2>` streams grass cells (16 m, of 2 m blade patches baked as a meshlet
-mesh) within `GRASS_RADIUS` (120 m) of the camera; grass casts no shadow-map shadows. Blade
+mesh) within `GRASS_RADIUS` (200 m) of the camera; grass casts no shadow-map shadows. Blade
 heights vary in clumps, with taller grass in hollows and a few seed stems; flowers (stems,
 yellow and white heads, separate meshes) grow in drifts in the meadows. Over the outer half of
 the radius patches get shorter until they sink into the ground, so there is no visible edge;
@@ -251,12 +251,18 @@ sunlight exposure with raw sunlight, AgX, SMAA, sky ambient and distance haze (`
 picks one. `TREE_SCALE` scales them all.
 
 `SKY=1` (default) uses Bevy's atmosphere for the sky and aerial perspective;
-`SKY_ENV_SIZE=128` also lights the scene from it (2.6 ms). `CLOUDS=<coverage>` (0.42) draws a
-cloud layer, about 0.2 to 0.6 ms. `WIND=<strength>` (1) sways trees, grass and flowers, about
+`SKY_ENV_SIZE=128` also lights the scene from it (2.6 ms). `CLOUDS=<coverage>` (0.42) draws
+volumetric cumulus: each pixel of a plane at the cloud base marches its view ray through a
+1 km slab (`CLOUD_STEPS`, 16; `CLOUD_THICKNESS`, 1000), with 3 light samples towards the sun,
+a multiple-scattering term and a per-pixel jitter. Sunlight comes from the scene's directional
+light and, with `SKY`, Bevy's atmosphere transmittance LUT (mesh view bindings 31 to 33), so
+the clouds follow the sun's colour and the exposure. 16 steps cost about 1 to 1.5 ms, 32
+about 2.5 ms, on the meadow view. Grass out to 200 m instead of 120 m costs about 0.5 to 1 ms. `WIND=<strength>` (1) sways trees, grass and flowers, about
 0.5 ms. `FLY_PITCH=<degrees>` tilts the fly-mode start view up.
 
 The scene closest to the reference images so far (25,000 forest-sized trees, closed canopy,
-meadows with flowers, atmosphere, clouds, wind; about 21 ms with shadows matched):
+meadows with flowers, atmosphere, volumetric clouds, wind, grass to 200 m; about 23 ms with
+shadows matched, 19.5 ms without clouds and with grass to 120 m):
 
 ```
 LAYOUT=meadow TREES=50000 SPACING=9 TREE_SCALE=3 CELL=64 HILLS=60 GRASS=100 ALTITUDE=15 cargo run --release --example meshlet_forest --features "meshlet meshlet_processor free_camera"
