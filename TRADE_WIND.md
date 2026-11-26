@@ -146,12 +146,12 @@ is untested with this fork.
   variants A to D in USD, all converted to glTF, no textures in the download). They are small
   trees, about 4 to 5 m tall; `TREE_SCALE=3` makes forest-sized ones. B is large (3 million
   triangles), C and D young (0.4 and 0.5 million).
-- `tools/trade_wind/usd_to_glb.py`: the conversion. Blender imports the USD point instancer
+- `docs/trade_wind/usd_to_glb.py`: the conversion. Blender imports the USD point instancer
   (which places the leaf and branch clusters) as a geometry-nodes point cloud that neither its
   glTF exporter nor Convert to Mesh realizes, so the script reads the instancer with `usdcat`
   and places linked copies itself. Its A matches the original A.glb triangle for triangle.
   `/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python
-  tools/trade_wind/usd_to_glb.py -- <in.usd> <out.glb>`, then copy into `assets/trade_wind/`.
+  docs/trade_wind/usd_to_glb.py -- <in.usd> <out.glb>`, then copy into `assets/trade_wind/`.
 - `../grass_clumps_rbojr_ue_mid`: alpha-card grass clumps with textures. Not used yet.
 
 ## What the fork changes (all under `crates/bevy_pbr/src/meshlet/` unless noted)
