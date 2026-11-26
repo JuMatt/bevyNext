@@ -99,6 +99,9 @@ impl MeshletMesh {
         let mut bvh = BvhBuilder::default();
         let mut all_groups = Vec::new();
         let mut simplification_queue: Vec<_> = (0..meshlets.len() as u32).collect();
+        // The largest error a group may take on at the level being built. Unlimited for the
+        // first level, which has no earlier one to compare with.
+        let mut error_budget = f32::INFINITY;
         let mut stuck = Vec::new();
         while !simplification_queue.is_empty() {
             let s = debug_span!("simplify lod", meshlets = simplification_queue.len());
@@ -143,7 +146,7 @@ impl MeshletMesh {
 
                 // If the group only has a single meshlet we can't simplify it
                 if group.meshlets.len() == 1 {
-                    return GroupResult::Stuck(group);
+                    return GroupResult::Stuck(group, false);
                 }
 
                 // Replace the group with voxel proxies: used when it already holds proxies,
@@ -168,9 +171,16 @@ impl MeshletMesh {
                 let s = debug_span!("simplify group", meshlets = group.meshlets.len());
                 let _e = s.enter();
 
-                // Only geometry in many separate pieces (leaves, twigs) may turn into voxels.
-                // Continuous surfaces must stay triangles, or they would open up into holes.
+                // Voxels suit geometry that is loose (leaves) or thin (twigs and branches
+                // narrower than a voxel). A continuous surface wider than its voxels must stay
+                // triangles, or it would open up into holes.
+                let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
                 let loose = group_is_loose(&group, &meshlets, &position_only_vertex_remap);
+                // Loose geometry has no better form than voxels, whatever their error. Thin
+                // geometry does, so its voxels must respect the level's error budget.
+                let voxels_fit = loose
+                    || (voxels.thin_fraction >= VOXEL_MIN_THIN_FRACTION
+                        && voxels.error <= error_budget);
 
                 // Simplify the group to ~50% triangle count
                 let Some((simplified_group_indices, mut group_error)) = simplify_meshlet_group(
@@ -182,30 +192,38 @@ impl MeshletMesh {
                     &vertex_locks,
                 ) else {
                     // Couldn't simplify the group enough
-                    if loose {
-                        let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
+                    if voxels_fit {
                         return use_voxels(group, voxels);
                     }
-                    return GroupResult::Stuck(group);
+                    return GroupResult::Stuck(group, false);
                 };
 
-                let mut area_kept = group
+                // Such geometry can simplify, but twigs only do with a large error, and
+                // leaves by shrinking, level after level, until the canopy thins out and its
+                // shadow fades. Take voxels when they stay closer to the original, or when too
+                // much area has gone: voxels keep it.
+                let area_kept = group
                     .meshlets
                     .iter()
                     .map(|&id| meshlet_area_kept[id as usize])
                     .sum::<f32>()
-                    / group.meshlets.len() as f32;
-                if loose {
-                    let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
-                    area_kept *= triangles_area(&simplified_group_indices, &vertex_buffer)
-                        / voxels.source_area.max(f32::MIN_POSITIVE);
-                    // Loose geometry can simplify, but twigs only do with a large error, and
-                    // leaves by shrinking, level after level, until the canopy thins out and
-                    // its shadow fades. Take voxels when they stay closer to the original, or
-                    // when too much area has gone: voxels keep it.
-                    if voxels.error < group_error || area_kept < LOOSE_GROUP_MIN_AREA_KEPT {
-                        return use_voxels(group, voxels);
-                    }
+                    / group.meshlets.len() as f32
+                    * triangles_area(&simplified_group_indices, &vertex_buffer)
+                    / voxels.source_area.max(f32::MIN_POSITIVE);
+                if voxels_fit
+                    && (voxels.error < group_error || area_kept < LOOSE_GROUP_MIN_AREA_KEPT)
+                {
+                    return use_voxels(group, voxels);
+                }
+
+                // The simplifier always reaches its target, and where a group is boxed in by
+                // locked borders it gets there with a collapse far worse than its peers'. A
+                // group's error is passed on to every coarser level built from it, so one such
+                // group would hold a whole branch of the hierarchy at full detail until that
+                // error is tolerable. Leave the group as it is instead and retry it at a coarser
+                // level, where its neighbours differ and such an error is ordinary.
+                if group_error > error_budget {
+                    return GroupResult::Stuck(group, true);
                 }
 
                 // Force the group error to be atleast as large as all of its constituent meshlet's
@@ -263,15 +281,17 @@ impl MeshletMesh {
             let first_group = all_groups.len() as u32;
             let mut passed_tris = 0;
             let mut stuck_tris = 0;
+            let mut over_budget_groups = 0;
             let passed = simplified
                 .into_iter()
                 .filter_map(|result| match result {
                     GroupResult::Simplified(group, new_meshlets, area_kept) => {
                         Some((group, new_meshlets, Some(area_kept)))
                     }
-                    GroupResult::Stuck(group) => {
+                    GroupResult::Stuck(group, over_budget) => {
                         stuck_tris +=
                             triangles_in_meshlets(&meshlets, group.meshlets.iter().copied());
+                        over_budget_groups += u32::from(over_budget);
                         stuck.push(group);
                         None
                     }
@@ -305,13 +325,31 @@ impl MeshletMesh {
             }
 
             // If we have enough triangles that passed, we can retry simplifying the stuck
-            // meshlets.
-            if passed_tris > stuck_tris / 3 {
+            // meshlets. Those held back by the error budget are always retried: the budget
+            // has grown.
+            if passed_tris > stuck_tris / 3 || over_budget_groups > 0 {
                 simplification_queue.extend(stuck.drain(..).flat_map(|group| group.meshlets));
             }
 
             bvh.add_lod(first_group, &all_groups);
-            debug!("meshlet level of detail built: {level:?}, {stuck_tris} triangles stuck");
+            debug!(
+                "meshlet level of detail built: {level:?}, {stuck_tris} triangles stuck, \
+                {over_budget_groups} groups over the error budget of {error_budget}"
+            );
+
+            // The next level may be a few times worse than this one typically was, and the
+            // budget always grows, so that every group gets through in the end.
+            let mut errors: Vec<f32> = all_groups[first_group as usize..]
+                .iter()
+                .map(|group| group.parent_error)
+                .collect();
+            errors.sort_unstable_by(f32::total_cmp);
+            let typical = errors.get(errors.len() / 2).copied().unwrap_or(0.0);
+            error_budget = if error_budget.is_finite() {
+                (typical * ERROR_BUDGET_PER_LEVEL).max(error_budget * 2.0)
+            } else {
+                typical * ERROR_BUDGET_PER_LEVEL
+            };
         }
 
         // If there's any stuck meshlets left, add another LOD level with only them
@@ -699,10 +737,15 @@ const VOXEL_ERROR_PER_SIZE: f32 = 0.5;
 /// The most area a voxel proxy triangle may have, in voxel cross-sections. Above one because
 /// a flat sheet crossing a voxel at an angle is larger than the voxel's face.
 const VOXEL_MAX_PROXY_AREA: f32 = 1.5;
+/// How many times the typical error of one level of detail a group of the next may reach.
+const ERROR_BUDGET_PER_LEVEL: f32 = 4.0;
+/// A group is thin enough for voxels when at least this fraction of its area lies in voxels
+/// that hold both of its sides.
+const VOXEL_MIN_THIN_FRACTION: f32 = 0.5;
 /// A group in at least this many separate pieces is loose geometry such as leaves or twigs.
 const LOOSE_GROUP_PIECES: usize = 8;
-/// Loose geometry is voxelized once simplifying it would leave less than this fraction of
-/// its original surface area.
+/// Loose or thin geometry is voxelized once simplifying it would leave less than this
+/// fraction of its original surface area.
 const LOOSE_GROUP_MIN_AREA_KEPT: f32 = 0.8;
 
 /// What happened to a group of meshlets when building the next level of detail.
@@ -712,8 +755,9 @@ enum GroupResult {
     Simplified(TempMeshletGroup, (Meshlets, Vec<TempMeshletCullData>), f32),
     /// The group was replaced by voxel proxy triangles: the group and their vertices.
     Voxelized(TempMeshletGroup, Vec<[f32; 8]>),
-    /// Nothing could be done, the group is retried later or left as the coarsest level.
-    Stuck(TempMeshletGroup),
+    /// Nothing could be done, the group is retried later or left as the coarsest level. The
+    /// flag tells whether it could have been simplified, but only beyond the error budget.
+    Stuck(TempMeshletGroup, bool),
 }
 
 /// Totals for one pass of the level-of-detail build, for logging.
@@ -786,6 +830,9 @@ struct VoxelizedGroup {
     error: f32,
     /// Total area of the triangles that were replaced.
     source_area: f32,
+    /// Fraction of that area lying in voxels that hold triangles facing both ways, as a twig
+    /// narrower than its voxel does. Near zero for a surface wider than its voxels.
+    thin_fraction: f32,
 }
 
 /// Replaces a group of meshlets that triangle simplification cannot reduce well (loose
@@ -885,6 +932,12 @@ fn voxelize_meshlet_group(
         voxel_size *= 1.25;
     };
 
+    let thin_area: f32 = voxels
+        .values()
+        .filter(|(_, sides)| sides.iter().all(|side| side.area > 0.0))
+        .map(|(_, sides)| sides[0].area + sides[1].area)
+        .sum();
+
     // Stable order, so that baking the same mesh twice gives the same result.
     let mut cells: Vec<_> = voxels.into_iter().collect();
     cells.sort_unstable_by_key(|(cell, _)| cell.to_array());
@@ -926,6 +979,7 @@ fn voxelize_meshlet_group(
         vertices,
         error: voxel_size * VOXEL_ERROR_PER_SIZE,
         source_area,
+        thin_fraction: thin_area / source_area.max(f32::MIN_POSITIVE),
     }
 }
 
@@ -960,6 +1014,15 @@ fn group_is_loose(
     meshlets: &Meshlets,
     position_only_vertex_remap: &[u32],
 ) -> bool {
+    group_piece_count(group, meshlets, position_only_vertex_remap) >= LOOSE_GROUP_PIECES
+}
+
+/// The number of separate pieces of surface in a group.
+fn group_piece_count(
+    group: &TempMeshletGroup,
+    meshlets: &Meshlets,
+    position_only_vertex_remap: &[u32],
+) -> usize {
     // Union-find over the group's vertices, joined by its triangles
     let mut parents = <HashMap<u32, u32>>::default();
     fn find(parents: &mut HashMap<u32, u32>, mut v: u32) -> u32 {
@@ -987,11 +1050,10 @@ fn group_is_loose(
         }
     }
     let vertices: Vec<u32> = parents.keys().copied().collect();
-    let pieces = vertices
+    vertices
         .into_iter()
         .filter(|&v| find(&mut parents, v) == v)
-        .count();
-    pieces >= LOOSE_GROUP_PIECES
+        .count()
 }
 
 /// Cuts a run of voxel proxy triangles (three unshared vertices each) into meshlets.

@@ -53,7 +53,7 @@ use std::{
 };
 
 /// Part of the cache file names. Bump it when the baking code changes what it produces.
-const BAKE_VERSION: &str = "voxel3";
+const BAKE_VERSION: &str = "voxel4";
 
 /// One pass over the bench arc with fixed settings.
 struct Stage {
