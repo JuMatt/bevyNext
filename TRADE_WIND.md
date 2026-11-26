@@ -206,7 +206,11 @@ as a meshlet mesh so they occlude trees, `TERRAIN=mesh` as an ordinary mesh. The
 is cached like the tree (2.7 s for 2 km, 17 s for 4.4 km).
 
 `GRASS=<blades per m2>` streams grass cells (16 m, of 2 m blade patches baked as a meshlet
-mesh) within `GRASS_RADIUS` (80 m) of the camera; grass casts no shadow-map shadows.
+mesh) within `GRASS_RADIUS` (120 m) of the camera; grass casts no shadow-map shadows. Blade
+heights vary in clumps, with taller grass in hollows and a few seed stems; flowers (stems,
+yellow and white heads, separate meshes) grow in drifts in the meadows. Over the outer half of
+the radius patches get shorter until they sink into the ground, so there is no visible edge;
+cells there are rebuilt as the camera moves. Radius 140 m costs about 1.6 ms more than 80 m.
 `LAYOUT=meadow` keeps each grid point with the probability of a forest-cover noise field, for
 forest masses and open meadows; `TREES` then counts grid points. `LOOK=1` (default) adds
 sunlight exposure with raw sunlight, AgX, SMAA, sky ambient and distance haze (`FOG`, 9 km);
