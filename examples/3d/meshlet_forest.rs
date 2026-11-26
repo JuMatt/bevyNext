@@ -1,34 +1,43 @@
 //! Trade Wind R2 bench: a forest of one tree drawn as meshlet clusters, timed at 1080p.
 //!
 //! The tree is a glTF made of instanced parts. On the first run the parts are merged into
-//! one mesh per material, converted to meshlet meshes and cached next to the glTF, which
-//! takes a few minutes. Later runs load the cache.
+//! one mesh per material, converted to meshlet meshes and cached next to the glTF. Later
+//! runs load the cache.
+//!
+//! By default the bench flies the same arc over the forest once per stage, each stage with
+//! different level-of-detail and shadow settings, then prints one table and exits. The first
+//! stage is the scene before any tree is planted, so the table can show what the forest
+//! alone costs.
 //!
 //! Settings are environment variables:
 //!
-//! | Variable     | Default | Meaning |
-//! |--------------|---------|---------|
-//! | `TREES`      | 2500    | Trees planted. `0` gives the empty-scene baseline. |
-//! | `SPACING`    | 8       | Grid spacing in metres, jittered. |
-//! | `BENCH_SECS` | 20      | Seconds measured after warm-up. `0` = fly freely, no exit. |
-//! | `WARMUP_SECS`| 6       | Seconds ignored before measuring. |
-//! | `ALTITUDE`   | 60      | Camera height in metres on the bench path. |
-//! | `SHADOWS`    | 1       | Sun shadow cascades on or off. |
-//! | `TWO_SIDED`  | 1       | Bake leaf cards with back faces, since meshlets cull back faces. |
-//! | `LEAVES`     | 1       | Plant the leaf meshes. `0` draws bare trees. |
-//! | `SLOTS_LOG2` | 21      | log2 of `MeshletPlugin::cluster_buffer_slots`. |
-//! | `TREE`       | trade_wind/Tree_Japanese_Medlar_01_A.glb | Asset path of the tree. |
-//! | `SCREENSHOT` | none    | Path of a PNG saved when measuring starts. |
-//! | `MAX_PARTS`  | all     | Bake only the first N parts (quick tests; uses its own cache). |
+//! | Variable      | Default | Meaning |
+//! |---------------|---------|---------|
+//! | `TREES`       | 2500    | Trees planted. |
+//! | `SPACING`     | 8       | Grid spacing in metres, jittered. |
+//! | `ALTITUDE`    | 60      | Camera height in metres on the bench path. |
+//! | `HEIGHT`      | 1080    | Window height in pixels, at 16:9. `720` shows what rendering at 720p for an upscaler would cost. |
+//! | `STAGE_SECS`  | 8       | Seconds measured per stage. |
+//! | `SETTLE_SECS` | 3       | Seconds ignored at the start of each stage. |
+//! | `WARMUP_SECS` | 6       | Seconds ignored at the start of the first two stages. |
+//! | `FLY`         | 0       | `1` = no bench: fly freely with the settings below. |
+//! | `PIXEL_ERROR` | 1       | With `FLY`: detail error allowed on screen, in pixels. |
+//! | `SHADOW_ERROR`| 2       | With `FLY`: detail error allowed in shadows, in camera pixels (0 = off). |
+//! | `SHADOWS`     | 1       | With `FLY`: sun shadows on or off. |
+//! | `LEAVES`      | 1       | Plant the leaf meshes. `0` draws bare trees. |
+//! | `BACK_FACES`  | 0       | Bake leaf back faces instead of drawing leaves two-sided. |
+//! | `SLOTS_LOG2`  | 21      | log2 of `MeshletPlugin::cluster_buffer_slots`. |
+//! | `TREE`        | trade_wind/Tree_Japanese_Medlar_01_A.glb | Asset path of the tree. |
+//! | `SCREENSHOT`  | none    | Path prefix: saves `<prefix>_<stage>.png` as each stage starts measuring. With `FLY`: path of one still, saved after the warm-up, then the bench quits. |
+//! | `MAX_PARTS`   | all     | Bake only the first N parts (quick tests; uses its own cache). |
 
 use bevy::{
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
-    diagnostic::DiagnosticsStore,
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
     light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap},
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
-        MeshletMesh, MeshletMesh3d, MeshletPlugin,
+        MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin, MeshletTwoSided,
         MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     },
     prelude::*,
@@ -44,7 +53,63 @@ use std::{
 };
 
 /// Part of the cache file names. Bump it when the baking code changes what it produces.
-const BAKE_VERSION: &str = "voxel2";
+const BAKE_VERSION: &str = "voxel3";
+
+/// One pass over the bench arc with fixed settings.
+struct Stage {
+    name: &'static str,
+    /// Whether the forest is planted yet.
+    trees: bool,
+    shadows: bool,
+    lod: MeshletLodSettings,
+}
+
+const fn lod(camera: f32, shadow_texels: f32, shadow_camera: f32) -> MeshletLodSettings {
+    MeshletLodSettings {
+        camera_pixel_error: camera,
+        shadow_pixel_error: shadow_texels,
+        shadow_camera_pixel_error: shadow_camera,
+    }
+}
+
+const STAGES: &[Stage] = &[
+    Stage {
+        name: "empty scene",
+        trees: false,
+        shadows: true,
+        lod: lod(1.0, 1.0, 0.0),
+    },
+    Stage {
+        name: "1 px, no shadows",
+        trees: true,
+        shadows: false,
+        lod: lod(1.0, 1.0, 0.0),
+    },
+    Stage {
+        name: "1 px, shadows at full detail",
+        trees: true,
+        shadows: true,
+        lod: lod(1.0, 1.0, 0.0),
+    },
+    Stage {
+        name: "1 px, shadows matched to camera",
+        trees: true,
+        shadows: true,
+        lod: lod(1.0, 1.0, 2.0),
+    },
+    Stage {
+        name: "2 px, no shadows",
+        trees: true,
+        shadows: false,
+        lod: lod(2.0, 1.0, 0.0),
+    },
+    Stage {
+        name: "2 px, shadows matched to camera",
+        trees: true,
+        shadows: true,
+        lod: lod(2.0, 2.0, 4.0),
+    },
+];
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
@@ -57,14 +122,17 @@ fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
 struct Config {
     trees: usize,
     spacing: f32,
-    bench_secs: f32,
-    warmup_secs: f32,
     altitude: f32,
-    shadows: bool,
-    two_sided: bool,
+    height: u32,
+    stage_secs: f32,
+    settle_secs: f32,
+    warmup_secs: f32,
+    fly: bool,
+    back_faces: bool,
     leaves: bool,
     tree: String,
     max_parts: usize,
+    screenshot: Option<String>,
 }
 
 impl Config {
@@ -72,17 +140,20 @@ impl Config {
         Self {
             trees: env_or("TREES", 2500),
             spacing: env_or("SPACING", 8.0),
-            bench_secs: env_or("BENCH_SECS", 20.0),
-            warmup_secs: env_or("WARMUP_SECS", 6.0),
             altitude: env_or("ALTITUDE", 60.0),
-            shadows: env_or("SHADOWS", 1u8) != 0,
-            two_sided: env_or("TWO_SIDED", 1u8) != 0,
+            height: env_or("HEIGHT", 1080),
+            stage_secs: env_or("STAGE_SECS", 8.0),
+            settle_secs: env_or("SETTLE_SECS", 3.0),
+            warmup_secs: env_or("WARMUP_SECS", 6.0),
+            fly: env_or("FLY", 0u8) != 0,
+            back_faces: env_or("BACK_FACES", 0u8) != 0,
             leaves: env_or("LEAVES", 1u8) != 0,
             tree: env_or(
                 "TREE",
                 "trade_wind/Tree_Japanese_Medlar_01_A.glb".to_string(),
             ),
             max_parts: env_or("MAX_PARTS", usize::MAX),
+            screenshot: std::env::var("SCREENSHOT").ok(),
         }
     }
 
@@ -96,7 +167,7 @@ impl Config {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "tree".into());
-        let sides = if self.two_sided { "2s" } else { "1s" };
+        let sides = if self.back_faces { "2s" } else { "1s" };
         let parts = if self.max_parts == usize::MAX {
             String::new()
         } else {
@@ -107,12 +178,15 @@ impl Config {
         PathBuf::from(root)
             .join("assets/trade_wind/cache")
             .join(format!(
-                "{stem}_{part}_{sides}{parts}_{BAKE_VERSION}.meshlet_mesh"
+                "{stem}_{part}_{sides}{parts}_{}.meshlet_mesh",
+                env_or("BAKE_VERSION", BAKE_VERSION.to_string())
             ))
     }
 }
 
-/// The two halves of a tree. Leaves get their own mesh so they can have their own material.
+/// The two halves of a tree. Leaves get their own mesh so they can have their own material
+/// and be drawn two-sided.
+#[derive(Resource)]
 struct TreeMeshes {
     bark: Handle<MeshletMesh>,
     leaves: Handle<MeshletMesh>,
@@ -121,14 +195,18 @@ struct TreeMeshes {
 #[derive(Resource)]
 enum Phase {
     WaitingForGltf(Handle<Gltf>),
-    Running,
+    Ready,
 }
 
+/// Progress through [`STAGES`].
 #[derive(Resource, Default)]
-struct Bench {
-    started: Option<Instant>,
+struct Sweep {
+    stage: usize,
+    stage_started: Option<Instant>,
+    planted: bool,
     frame_ms: Vec<f32>,
-    done: bool,
+    /// Mean and 95th percentile frame time of each finished stage, in milliseconds.
+    results: Vec<(f32, f32)>,
 }
 
 #[derive(Component)]
@@ -137,6 +215,8 @@ struct BenchCamera;
 fn main() {
     let config = Config::from_env();
     let slots_log2: u32 = env_or("SLOTS_LOG2", 21).min(25);
+    let resolution = WindowResolution::new(config.height * 16 / 9, config.height)
+        .with_scale_factor_override(1.0);
 
     App::new()
         .insert_resource(DirectionalLightShadowMap { size: 2048 })
@@ -146,12 +226,12 @@ fn main() {
         })
         .insert_resource(ClearColor(Color::srgb(0.55, 0.72, 0.9)))
         .insert_resource(config)
-        .init_resource::<Bench>()
+        .init_resource::<Sweep>()
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Trade Wind: meshlet forest bench".into(),
-                    resolution: WindowResolution::new(1920, 1080).with_scale_factor_override(1.0),
+                    resolution,
                     present_mode: PresentMode::AutoNoVsync,
                     ..default()
                 }),
@@ -163,7 +243,10 @@ fn main() {
             FreeCameraPlugin,
         ))
         .add_systems(Startup, setup)
-        .add_systems(Update, (bake_when_loaded, fly_bench_path, measure).chain())
+        .add_systems(
+            Update,
+            (bake_when_loaded, run_sweep, fly_bench_path).chain(),
+        )
         .run();
 }
 
@@ -187,16 +270,16 @@ fn setup(
         Transform::from_xyz(half * 0.6, config.altitude, half * 0.6)
             .looking_at(Vec3::new(0.0, 0.0, 0.0), Vec3::Y),
     ));
-    if config.bench_secs > 0.0 {
-        camera.insert(BenchCamera);
-    } else {
+    if config.fly {
         camera.insert(FreeCamera::default());
+    } else {
+        camera.insert(BenchCamera);
     }
 
     commands.spawn((
         DirectionalLight {
             illuminance: light_consts::lux::FULL_DAYLIGHT,
-            shadow_maps_enabled: config.shadows,
+            shadow_maps_enabled: true,
             ..default()
         },
         CascadeShadowConfigBuilder {
@@ -219,12 +302,6 @@ fn setup(
         })),
     ));
 
-    if config.trees == 0 {
-        info!("TREES=0: empty-scene baseline, nothing baked or planted.");
-        commands.insert_resource(Phase::Running);
-        return;
-    }
-
     // Load the cached meshlet meshes if both are there, else wait for the glTF and bake.
     let cached = ["bark", "leaves"].map(|part| {
         let path = config.cache_path(part);
@@ -240,12 +317,11 @@ fn setup(
                 bark_path.parent().unwrap().display()
             );
             report_tree(&bark, &leaves);
-            let tree = TreeMeshes {
+            commands.insert_resource(TreeMeshes {
                 bark: meshlets.add(bark),
                 leaves: meshlets.add(leaves),
-            };
-            plant_forest(&mut commands, &config, &tree, &mut materials);
-            commands.insert_resource(Phase::Running);
+            });
+            commands.insert_resource(Phase::Ready);
         }
         _ => {
             info!("No meshlet cache yet, loading {} to bake it.", config.tree);
@@ -327,7 +403,6 @@ fn bake_when_loaded(
     gltf_meshes: Res<Assets<GltfMesh>>,
     source_meshes: Res<Assets<Mesh>>,
     mut meshlets: ResMut<Assets<MeshletMesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let Phase::WaitingForGltf(handle) = &*phase else {
         return;
@@ -389,7 +464,7 @@ fn bake_when_loaded(
                 .as_ref()
                 .is_some_and(|m| leaf_materials.contains(&m.id()));
             if is_leaf {
-                leaves.append(source, &world, config.two_sided);
+                leaves.append(source, &world, config.back_faces);
             } else {
                 bark.append(source, &world, false);
             }
@@ -399,7 +474,7 @@ fn bake_when_loaded(
         "Merged {parts} parts: bark {} triangles, leaves {} triangles{}.",
         bark.indices.len() / 3,
         leaves.indices.len() / 3,
-        if config.two_sided {
+        if config.back_faces {
             " (leaf back faces included)"
         } else {
             ""
@@ -441,12 +516,11 @@ fn bake_when_loaded(
     let leaves = bake("leaves", leaves);
     report_tree(&bark, &leaves);
 
-    let tree = TreeMeshes {
+    commands.insert_resource(TreeMeshes {
         bark: meshlets.add(bark),
         leaves: meshlets.add(leaves),
-    };
-    plant_forest(&mut commands, &config, &tree, &mut materials);
-    *phase = Phase::Running;
+    });
+    *phase = Phase::Ready;
 }
 
 fn report_tree(bark: &MeshletMesh, leaves: &MeshletMesh) {
@@ -523,11 +597,14 @@ fn plant_forest(
         if !config.leaves {
             continue;
         }
-        commands.spawn((
+        let mut leaves = commands.spawn((
             MeshletMesh3d(tree.leaves.clone()),
             MeshMaterial3d(leaf_material.clone()),
             transform,
         ));
+        if !config.back_faces {
+            leaves.insert(MeshletTwoSided);
+        }
     }
     info!(
         "Planted {} trees ({} meshlet instances) over {:.0} m x {:.0} m.",
@@ -538,16 +615,160 @@ fn plant_forest(
     );
 }
 
+/// Steps through [`STAGES`]: applies each stage's settings, measures it, and prints the table
+/// at the end. With `FLY` it only plants the forest and applies the settings from the
+/// environment.
+fn run_sweep(
+    mut commands: Commands,
+    config: Res<Config>,
+    phase: Option<Res<Phase>>,
+    tree: Option<Res<TreeMeshes>>,
+    time: Res<Time<Real>>,
+    mut sweep: ResMut<Sweep>,
+    mut lod_settings: ResMut<MeshletLodSettings>,
+    mut lights: Query<&mut DirectionalLight>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let (Some(Phase::Ready), Some(tree)) = (phase.as_deref(), tree) else {
+        return;
+    };
+
+    if config.fly {
+        if !sweep.planted {
+            sweep.planted = true;
+            sweep.stage_started = Some(Instant::now());
+            plant_forest(&mut commands, &config, &tree, &mut materials);
+            *lod_settings = lod(
+                env_or("PIXEL_ERROR", 1.0),
+                env_or("PIXEL_ERROR", 1.0),
+                env_or("SHADOW_ERROR", 2.0),
+            );
+            for mut light in &mut lights {
+                light.shadow_maps_enabled = env_or("SHADOWS", 1u8) != 0;
+            }
+        }
+        // With a screenshot path: save one still from the starting viewpoint, then quit
+        if let (Some(path), Some(started)) = (&config.screenshot, sweep.stage_started) {
+            let elapsed = started.elapsed().as_secs_f32();
+            if elapsed > config.warmup_secs && sweep.frame_ms.is_empty() {
+                sweep.frame_ms.push(0.0);
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(path.clone()));
+            }
+            if elapsed > config.warmup_secs + config.settle_secs {
+                exit.write(AppExit::Success);
+            }
+        }
+        return;
+    }
+
+    let Some(stage) = STAGES.get(sweep.stage) else {
+        return;
+    };
+
+    // Entering a stage
+    let Some(stage_started) = sweep.stage_started else {
+        *lod_settings = stage.lod;
+        for mut light in &mut lights {
+            light.shadow_maps_enabled = stage.shadows;
+        }
+        if stage.trees && !sweep.planted {
+            sweep.planted = true;
+            plant_forest(&mut commands, &config, &tree, &mut materials);
+        }
+        sweep.stage_started = Some(Instant::now());
+        sweep.frame_ms.clear();
+        info!("Stage {}: {}", sweep.stage, stage.name);
+        return;
+    };
+
+    // The first stage compiles the ordinary pipelines, the second the meshlet ones
+    let settle = if sweep.stage < 2 {
+        config.warmup_secs
+    } else {
+        config.settle_secs
+    };
+    let elapsed = stage_started.elapsed().as_secs_f32();
+    if elapsed < settle {
+        return;
+    }
+    if sweep.frame_ms.is_empty()
+        && let Some(prefix) = &config.screenshot
+    {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(format!("{prefix}_{}.png", sweep.stage)));
+    }
+    sweep.frame_ms.push(time.delta_secs() * 1000.0);
+    if elapsed < settle + config.stage_secs {
+        return;
+    }
+
+    // Leaving a stage
+    let mut sorted = std::mem::take(&mut sweep.frame_ms);
+    sorted.sort_by(f32::total_cmp);
+    let mean = sorted.iter().sum::<f32>() / sorted.len() as f32;
+    let p95 = sorted[((sorted.len() - 1) as f32 * 0.95) as usize];
+    sweep.results.push((mean, p95));
+    sweep.stage += 1;
+    sweep.stage_started = None;
+    if sweep.stage < STAGES.len() {
+        return;
+    }
+
+    let empty = sweep.results[0].0;
+    println!("\n===== meshlet_forest bench =====");
+    println!(
+        "{} trees, {} m spacing, camera at {} m, {}x{}, leaves {}",
+        config.trees,
+        config.spacing,
+        config.altitude,
+        config.height * 16 / 9,
+        config.height,
+        match (config.leaves, config.back_faces) {
+            (false, _) => "off",
+            (true, false) => "two-sided",
+            (true, true) => "with baked back faces",
+        }
+    );
+    println!(
+        "{:<34} {:>9} {:>7} {:>10} {:>8}",
+        "stage", "frame ms", "fps", "forest ms", "p95 ms"
+    );
+    for (stage, (mean, p95)) in STAGES.iter().zip(&sweep.results) {
+        let forest = if stage.trees {
+            format!("{:.2}", mean - empty)
+        } else {
+            "-".into()
+        };
+        println!(
+            "{:<34} {:>9.2} {:>7.1} {:>10} {:>8.2}",
+            stage.name,
+            mean,
+            1000.0 / mean,
+            forest,
+            p95
+        );
+    }
+    println!("================================\n");
+    exit.write(AppExit::Success);
+}
+
 /// A slow circle over the forest, looking ahead and down, like a glide over the canopy.
+/// Every stage flies the same arc.
 fn fly_bench_path(
     config: Res<Config>,
-    bench: Res<Bench>,
+    sweep: Res<Sweep>,
     mut camera: Query<&mut Transform, With<BenchCamera>>,
 ) {
     let Ok(mut transform) = camera.single_mut() else {
         return;
     };
-    let seconds = bench.started.map_or(0.0, |s| s.elapsed().as_secs_f32());
+    let seconds = sweep
+        .stage_started
+        .map_or(0.0, |s| s.elapsed().as_secs_f32());
     let radius = (config.half_extent() * 0.55).max(20.0);
     // About 25 m/s, an albatross glide, whatever the forest size.
     let angle = seconds * 25.0 / radius;
@@ -555,81 +776,4 @@ fn fly_bench_path(
     let ahead = Vec3::new(-angle.sin(), 0.0, angle.cos());
     let target = position + ahead * (radius * 1.2).min(150.0) - Vec3::Y * config.altitude * 0.9;
     *transform = Transform::from_translation(position).looking_at(target, Vec3::Y);
-}
-
-fn measure(
-    config: Res<Config>,
-    phase: Option<Res<Phase>>,
-    time: Res<Time<Real>>,
-    diagnostics: Res<DiagnosticsStore>,
-    mut bench: ResMut<Bench>,
-    mut exit: MessageWriter<AppExit>,
-    mut commands: Commands,
-) {
-    if config.bench_secs <= 0.0 || bench.done {
-        return;
-    }
-    if !matches!(phase.as_deref(), Some(Phase::Running)) {
-        return;
-    }
-    let started = *bench.started.get_or_insert_with(Instant::now);
-    let elapsed = started.elapsed().as_secs_f32();
-    if elapsed < config.warmup_secs {
-        return;
-    }
-    if bench.frame_ms.is_empty()
-        && let Ok(path) = std::env::var("SCREENSHOT")
-    {
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path));
-    }
-    bench.frame_ms.push(time.delta_secs() * 1000.0);
-    if elapsed < config.warmup_secs + config.bench_secs {
-        return;
-    }
-    bench.done = true;
-
-    let mut sorted = bench.frame_ms.clone();
-    sorted.sort_by(f32::total_cmp);
-    let at = |q: f32| sorted[((sorted.len() - 1) as f32 * q) as usize];
-    let mean = sorted.iter().sum::<f32>() / sorted.len() as f32;
-
-    println!("\n===== meshlet_forest bench =====");
-    println!(
-        "trees {}  spacing {} m  altitude {} m  shadows {}  leaves {}  two-sided leaves {}",
-        config.trees,
-        config.spacing,
-        config.altitude,
-        config.shadows,
-        config.leaves,
-        config.two_sided
-    );
-    println!(
-        "frames {}  mean {:.2} ms ({:.1} fps)  median {:.2}  p95 {:.2}  p99 {:.2}  max {:.2}",
-        sorted.len(),
-        mean,
-        1000.0 / mean,
-        at(0.5),
-        at(0.95),
-        at(0.99),
-        at(1.0)
-    );
-    let mut passes: Vec<(String, f64)> = diagnostics
-        .iter()
-        .filter(|d| d.path().as_str().ends_with("elapsed_gpu"))
-        .filter_map(|d| Some((d.path().as_str().to_string(), d.average()?)))
-        .filter(|(_, ms)| *ms >= 0.05)
-        .collect();
-    passes.sort_by(|a, b| b.1.total_cmp(&a.1));
-    if passes.is_empty() {
-        println!("(no per-pass GPU timings available on this device)");
-    } else {
-        println!("GPU time per pass, average ms:");
-        for (path, ms) in passes {
-            println!("  {ms:7.2}  {path}");
-        }
-    }
-    println!("================================\n");
-    exit.write(AppExit::Success);
 }

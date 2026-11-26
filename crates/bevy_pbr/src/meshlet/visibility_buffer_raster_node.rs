@@ -12,7 +12,7 @@ use bevy_render::{
     diagnostic::RecordDiagnostics,
     render_resource::*,
     renderer::{RenderContext, ViewQuery},
-    view::{ViewDepthStencilTexture, ViewUniformOffset},
+    view::{ExtractedView, ViewDepthStencilTexture, ViewUniformOffset},
 };
 
 ///
@@ -21,6 +21,7 @@ use bevy_render::{
 pub fn meshlet_visibility_buffer_raster(
     world: &World,
     view: ViewQuery<(
+        &ExtractedView,
         &ExtractedCamera,
         &ViewDepthStencilTexture,
         &ViewUniformOffset,
@@ -40,6 +41,7 @@ pub fn meshlet_visibility_buffer_raster(
     mut ctx: RenderContext,
 ) {
     let (
+        camera_view,
         camera,
         view_depth,
         view_offset,
@@ -102,6 +104,7 @@ pub fn meshlet_visibility_buffer_raster(
         &mut ctx,
         meshlet_view_bind_groups,
         meshlet_view_resources,
+        [0.0; 4],
         view_offset,
         previous_view_offset,
         first_instance_cull_pipeline,
@@ -142,6 +145,7 @@ pub fn meshlet_visibility_buffer_raster(
         &mut ctx,
         meshlet_view_bind_groups,
         meshlet_view_resources,
+        [0.0; 4],
         view_offset,
         previous_view_offset,
         second_instance_cull_pipeline,
@@ -202,6 +206,24 @@ pub fn meshlet_visibility_buffer_raster(
         meshlet_view_resources,
     ) in view_light_query.iter()
     {
+        // Let casters stop refining once the camera could no longer see the difference.
+        // Only for perspective cameras, where error shrinks with distance.
+        let shadow_lod_camera = if meshlet_view_resources.lod_camera_pixel_error > 0.0
+            && camera_view.clip_from_view.w_axis.w != 1.0
+        {
+            let camera_position = camera_view.world_from_view.translation();
+            let pixels_per_unit_at_unit_distance =
+                camera_view.clip_from_view.y_axis.y * 0.5 * camera_view.viewport.w as f32;
+            [
+                camera_position.x,
+                camera_position.y,
+                camera_position.z,
+                pixels_per_unit_at_unit_distance / meshlet_view_resources.lod_camera_pixel_error,
+            ]
+        } else {
+            [0.0; 4]
+        };
+
         let shadow_visibility_buffer_hardware_raster_pipeline =
             if let LightEntity::Directional { .. } = light_type {
                 visibility_buffer_hardware_raster_shadow_view_unclipped_pipeline
@@ -228,6 +250,7 @@ pub fn meshlet_visibility_buffer_raster(
             &mut ctx,
             meshlet_view_bind_groups,
             meshlet_view_resources,
+            shadow_lod_camera,
             view_offset,
             previous_view_offset,
             first_instance_cull_pipeline,
@@ -268,6 +291,7 @@ pub fn meshlet_visibility_buffer_raster(
             &mut ctx,
             meshlet_view_bind_groups,
             meshlet_view_resources,
+            shadow_lod_camera,
             view_offset,
             previous_view_offset,
             second_instance_cull_pipeline,
@@ -341,6 +365,7 @@ fn first_cull(
     ctx: &mut RenderContext,
     meshlet_view_bind_groups: &MeshletViewBindGroups,
     meshlet_view_resources: &MeshletViewResources,
+    lod_camera: [f32; 4],
     view_offset: &ViewUniformOffset,
     previous_view_offset: &PreviousViewUniformOffset,
     first_instance_cull_pipeline: &ComputePipeline,
@@ -375,7 +400,15 @@ fn first_cull(
             view_offset,
             previous_view_offset,
             first_bvh_cull_pipeline,
-            &[ping as u32, meshlet_view_resources.rightmost_slot],
+            &[
+                ping as u32,
+                meshlet_view_resources.rightmost_slot,
+                meshlet_view_resources.lod_pixel_error.to_bits(),
+                lod_camera[0].to_bits(),
+                lod_camera[1].to_bits(),
+                lod_camera[2].to_bits(),
+                lod_camera[3].to_bits(),
+            ],
         )
         .dispatch_workgroups_indirect(
             if ping {
@@ -414,7 +447,14 @@ fn first_cull(
         view_offset,
         previous_view_offset,
         first_meshlet_cull_pipeline,
-        &[meshlet_view_resources.rightmost_slot],
+        &[
+            meshlet_view_resources.rightmost_slot,
+            meshlet_view_resources.lod_pixel_error.to_bits(),
+            lod_camera[0].to_bits(),
+            lod_camera[1].to_bits(),
+            lod_camera[2].to_bits(),
+            lod_camera[3].to_bits(),
+        ],
     );
     pass.dispatch_workgroups_indirect(&meshlet_view_resources.front_meshlet_cull_dispatch, 0);
     remap_1d_to_2d(
@@ -428,6 +468,7 @@ fn second_cull(
     ctx: &mut RenderContext,
     meshlet_view_bind_groups: &MeshletViewBindGroups,
     meshlet_view_resources: &MeshletViewResources,
+    lod_camera: [f32; 4],
     view_offset: &ViewUniformOffset,
     previous_view_offset: &PreviousViewUniformOffset,
     second_instance_cull_pipeline: &ComputePipeline,
@@ -461,7 +502,15 @@ fn second_cull(
             view_offset,
             previous_view_offset,
             second_bvh_cull_pipeline,
-            &[ping as u32, meshlet_view_resources.rightmost_slot],
+            &[
+                ping as u32,
+                meshlet_view_resources.rightmost_slot,
+                meshlet_view_resources.lod_pixel_error.to_bits(),
+                lod_camera[0].to_bits(),
+                lod_camera[1].to_bits(),
+                lod_camera[2].to_bits(),
+                lod_camera[3].to_bits(),
+            ],
         )
         .dispatch_workgroups_indirect(
             if ping {
@@ -482,7 +531,14 @@ fn second_cull(
         view_offset,
         previous_view_offset,
         second_meshlet_cull_pipeline,
-        &[meshlet_view_resources.rightmost_slot],
+        &[
+            meshlet_view_resources.rightmost_slot,
+            meshlet_view_resources.lod_pixel_error.to_bits(),
+            lod_camera[0].to_bits(),
+            lod_camera[1].to_bits(),
+            lod_camera[2].to_bits(),
+            lod_camera[3].to_bits(),
+        ],
     );
     pass.dispatch_workgroups_indirect(&meshlet_view_resources.back_meshlet_cull_dispatch, 0);
     remap_1d_to_2d(

@@ -9,20 +9,35 @@ import package::meshlet::bindings::{
 };
 import bevy_render::maths::affine3_to_square;
 
+/// Whether `simplification_error` covers less than `max_pixel_error` pixels of the view.
+///
+/// Shadow views pass `lod_camera`, the position of the camera the shadow is drawn for and the
+/// factor turning error over distance into a fraction of that camera's allowed error (zero
+/// to disable). Detail the camera could not resolve on the caster itself is then left out of
+/// the shadow as well, however fine the shadow map is.
+///
 /// https://github.com/zeux/meshoptimizer/blob/1e48e96c7e8059321de492865165e9ef071bffba/demo/nanite.cpp#L115
-fn lod_error_is_imperceptible(lod_sphere: vec4<f32>, simplification_error: f32, instance_id: u32) -> bool {
+fn lod_error_is_imperceptible(lod_sphere: vec4<f32>, simplification_error: f32, instance_id: u32, max_pixel_error: f32, lod_camera: vec4<f32>) -> bool {
     let world_from_local = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local);
     let world_scale = max(length(world_from_local[0]), max(length(world_from_local[1]), length(world_from_local[2])));
     let camera_pos = view.world_position;
+    let world_error = simplification_error * world_scale;
+
+    if lod_camera.w > 0.0 {
+        let world_sphere_center = (world_from_local * vec4<f32>(lod_sphere.xyz, 1.0)).xyz;
+        let d = distance(world_sphere_center, lod_camera.xyz) - lod_sphere.w * world_scale;
+        if world_error * lod_camera.w < max(d, 0.05) {
+            return true;
+        }
+    }
 
     let projection = view.clip_from_view;
     if projection[3][3] == 1.0 {
         // Orthographic
-        let world_error = simplification_error * world_scale;
         let proj = projection[1][1];
         let height = 2.0 / proj;
         let norm_error = world_error / height;
-        return norm_error * view.viewport.w < 1.0;
+        return norm_error * view.viewport.w < max_pixel_error;
     } else {
         // Perspective
         var near = projection[3][2];
@@ -30,8 +45,8 @@ fn lod_error_is_imperceptible(lod_sphere: vec4<f32>, simplification_error: f32, 
         let world_sphere_radius = lod_sphere.w * world_scale;
         let d_pos = world_sphere_center - camera_pos;
         let d = sqrt(dot(d_pos, d_pos)) - world_sphere_radius;
-        let norm_error = simplification_error / max(d, near) * projection[1][1] * 0.5;
-        return norm_error * view.viewport.w < 1.0;
+        let norm_error = world_error / max(d, near) * projection[1][1] * 0.5;
+        return norm_error * view.viewport.w < max_pixel_error;
     }
 }
 

@@ -1,4 +1,6 @@
-use super::{instance_manager::InstanceManager, meshlet_mesh_manager::MeshletMeshManager};
+use super::{
+    instance_manager::InstanceManager, meshlet_mesh_manager::MeshletMeshManager, MeshletLodSettings,
+};
 use crate::ShadowView;
 use bevy_camera::{visibility::RenderLayers, Camera3d};
 use bevy_core_pipeline::{
@@ -500,6 +502,11 @@ pub struct MeshletViewResources {
     previous_depth_pyramid: TextureView,
     pub material_depth: Option<CachedTexture>,
     pub view_size: UVec2,
+    /// Largest simplification error this view may show, in its own pixels.
+    pub lod_pixel_error: f32,
+    /// Shadow views only: the error, in pixels of the camera the shadow is drawn for, below
+    /// which casters are not refined further. Zero when unused.
+    pub lod_camera_pixel_error: f32,
     not_shadow_view: bool,
 }
 
@@ -555,6 +562,7 @@ pub fn prepare_meshlet_per_frame_resources(
     mut texture_cache: ResMut<TextureCache>,
     render_queue: Res<RenderQueue>,
     render_device: Res<RenderDevice>,
+    lod_settings: Res<MeshletLodSettings>,
     mut commands: Commands,
 ) {
     if instance_manager.scene_instance_count == 0 {
@@ -845,6 +853,17 @@ pub fn prepare_meshlet_per_frame_resources(
             material_depth: not_shadow_view
                 .then(|| texture_cache.get(&render_device, material_depth)),
             view_size: view.viewport.zw(),
+            lod_pixel_error: if not_shadow_view {
+                lod_settings.camera_pixel_error
+            } else {
+                lod_settings.shadow_pixel_error
+            }
+            .max(0.01),
+            lod_camera_pixel_error: if not_shadow_view {
+                0.0
+            } else {
+                lod_settings.shadow_camera_pixel_error.max(0.0)
+            },
             not_shadow_view,
         });
     }

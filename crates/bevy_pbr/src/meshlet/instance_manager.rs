@@ -1,10 +1,12 @@
-use super::{meshlet_mesh_manager::MeshletMeshManager, MeshletMesh, MeshletMesh3d};
+use super::{
+    meshlet_mesh_manager::MeshletMeshManager, MeshletMesh, MeshletMesh3d, MeshletTwoSided,
+};
 use crate::{
     meshlet::asset::MeshletAabb, MeshFlags, MeshTransforms, MeshUniform, PreviousGlobalTransform,
     RenderMaterialInstances,
 };
 use bevy_asset::{AssetEvent, AssetServer, Assets, UntypedAssetId};
-use bevy_camera::visibility::RenderLayers;
+use bevy_camera::visibility::{InheritedVisibility, RenderLayers};
 use bevy_ecs::{
     entity::{Entities, Entity, EntityHashMap},
     message::MessageReader,
@@ -101,6 +103,7 @@ impl InstanceManager {
         render_material_bindings: &RenderMaterialBindings,
         not_shadow_receiver: bool,
         not_shadow_caster: bool,
+        two_sided: bool,
     ) {
         // Build a MeshUniform for the instance
         let transform = transform.affine();
@@ -112,6 +115,9 @@ impl InstanceManager {
         };
         if transform.matrix3.determinant().is_sign_positive() {
             flags |= MeshFlags::SIGN_DETERMINANT_MODEL_3X3;
+        }
+        if two_sided {
+            flags |= MeshFlags::MESHLET_TWO_SIDED;
         }
         let transforms = MeshTransforms {
             world_from_local: transform.into(),
@@ -210,6 +216,8 @@ pub fn extract_meshlet_mesh_entities(
                     Option<&RenderLayers>,
                     Has<NotShadowReceiver>,
                     Has<NotShadowCaster>,
+                    Has<MeshletTwoSided>,
+                    &InheritedVisibility,
                 )>,
                 Res<AssetServer>,
                 ResMut<Assets<MeshletMesh>>,
@@ -247,8 +255,15 @@ pub fn extract_meshlet_mesh_entities(
         render_layers,
         not_shadow_receiver,
         not_shadow_caster,
+        two_sided,
+        inherited_visibility,
     ) in &instances_query
     {
+        // Skip hidden instances
+        if !inherited_visibility.get() {
+            continue;
+        }
+
         // Skip instances with an unloaded MeshletMesh asset
         // TODO: This is a semi-expensive check
         if asset_server.is_managed(meshlet_mesh.id())
@@ -274,6 +289,7 @@ pub fn extract_meshlet_mesh_entities(
             &render_material_bindings,
             not_shadow_receiver,
             not_shadow_caster,
+            two_sided,
         );
     }
 }

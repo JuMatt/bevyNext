@@ -747,6 +747,10 @@ bitflags::bitflags! {
         /// If false, this uses distance from the world-space translation of the
         /// mesh instead.
         const AABB_BASED_VISIBILITY_RANGE = 1 << 27;
+        /// Meshlet meshes only: draw both faces of every triangle.
+        ///
+        /// This corresponds to the `MeshletTwoSided` component.
+        const MESHLET_TWO_SIDED           = 1 << 26;
         /// Disables frustum culling for this mesh.
         ///
         /// This corresponds to the

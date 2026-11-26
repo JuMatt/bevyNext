@@ -18,7 +18,7 @@ use meshopt::{
 use metis::{option::Opt, Graph};
 use smallvec::SmallVec;
 use thiserror::Error;
-use tracing::debug_span;
+use tracing::{debug, debug_span};
 
 // Aim to have 8 meshlets per group
 const TARGET_MESHLETS_PER_GROUP: usize = 8;
@@ -92,6 +92,8 @@ impl MeshletMesh {
         let mut vertex_locks = vec![false; vertex_buffer.len() / vertex_stride];
         // Whether each meshlet is made of voxel proxy triangles instead of source triangles.
         let mut is_voxel_meshlet = vec![false; meshlets.len()];
+        // Fraction of the original surface area each meshlet still has after simplification.
+        let mut meshlet_area_kept = vec![1.0f32; meshlets.len()];
 
         // Build further LODs
         let mut bvh = BvhBuilder::default();
@@ -146,15 +148,14 @@ impl MeshletMesh {
 
                 // Replace the group with voxel proxies: used when it already holds proxies,
                 // when triangle simplification below gives up, or when it does worse.
-                let use_voxels =
-                    |mut group: TempMeshletGroup,
-                     (proxy_vertices, mut group_error): (Vec<[f32; 8]>, f32)| {
-                        for &id in group.meshlets.iter() {
-                            group_error = group_error.max(cull_data[id as usize].error);
-                        }
-                        group.parent_error = group_error;
-                        GroupResult::Voxelized(group, proxy_vertices)
-                    };
+                let use_voxels = |mut group: TempMeshletGroup, voxels: VoxelizedGroup| {
+                    let mut group_error = voxels.error;
+                    for &id in group.meshlets.iter() {
+                        group_error = group_error.max(cull_data[id as usize].error);
+                    }
+                    group.parent_error = group_error;
+                    GroupResult::Voxelized(group, voxels.vertices)
+                };
                 if group
                     .meshlets
                     .iter()
@@ -167,6 +168,10 @@ impl MeshletMesh {
                 let s = debug_span!("simplify group", meshlets = group.meshlets.len());
                 let _e = s.enter();
 
+                // Only geometry in many separate pieces (leaves, twigs) may turn into voxels.
+                // Continuous surfaces must stay triangles, or they would open up into holes.
+                let loose = group_is_loose(&group, &meshlets, &position_only_vertex_remap);
+
                 // Simplify the group to ~50% triangle count
                 let Some((simplified_group_indices, mut group_error)) = simplify_meshlet_group(
                     &group,
@@ -177,15 +182,30 @@ impl MeshletMesh {
                     &vertex_locks,
                 ) else {
                     // Couldn't simplify the group enough
-                    let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
-                    return use_voxels(group, voxels);
+                    if loose {
+                        let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
+                        return use_voxels(group, voxels);
+                    }
+                    return GroupResult::Stuck(group);
                 };
 
-                // Thin or loose geometry (twigs) can simplify, but only with a large error.
-                // Take voxels instead whenever they stay closer to the original.
-                let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
-                if voxels.1 < group_error {
-                    return use_voxels(group, voxels);
+                let mut area_kept = group
+                    .meshlets
+                    .iter()
+                    .map(|&id| meshlet_area_kept[id as usize])
+                    .sum::<f32>()
+                    / group.meshlets.len() as f32;
+                if loose {
+                    let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
+                    area_kept *= triangles_area(&simplified_group_indices, &vertex_buffer)
+                        / voxels.source_area.max(f32::MIN_POSITIVE);
+                    // Loose geometry can simplify, but twigs only do with a large error, and
+                    // leaves by shrinking, level after level, until the canopy thins out and
+                    // its shadow fades. Take voxels when they stay closer to the original, or
+                    // when too much area has gone: voxels keep it.
+                    if voxels.error < group_error || area_kept < LOOSE_GROUP_MIN_AREA_KEPT {
+                        return use_voxels(group, voxels);
+                    }
                 }
 
                 // Force the group error to be atleast as large as all of its constituent meshlet's
@@ -203,7 +223,7 @@ impl MeshletMesh {
                     Some((group.lod_bounds, group.parent_error)),
                 );
 
-                GroupResult::Simplified(group, new_meshlets)
+                GroupResult::Simplified(group, new_meshlets, area_kept)
             });
             drop(vertices);
 
@@ -246,8 +266,8 @@ impl MeshletMesh {
             let passed = simplified
                 .into_iter()
                 .filter_map(|result| match result {
-                    GroupResult::Simplified(group, new_meshlets) => {
-                        Some((group, new_meshlets, false))
+                    GroupResult::Simplified(group, new_meshlets, area_kept) => {
+                        Some((group, new_meshlets, Some(area_kept)))
                     }
                     GroupResult::Stuck(group) => {
                         stuck_tris +=
@@ -260,15 +280,23 @@ impl MeshletMesh {
                 .chain(
                     voxelized
                         .into_iter()
-                        .map(|(group, new_meshlets)| (group, new_meshlets, true)),
+                        .map(|(group, new_meshlets)| (group, new_meshlets, None)),
                 )
                 .collect::<Vec<_>>();
-            for (group, (new_meshlets, new_cull_data), is_voxel) in passed {
+            let mut level = LevelStats::default();
+            for (group, (new_meshlets, new_cull_data), simplified_area_kept) in passed {
+                level.add(
+                    simplified_area_kept.is_none(),
+                    triangles_in_meshlets(&meshlets, group.meshlets.iter().copied()),
+                    new_meshlets.triangles.len() as u32 / 3,
+                    group.parent_error,
+                );
                 let start = meshlets.len();
                 merge_meshlets(&mut meshlets, new_meshlets);
                 cull_data.extend(new_cull_data);
                 let end = meshlets.len();
-                is_voxel_meshlet.resize(end, is_voxel);
+                is_voxel_meshlet.resize(end, simplified_area_kept.is_none());
+                meshlet_area_kept.resize(end, simplified_area_kept.unwrap_or(1.0));
                 let new_meshlet_ids = start as u32..end as u32;
 
                 passed_tris += triangles_in_meshlets(&meshlets, new_meshlet_ids.clone());
@@ -283,6 +311,7 @@ impl MeshletMesh {
             }
 
             bvh.add_lod(first_group, &all_groups);
+            debug!("meshlet level of detail built: {level:?}, {stuck_tris} triangles stuck");
         }
 
         // If there's any stuck meshlets left, add another LOD level with only them
@@ -664,50 +693,132 @@ fn simplify_meshlet_group(
 const VOXEL_VERTEX_STRIDE: usize = 32;
 /// Voxel proxy triangles do not share vertices, and a meshlet holds at most 256 vertices.
 const VOXEL_TRIANGLES_PER_MESHLET: usize = 85;
+/// The error of a voxel level of detail, in voxel sizes: how far a proxy sits, at most, from
+/// the surface it replaces along one axis.
+const VOXEL_ERROR_PER_SIZE: f32 = 0.5;
+/// The most area a voxel proxy triangle may have, in voxel cross-sections. Above one because
+/// a flat sheet crossing a voxel at an angle is larger than the voxel's face.
+const VOXEL_MAX_PROXY_AREA: f32 = 1.5;
+/// A group in at least this many separate pieces is loose geometry such as leaves or twigs.
+const LOOSE_GROUP_PIECES: usize = 8;
+/// Loose geometry is voxelized once simplifying it would leave less than this fraction of
+/// its original surface area.
+const LOOSE_GROUP_MIN_AREA_KEPT: f32 = 0.8;
 
 /// What happened to a group of meshlets when building the next level of detail.
 enum GroupResult {
-    /// Triangle simplification worked: the group and its replacement meshlets.
-    Simplified(TempMeshletGroup, (Meshlets, Vec<TempMeshletCullData>)),
+    /// Triangle simplification worked: the group, its replacement meshlets, and the fraction
+    /// of the original surface area they still have.
+    Simplified(TempMeshletGroup, (Meshlets, Vec<TempMeshletCullData>), f32),
     /// The group was replaced by voxel proxy triangles: the group and their vertices.
     Voxelized(TempMeshletGroup, Vec<[f32; 8]>),
     /// Nothing could be done, the group is retried later or left as the coarsest level.
     Stuck(TempMeshletGroup),
 }
 
-/// Area-weighted sums of the triangles that fall in one side of one voxel.
-#[derive(Clone, Copy, Default)]
-struct VoxelSide {
-    area: f32,
-    position: Vec3,
-    normal: Vec3,
-    uv: Vec2,
+/// Totals for one pass of the level-of-detail build, for logging.
+#[derive(Debug, Default)]
+struct LevelStats {
+    simplified_groups: u32,
+    simplified_triangles_in: u32,
+    simplified_triangles_out: u32,
+    simplified_max_error: f32,
+    voxel_groups: u32,
+    voxel_triangles_in: u32,
+    voxel_triangles_out: u32,
+    voxel_min_error: f32,
+    voxel_max_error: f32,
 }
 
-/// Replaces a group of meshlets that triangle simplification cannot reduce (loose leaves,
-/// thin twigs) with at most half as many proxy triangles.
+impl LevelStats {
+    fn add(&mut self, is_voxel: bool, triangles_in: u32, triangles_out: u32, error: f32) {
+        if is_voxel {
+            self.voxel_min_error = if self.voxel_groups == 0 {
+                error
+            } else {
+                self.voxel_min_error.min(error)
+            };
+            self.voxel_groups += 1;
+            self.voxel_triangles_in += triangles_in;
+            self.voxel_triangles_out += triangles_out;
+            self.voxel_max_error = self.voxel_max_error.max(error);
+        } else {
+            self.simplified_groups += 1;
+            self.simplified_triangles_in += triangles_in;
+            self.simplified_triangles_out += triangles_out;
+            self.simplified_max_error = self.simplified_max_error.max(error);
+        }
+    }
+}
+
+/// What one voxel holds of the triangles facing one way.
+#[derive(Clone, Copy)]
+struct VoxelSide {
+    /// Total area of the triangles.
+    area: f32,
+    /// Sum of triangle centroids, weighted by area.
+    position: Vec3,
+    /// Sum of triangle UVs, weighted by area.
+    uv: Vec2,
+    /// Normal of one of the triangles, drawn at random in proportion to area.
+    sampled_normal: Vec3,
+    /// Key of that draw: the triangle with the highest key is the one kept.
+    sample_key: f32,
+}
+
+impl Default for VoxelSide {
+    fn default() -> Self {
+        Self {
+            area: 0.0,
+            position: Vec3::ZERO,
+            uv: Vec2::ZERO,
+            sampled_normal: Vec3::ZERO,
+            sample_key: f32::NEG_INFINITY,
+        }
+    }
+}
+
+/// A group of meshlets turned into voxel proxy triangles.
+struct VoxelizedGroup {
+    /// Three vertices per proxy triangle: position, normal, UV.
+    vertices: Vec<[f32; 8]>,
+    /// The error of the approximation, a fraction of the voxel size.
+    error: f32,
+    /// Total area of the triangles that were replaced.
+    source_area: f32,
+}
+
+/// Replaces a group of meshlets that triangle simplification cannot reduce well (loose
+/// leaves, thin twigs) with at most half as many proxy triangles.
 ///
-/// The group is cut into a grid of voxels. Each voxel keeps the summed area, average position,
-/// normal and UV of the triangles inside it, split in two by facing so that the two sides of
-/// a leaf do not cancel out. Each side becomes one triangle with that area, capped at the
-/// voxel's cross-section, so the amount of surface seen from afar is preserved.
+/// The group is cut into a grid of voxels. In each voxel the triangles are split in two by
+/// facing, so that the two sides of a twig or of a double-sided leaf stay apart, and each
+/// side becomes one proxy triangle:
+///   * at the average position of the triangles it replaces,
+///   * with their summed area, capped near the voxel's cross-section since a voxel cannot
+///     hide more than itself,
+///   * facing the way one of them faces, drawn at random in proportion to area.
 ///
-/// Returns the proxy vertices (three per triangle, position + normal + UV) and the error of
-/// the approximation, which is the voxel size.
+/// Drawing the facing instead of averaging it is what keeps a clump of leaves from thinning
+/// out: an average would point every proxy of a canopy the same way, to vanish when seen
+/// edge-on, while the draws follow the real spread of the leaves. From any direction the
+/// proxies then show, on the whole, the same amount of surface and the same mix of lit and
+/// shaded faces as the geometry they stand for, which triangle simplification cannot do for
+/// loose pieces: it shrinks each of them away.
 fn voxelize_meshlet_group(
     group: &TempMeshletGroup,
     meshlets: &Meshlets,
     vertex_buffer: &[u8],
-) -> (Vec<[f32; 8]>, f32) {
+) -> VoxelizedGroup {
     let vertex = |id: u32| -> [f32; 8] {
         bytemuck::pod_read_unaligned(
             &vertex_buffer[id as usize * VOXEL_VERTEX_STRIDE..][..VOXEL_VERTEX_STRIDE],
         )
     };
 
-    // (area, centroid, normal, uv) of every triangle in the group
+    // (area, centroid, normal, uv, random number) of every triangle in the group
     let mut triangles = Vec::new();
-    let mut total_area = 0.0;
+    let mut source_area = 0.0;
     for &meshlet_id in group.meshlets.iter() {
         let meshlet = meshlets.get(meshlet_id as _);
         for triangle in meshlet.triangles.chunks_exact(3) {
@@ -718,23 +829,20 @@ fn voxelize_meshlet_group(
             if !(area > 0.0) || !area.is_finite() {
                 continue;
             }
-            let shading_normal = [a, b, c]
-                .iter()
-                .map(|v| Vec3::new(v[3], v[4], v[5]))
-                .sum::<Vec3>();
-            let normal = if shading_normal.dot(geometric_normal) >= 0.0 {
-                geometric_normal
-            } else {
-                -geometric_normal
-            }
-            .normalize();
+            let position = (pa + pb + pc) / 3.0;
             let uv = [a, b, c]
                 .iter()
                 .map(|v| Vec2::new(v[6], v[7]))
                 .sum::<Vec2>()
                 / 3.0;
-            triangles.push((area, (pa + pb + pc) / 3.0, normal, uv));
-            total_area += area;
+            // Seeded by where the triangle is, so that a bake always gives the same result
+            let random = hash_to_unit(
+                position.x.to_bits()
+                    ^ position.y.to_bits().rotate_left(11)
+                    ^ position.z.to_bits().rotate_left(22),
+            );
+            triangles.push((area, position, geometric_normal.normalize(), uv, random));
+            source_area += area;
         }
     }
 
@@ -743,11 +851,13 @@ fn voxelize_meshlet_group(
     let extent = Vec3::from(group.aabb.max - group.aabb.min).max_element();
 
     // Start from the voxel size that would give the target count if the surface were one flat
-    // sheet, and grow it until there are few enough occupied voxel sides.
-    let mut voxel_size = (total_area / target_triangles as f32).sqrt().max(1e-5);
+    // sheet, and grow it until there are few enough proxies.
+    let mut voxel_size = (source_area / target_triangles as f32).sqrt().max(1e-5);
     let voxels = loop {
+        // Per voxel: the normal of the first triangle seen, which decides the two sides, and
+        // what each side holds
         let mut voxels = <HashMap<IVec3, (Vec3, [VoxelSide; 2])>>::default();
-        for &(area, position, normal, uv) in &triangles {
+        for &(area, position, normal, uv, random) in &triangles {
             let cell = ((position - origin) / voxel_size).floor().as_ivec3();
             let (reference_normal, sides) = voxels
                 .entry(cell)
@@ -755,8 +865,14 @@ fn voxelize_meshlet_group(
             let side = &mut sides[usize::from(normal.dot(*reference_normal) < 0.0)];
             side.area += area;
             side.position += position * area;
-            side.normal += normal * area;
             side.uv += uv * area;
+            // Weighted reservoir sampling: the highest key wins with probability
+            // proportional to area
+            let key = random.max(f32::MIN_POSITIVE).ln() / area;
+            if key > side.sample_key {
+                side.sample_key = key;
+                side.sampled_normal = normal;
+            }
         }
         let proxy_count = voxels
             .values()
@@ -773,41 +889,109 @@ fn voxelize_meshlet_group(
     let mut cells: Vec<_> = voxels.into_iter().collect();
     cells.sort_unstable_by_key(|(cell, _)| cell.to_array());
 
-    let mut proxy_vertices = Vec::new();
-    for (cell, (reference_normal, sides)) in cells {
+    let max_area = VOXEL_MAX_PROXY_AREA * voxel_size * voxel_size;
+    let mut vertices = Vec::new();
+    for (cell, (_, sides)) in cells {
         for (side_index, side) in sides.iter().enumerate() {
             if !(side.area > 0.0) {
                 continue;
             }
             let center = side.position / side.area;
             let uv = side.uv / side.area;
-            let normal = side.normal.try_normalize().unwrap_or(if side_index == 0 {
-                reference_normal
-            } else {
-                -reference_normal
-            });
+            let normal = side.sampled_normal;
 
             // An equilateral triangle with the side's area, turned by a per-voxel angle so
             // that proxies do not line up into a visible pattern.
-            let area = side.area.min(voxel_size * voxel_size);
+            let area = side.area.min(max_area);
             let radius = (area * 4.0 / (3.0 * 3.0f32.sqrt())).sqrt();
             let tangent = normal.any_orthonormal_vector();
             let bitangent = normal.cross(tangent);
-            let hash = (cell.x.wrapping_mul(73_856_093)
-                ^ cell.y.wrapping_mul(19_349_663)
-                ^ cell.z.wrapping_mul(83_492_791)) as u32;
-            let turn = (hash % 1024) as f32 / 1024.0 * f32::consts::TAU;
+            let turn = hash_to_unit(
+                (cell.x.wrapping_mul(73_856_093)
+                    ^ cell.y.wrapping_mul(19_349_663)
+                    ^ cell.z.wrapping_mul(83_492_791)) as u32
+                    ^ side_index as u32,
+            ) * f32::consts::TAU;
             for corner in 0..3 {
                 let angle = turn + corner as f32 * f32::consts::TAU / 3.0;
                 let position = center + (tangent * angle.cos() + bitangent * angle.sin()) * radius;
-                proxy_vertices.push([
+                vertices.push([
                     position.x, position.y, position.z, normal.x, normal.y, normal.z, uv.x, uv.y,
                 ]);
             }
         }
     }
 
-    (proxy_vertices, voxel_size)
+    VoxelizedGroup {
+        vertices,
+        error: voxel_size * VOXEL_ERROR_PER_SIZE,
+        source_area,
+    }
+}
+
+/// A well-mixed number in `[0, 1)` from an integer.
+fn hash_to_unit(mut x: u32) -> f32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^= x >> 16;
+    (x >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Total area of a list of triangles.
+fn triangles_area(indices: &[u32], vertex_buffer: &[u8]) -> f32 {
+    let position = |id: u32| -> Vec3 {
+        bytemuck::pod_read_unaligned(&vertex_buffer[id as usize * VOXEL_VERTEX_STRIDE..][..12])
+    };
+    indices
+        .chunks_exact(3)
+        .map(|t| {
+            let [a, b, c] = [position(t[0]), position(t[1]), position(t[2])];
+            (b - a).cross(c - a).length() * 0.5
+        })
+        .sum()
+}
+
+/// Whether a group is made of many separate pieces (leaves, twig segments) instead of a few
+/// continuous surfaces.
+fn group_is_loose(
+    group: &TempMeshletGroup,
+    meshlets: &Meshlets,
+    position_only_vertex_remap: &[u32],
+) -> bool {
+    // Union-find over the group's vertices, joined by its triangles
+    let mut parents = <HashMap<u32, u32>>::default();
+    fn find(parents: &mut HashMap<u32, u32>, mut v: u32) -> u32 {
+        loop {
+            let parent = *parents.entry(v).or_insert(v);
+            if parent == v {
+                return v;
+            }
+            let grandparent = *parents.entry(parent).or_insert(parent);
+            parents.insert(v, grandparent);
+            v = grandparent;
+        }
+    }
+    for &meshlet_id in group.meshlets.iter() {
+        let meshlet = meshlets.get(meshlet_id as _);
+        for triangle in meshlet.triangles.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| {
+                let vertex =
+                    position_only_vertex_remap[meshlet.vertices[triangle[i] as usize] as usize];
+                find(&mut parents, vertex)
+            });
+            parents.insert(b, a);
+            let c = find(&mut parents, c);
+            parents.insert(c, a);
+        }
+    }
+    let vertices: Vec<u32> = parents.keys().copied().collect();
+    let pieces = vertices
+        .into_iter()
+        .filter(|&v| find(&mut parents, v) == v)
+        .count();
+    pieces >= LOOSE_GROUP_PIECES
 }
 
 /// Cuts a run of voxel proxy triangles (three unshared vertices each) into meshlets.

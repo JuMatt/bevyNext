@@ -58,13 +58,15 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     query::Has,
-    reflect::ReflectComponent,
+    reflect::{ReflectComponent, ReflectResource},
+    resource::Resource,
     schedule::IntoScheduleConfigs,
     system::{Commands, Query, Res},
     template::FromTemplate,
 };
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
+    extract_resource::{ExtractResource, ExtractResourcePlugin},
     renderer::RenderDevice,
     settings::WgpuFeatures,
     view::{prepare_view_targets, Msaa},
@@ -166,7 +168,9 @@ impl Plugin for MeshletPlugin {
         embedded_asset!(app, "fill_counts.wesl");
 
         app.init_asset::<MeshletMesh>()
-            .register_asset_loader(MeshletMeshLoader);
+            .register_asset_loader(MeshletMeshLoader)
+            .init_resource::<MeshletLodSettings>()
+            .add_plugins(ExtractResourcePlugin::<MeshletLodSettings>::default());
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -182,6 +186,7 @@ impl Plugin for MeshletPlugin {
 
         render_app
             .insert_resource(InstanceManager::new())
+            .init_resource::<MeshletLodSettings>()
             .add_systems(
                 RenderStartup,
                 (
@@ -254,6 +259,44 @@ fn check_meshlet_features(render_device: Res<RenderDevice>) {
         );
     }
 }
+
+/// How much simplification error meshlet meshes are allowed to show.
+///
+/// A cluster is drawn at the coarsest level of detail whose error is smaller than this many
+/// pixels. Raising a value trades sharpness for fewer triangles: going from 1 to 2 pixels
+/// cuts the triangles drawn at mid-distance to roughly a quarter.
+#[derive(Resource, ExtractResource, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Resource, Default, Clone, PartialEq)]
+#[extract_app(RenderApp)]
+pub struct MeshletLodSettings {
+    /// Largest error cameras may show, in screen pixels.
+    pub camera_pixel_error: f32,
+    /// Largest error shadow maps may show, in shadow map texels.
+    pub shadow_pixel_error: f32,
+    /// Shadow casters are also never drawn with detail finer than this many pixels as seen
+    /// from the camera, since the camera could not resolve it on the caster itself.
+    ///
+    /// Shadow maps close to the camera are fine enough to ask for every triangle of every
+    /// caster they cover, which is by far the largest cost of shadows on dense geometry.
+    /// Zero disables this and leaves [`Self::shadow_pixel_error`] alone in charge.
+    pub shadow_camera_pixel_error: f32,
+}
+
+impl Default for MeshletLodSettings {
+    fn default() -> Self {
+        Self {
+            camera_pixel_error: 1.0,
+            shadow_pixel_error: 1.0,
+            shadow_camera_pixel_error: 0.0,
+        }
+    }
+}
+
+/// Draws both faces of every triangle of a [`MeshletMesh3d`], lighting each face from its own
+/// side. For thin open geometry such as leaves. Without it back faces are culled.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Clone, PartialEq)]
+pub struct MeshletTwoSided;
 
 /// The meshlet mesh equivalent of [`bevy_mesh::Mesh3d`].
 #[derive(
