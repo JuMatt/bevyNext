@@ -119,7 +119,7 @@ is untested with this fork.
 |---|---|
 | Per-tree coarse-to-fine culling with occlusion and screen error | Done (upstream cluster renderer, steps 2 above) |
 | Voxel levels inside each tree | Done (this fork) |
-| Cells of trees, culled and streamed as units | Not started |
+| Cells of trees, culled and streamed as units | Done (this fork, `MeshletCell`) |
 | Coarsest-level shortcut | Not started |
 | HLOD voxel proxies for forest patches | Not started |
 | Terrain as clusters, so it can occlude | Not started |
@@ -170,6 +170,23 @@ is untested with this fork.
    scale under perspective.
 6. `MeshletMesh::read_from` / `write_to` / `cluster_count` / `cut_at_error` for baking and
    inspecting outside the asset processor.
+7. **Cells of instances** (`MeshletCell` component, `instance_manager.rs`, `cull_instances.wesl`).
+   One entity draws many copies of a meshlet mesh, each transform relative to the entity. Every
+   meshlet entity is now a cell; a plain `MeshletMesh3d` is a cell of one.
+   - Instance data persists on the GPU. Each cell owns a slot range (range allocator); a cell
+     is rewritten only when its transforms, entity transform, mesh, material slot or flags
+     change. Spawning or despawning a cell costs that cell alone.
+   - The GPU culls cells first (`cull_cells`: frustum, then last frame's depth pyramid), then
+     splits visible cells into 128-instance chunks, one workgroup each
+     (`cull_instance_chunks`). Cells hidden in the first pass are tested again in the second
+     pass against this frame's pyramid, like instances.
+   - Per-view visibility bits (render layers, `NotShadowCaster`) are one per cell, not one per
+     instance.
+   - Limits: at most 65,535 chunks per pass (8.4 million instances in visible cells); the BVH
+     queue holds `cluster_buffer_slots` visible instances, unchecked as upstream. Per-instance
+     data is still a full `MeshUniform` plus an AABB (about 220 bytes), so 10 million instances
+     would need about 2 GB on the GPU and as much again in the CPU mirror. Slim it before the
+     10 million test.
 
 The builder logs one line per level at debug level:
 `RUST_LOG=warn,bevy_pbr::meshlet=debug,meshlet_forest=info`.
@@ -181,6 +198,8 @@ cargo run --release --example meshlet_forest --features "meshlet meshlet_process
 ```
 
 Plants 2,500 trees on 400 m x 400 m, flies the same arc once per stage and prints a table.
+`CELL=64` plants them as 64 m cells instead of one entity per tree and part; `CHURN=N` then
+despawns and respawns N cells every frame to time streaming.
 The first stage is the scene before planting, so "forest ms" is the forest alone. Options are
 environment variables, documented at the top of `examples/3d/meshlet_forest.rs`
 (`TREES`, `HEIGHT=720`, `FLY=1`, `SCREENSHOT`, ...). The first run after a builder change
@@ -197,7 +216,24 @@ are the only breakdown. Light stages (a few ms) are noisy; trust differences of 
 | Stock cluster LOD | - | 937 ms |
 | First voxel levels | 13.1 ms | 53.3 ms |
 | + two-sided leaves, thresholds, area-preserving voxels | 10.7 ms | 49.8 ms |
-| + error budget (current) | 4.1 ms | 14.0 ms |
+| + error budget | 4.1 ms | 14.0 ms |
+| + cells (`CELL=64`) | 4.2 to 4.7 ms | 14.1 ms |
+
+The last column is "shadows matched to camera". At 2,500 trees cells change nothing: the cost is
+on the GPU. They matter as the count grows (2026-11-26, 1 px, mean frame time):
+
+| Trees (instances) | One entity per tree, no shadows | 64 m cells, no shadows | 64 m cells, shadows matched |
+|---|---|---|---|
+| 40,000 (80,000) | 10.0 ms | 5.7 ms | 17.9 ms |
+| 250,000 (500,000) | - | 8.1 ms | 22.4 ms |
+| 1,000,000 (2,000,000) | - | 14.9 ms | 29.8 ms |
+
+At one entity per tree, 1 px and 2 px cost the same: the time is fixed per-instance work
+(extraction and upload every frame), not triangles. With cells, the million-tree forest
+renders to its 8 km horizon. Most of its 15 ms is the distant trees, each still walked and
+rasterised on its own, which is the job of the coarsest-level shortcut and the HLOD patches.
+Streaming 8 cells per frame (250,000 trees) costs nothing measurable; 64 cells (about 3,900
+trees) per frame costs about 0.7 ms.
 
 Current table: empty scene 2.6 ms; 1 px without shadows 4.1 ms; 1 px with shadows at full
 detail 17.7 ms; 1 px with shadows matched to the camera 14.0 ms; the 2 px stages are no
@@ -206,9 +242,9 @@ bound by triangle count.
 
 ## Build order
 
-1. **Scaling to millions of instances.** Today every instance is an entity, re-sent to the GPU
-   every frame, and tested one by one. In order: cells of trees culled and streamed as
-   units; the coarsest-level shortcut; HLOD forest patches. Then run the 10 million tree test.
+1. **Scaling to millions of instances.** In order: cells of trees culled and streamed as
+   units (done); slimmer per-instance data (needed to fit 10 million); the coarsest-level
+   shortcut; HLOD forest patches. Then run the 10 million tree test.
 2. **Terrain through the cluster path.** Only cluster geometry occludes cluster geometry, so
    mountains must be clusters to hide the forest behind them, and cells need terrain
    occlusion.
@@ -226,6 +262,11 @@ bound by triangle count.
 Each step gets a number from the bench or a scene like it before the next one starts.
 
 ## Things that cost time once already
+
+- This worktree was created inside a sandbox, so its `.git` file and
+  `../bevyNext/.git/worktrees/bevy-0.20/gitdir` held `/sessions/...` paths and git failed with
+  "not a git repository". `git worktree repair ../bevy-0.20`, run from `../bevyNext`, fixes
+  both.
 
 - Homebrew on this Mac is the Intel build under Rosetta and cannot upgrade Rust. Rust comes
   from rustup (`stable-aarch64-apple-darwin`); `which rustc` must print `~/.cargo/bin/rustc`.
