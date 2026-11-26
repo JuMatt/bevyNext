@@ -6,7 +6,7 @@ use bevy_math::{ops::log2, IVec3, Isometry3d, Vec2, Vec3, Vec3A, Vec3Swizzles};
 use bevy_mesh::{Indices, Mesh, MeshVertexAttribute};
 use bevy_platform::collections::HashMap;
 use bevy_render::render_resource::PrimitiveTopology;
-use bevy_shape::{Aabb3d, BoundingSphere, BoundingVolume};
+use bevy_shape::{Aabb3d, BoundingSphere, BoundingVolume, Sphere};
 use bevy_tasks::{AsyncComputeTaskPool, ParallelSlice};
 use bitvec::{order::Lsb0, vec::BitVec, view::BitView};
 use core::{f32, ops::Range};
@@ -1287,11 +1287,28 @@ fn build_and_compress_per_meshlet_vertex_data(
     });
 }
 
+/// A sphere to merge others into: it contains nothing, so merging returns the other sphere.
+fn empty_sphere() -> BoundingSphere {
+    BoundingSphere {
+        center: Vec3A::ZERO,
+        sphere: Sphere { radius: -1.0 },
+    }
+}
+
+/// The smallest sphere containing both. A sphere of radius zero is a point and is enclosed like
+/// any other; only [`empty_sphere`] is ignored. (Treating every zero radius as empty used to
+/// leave degenerate clusters outside their group's sphere, breaking the hierarchy.)
 fn merge_spheres(a: BoundingSphere, b: BoundingSphere) -> BoundingSphere {
+    if a.radius() < 0.0 {
+        return b;
+    }
+    if b.radius() < 0.0 {
+        return a;
+    }
     let sr = a.radius().min(b.radius());
     let br = a.radius().max(b.radius());
     let len = a.center.distance(b.center);
-    if len + sr <= br || sr == 0.0 || len == 0.0 {
+    if len + sr <= br || len == 0.0 {
         if a.radius() > b.radius() {
             a
         } else {
@@ -1324,7 +1341,7 @@ impl Default for TempMeshletGroup {
     fn default() -> Self {
         Self {
             aabb: aabb_default(), // Default AABB to merge into
-            lod_bounds: BoundingSphere::new(Vec3A::ZERO, 0.0),
+            lod_bounds: empty_sphere(),
             parent_error: f32::MAX,
             meshlets: SmallVec::new(),
         }
@@ -1510,7 +1527,7 @@ impl BvhBuilder {
                 let child = &out[child_id as usize];
                 let mut aabb = aabb_default();
                 let mut parent_error = 0.0f32;
-                let mut lod_bounds = BoundingSphere::new(Vec3A::ZERO, 0.0);
+                let mut lod_bounds = empty_sphere();
                 for i in 0..8 {
                     if child.child_counts[i] == 0 {
                         break;

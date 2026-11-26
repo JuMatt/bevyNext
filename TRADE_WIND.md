@@ -143,7 +143,15 @@ is untested with this fork.
   could not delete git lock files; they can be deleted.
 - `../000N-*.patch`: the same commits as patch files. Redundant with the branch.
 - `../tree_japanese_medlar_01_usd`, `../tree_japanese_medlar_01_glb`: the test tree (four
-  variants A to D in USD, variant A converted to glTF, no textures in the download).
+  variants A to D in USD, all converted to glTF, no textures in the download). They are small
+  trees, about 4 to 5 m tall; `TREE_SCALE=3` makes forest-sized ones. B is large (3 million
+  triangles), C and D young (0.4 and 0.5 million).
+- `tools/trade_wind/usd_to_glb.py`: the conversion. Blender imports the USD point instancer
+  (which places the leaf and branch clusters) as a geometry-nodes point cloud that neither its
+  glTF exporter nor Convert to Mesh realizes, so the script reads the instancer with `usdcat`
+  and places linked copies itself. Its A matches the original A.glb triangle for triangle.
+  `/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python
+  tools/trade_wind/usd_to_glb.py -- <in.usd> <out.glb>`, then copy into `assets/trade_wind/`.
 - `../grass_clumps_rbojr_ue_mid`: alpha-card grass clumps with textures. Not used yet.
 
 ## What the fork changes (all under `crates/bevy_pbr/src/meshlet/` unless noted)
@@ -188,6 +196,11 @@ is untested with this fork.
      data is still a full `MeshUniform` plus an AABB (about 220 bytes), so 10 million instances
      would need about 2 GB on the GPU and as much again in the CPU mirror. Slim it before the
      10 million test.
+9. **Builder sphere fix** (`from_mesh.rs`, `merge_spheres`). Merging lod spheres treated any
+   zero radius as "empty" and returned the other sphere, so a degenerate cluster could sit
+   outside its group's sphere (2.45 m on medlar variant A re-exported). An explicit empty
+   sphere is used instead. Caches were rebaked (`BAKE_VERSION` voxel5). Upstream has the same
+   code.
 8. **Staggered shadow cascades** (`bevy_light::ShadowCascadeUpdateInterval`, `render/light.rs`).
    On a directional light, cascades after the first are rendered only every N frames,
    staggered. In between a cascade keeps its previous matrices and shadow-map layer, so
@@ -221,10 +234,14 @@ forest masses and open meadows; `TREES` then counts grid points. `LOOK=1` (defau
 sunlight exposure with raw sunlight, AgX, SMAA, sky ambient and distance haze (`FOG`, 9 km);
 `LOOK=0` restores the plain look of the older history rows.
 
-The scene closest to the reference images so far:
+`TREE` takes a comma-separated list of glTF trees (default: medlar A to D); each planted tree
+picks one. `TREE_SCALE` scales them all.
+
+The scene closest to the reference images so far (25,000 forest-sized trees, closed canopy,
+meadows with flowers; 18.5 ms with shadows matched, 14.6 ms at 2 px):
 
 ```
-LAYOUT=meadow TREES=160000 SPACING=5 CELL=64 HILLS=60 GRASS=100 ALTITUDE=15 cargo run --release --example meshlet_forest --features "meshlet meshlet_processor free_camera"
+LAYOUT=meadow TREES=50000 SPACING=9 TREE_SCALE=3 CELL=64 HILLS=60 GRASS=100 ALTITUDE=15 cargo run --release --example meshlet_forest --features "meshlet meshlet_processor free_camera"
 ```
 
 Two traps in the table: with cluster terrain, "forest ms" is wrong, because the empty stage

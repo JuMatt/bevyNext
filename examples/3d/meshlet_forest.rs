@@ -42,7 +42,8 @@
 //! | `LEAVES`      | 1       | Plant the leaf meshes. `0` draws bare trees. |
 //! | `BACK_FACES`  | 0       | Bake leaf back faces instead of drawing leaves two-sided. |
 //! | `SLOTS_LOG2`  | 21      | log2 of `MeshletPlugin::cluster_buffer_slots`. |
-//! | `TREE`        | trade_wind/Tree_Japanese_Medlar_01_A.glb | Asset path of the tree. |
+//! | `TREE`        | the four medlar variants | Comma-separated asset paths of the trees to plant; each tree picks one at random. |
+//! | `TREE_SCALE`  | 1       | Scale applied to every tree. |
 //! | `SCREENSHOT`  | none    | Path prefix: saves `<prefix>_<stage>.png` as each stage starts measuring. With `FLY`: path of one still, saved after the warm-up, then the bench quits. |
 //! | `MAX_PARTS`   | all     | Bake only the first N parts (quick tests; uses its own cache). |
 
@@ -77,7 +78,7 @@ use std::{
 };
 
 /// Part of the cache file names. Bump it when the baking code changes what it produces.
-const BAKE_VERSION: &str = "voxel4";
+const BAKE_VERSION: &str = "voxel5";
 
 /// One pass over the bench arc with fixed settings.
 struct Stage {
@@ -169,7 +170,8 @@ struct Config {
     fly: bool,
     back_faces: bool,
     leaves: bool,
-    tree: String,
+    tree_paths: Vec<String>,
+    tree_scale: f32,
     max_parts: usize,
     screenshot: Option<String>,
 }
@@ -206,10 +208,17 @@ impl Config {
             fly: env_or("FLY", 0u8) != 0,
             back_faces: env_or("BACK_FACES", 0u8) != 0,
             leaves: env_or("LEAVES", 1u8) != 0,
-            tree: env_or(
+            tree_paths: env_or(
                 "TREE",
-                "trade_wind/Tree_Japanese_Medlar_01_A.glb".to_string(),
-            ),
+                ["A", "B", "C", "D"]
+                    .map(|v| format!("trade_wind/Tree_Japanese_Medlar_01_{v}.glb"))
+                    .join(","),
+            )
+            .split(',')
+            .map(|path| path.trim().to_string())
+            .filter(|path| !path.is_empty())
+            .collect(),
+            tree_scale: env_or("TREE_SCALE", 1.0),
             max_parts: env_or("MAX_PARTS", usize::MAX),
             screenshot: std::env::var("SCREENSHOT").ok(),
         }
@@ -265,7 +274,12 @@ impl Config {
     }
 
     fn cache_path(&self, part: &str) -> PathBuf {
-        let stem = std::path::Path::new(&self.tree)
+        self.cache_path_for(&self.tree_paths[0], part)
+    }
+
+    /// Where the meshlet mesh of one `part` of `tree` is cached.
+    fn cache_path_for(&self, tree: &str, part: &str) -> PathBuf {
+        let stem = std::path::Path::new(tree)
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "tree".into());
@@ -290,13 +304,17 @@ impl Config {
 /// and be drawn two-sided.
 #[derive(Resource)]
 struct TreeMeshes {
-    bark: Handle<MeshletMesh>,
-    leaves: Handle<MeshletMesh>,
+    /// Bark and leaves of each tree in `TREE`.
+    variants: Vec<(Handle<MeshletMesh>, Handle<MeshletMesh>)>,
 }
 
 #[derive(Resource)]
 enum Phase {
-    WaitingForGltf(Handle<Gltf>),
+    /// Trees whose glTF is loading to be baked, by index in `TREE`, and the trees ready so far.
+    Baking {
+        pending: Vec<(usize, Handle<Gltf>)>,
+        done: Vec<Option<(Handle<MeshletMesh>, Handle<MeshletMesh>)>>,
+    },
     Ready,
 }
 
@@ -500,31 +518,32 @@ fn setup(
         });
     }
 
-    // Load the cached meshlet meshes if both are there, else wait for the glTF and bake.
-    let cached = ["bark", "leaves"].map(|part| {
-        let path = config.cache_path(part);
-        let mesh = File::open(&path)
-            .ok()
-            .and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok());
-        (path, mesh)
-    });
-    match cached {
-        [(bark_path, Some(bark)), (_, Some(leaves))] => {
-            info!(
-                "Loaded cached meshlet meshes from {}",
-                bark_path.parent().unwrap().display()
-            );
+    // Load each tree's cached meshlet meshes if both are there, else load its glTF to bake it.
+    let mut pending = Vec::new();
+    let mut done = Vec::new();
+    for (index, tree) in config.tree_paths.iter().enumerate() {
+        let [bark, leaves] = ["bark", "leaves"].map(|part| {
+            File::open(config.cache_path_for(tree, part))
+                .ok()
+                .and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok())
+        });
+        if let (Some(bark), Some(leaves)) = (bark, leaves) {
+            info!("Loaded the cached meshlet meshes of {tree}.");
             report_tree(&bark, &leaves);
-            commands.insert_resource(TreeMeshes {
-                bark: meshlets.add(bark),
-                leaves: meshlets.add(leaves),
-            });
-            commands.insert_resource(Phase::Ready);
+            done.push(Some((meshlets.add(bark), meshlets.add(leaves))));
+        } else {
+            info!("No meshlet cache yet for {tree}, loading it to bake it.");
+            pending.push((index, asset_server.load(tree.clone())));
+            done.push(None);
         }
-        _ => {
-            info!("No meshlet cache yet, loading {} to bake it.", config.tree);
-            commands.insert_resource(Phase::WaitingForGltf(asset_server.load(&config.tree)));
-        }
+    }
+    if pending.is_empty() {
+        commands.insert_resource(TreeMeshes {
+            variants: done.into_iter().flatten().collect(),
+        });
+        commands.insert_resource(Phase::Ready);
+    } else {
+        commands.insert_resource(Phase::Baking { pending, done });
     }
 }
 
@@ -602,16 +621,27 @@ fn bake_when_loaded(
     source_meshes: Res<Assets<Mesh>>,
     mut meshlets: ResMut<Assets<MeshletMesh>>,
 ) {
-    let Phase::WaitingForGltf(handle) = &*phase else {
+    let Phase::Baking { pending, .. } = &*phase else {
         return;
     };
-    if asset_server.load_state(handle).is_failed() {
-        panic!("could not load {}, see the error above", config.tree);
+    // One tree per frame, whichever finished loading first
+    for (index, handle) in pending {
+        if asset_server.load_state(handle).is_failed() {
+            panic!(
+                "could not load {}, see the error above",
+                config.tree_paths[*index]
+            );
+        }
     }
-    if !asset_server.is_loaded_with_dependencies(handle) {
+    let Some((index, handle)) = pending
+        .iter()
+        .find(|(_, handle)| asset_server.is_loaded_with_dependencies(handle))
+        .cloned()
+    else {
         return;
-    }
-    let gltf = gltfs.get(handle).expect("the glTF just finished loading");
+    };
+    let tree = config.tree_paths[index].clone();
+    let gltf = gltfs.get(&handle).expect("the glTF just finished loading");
 
     // Which material is the leaf one. Megaplants trees name it "TwoSided".
     let leaf_materials: Vec<AssetId<GltfMaterial>> = gltf
@@ -680,8 +710,7 @@ fn bake_when_loaded(
     );
     assert!(
         !bark.indices.is_empty() && !leaves.indices.is_empty(),
-        "expected both bark and leaf geometry in {}",
-        config.tree
+        "expected both bark and leaf geometry in {tree}"
     );
 
     let bake = |part: &str, soup: Soup| {
@@ -694,7 +723,7 @@ fn bake_when_loaded(
         .expect("mesh should convert to a meshlet mesh");
         info!("  {part}: done in {:.1} s.", start.elapsed().as_secs_f32());
 
-        let path = config.cache_path(part);
+        let path = config.cache_path_for(&tree, part);
         let saved = std::fs::create_dir_all(path.parent().unwrap())
             .and_then(|()| File::create(&path))
             .map_err(|e| e.to_string())
@@ -714,11 +743,17 @@ fn bake_when_loaded(
     let leaves = bake("leaves", leaves);
     report_tree(&bark, &leaves);
 
-    commands.insert_resource(TreeMeshes {
-        bark: meshlets.add(bark),
-        leaves: meshlets.add(leaves),
-    });
-    *phase = Phase::Ready;
+    let Phase::Baking { pending, done } = &mut *phase else {
+        unreachable!();
+    };
+    pending.retain(|(i, _)| *i != index);
+    done[index] = Some((meshlets.add(bark), meshlets.add(leaves)));
+    if pending.is_empty() {
+        commands.insert_resource(TreeMeshes {
+            variants: core::mem::take(done).into_iter().flatten().collect(),
+        });
+        *phase = Phase::Ready;
+    }
 }
 
 fn report_tree(bark: &MeshletMesh, leaves: &MeshletMesh) {
@@ -779,7 +814,8 @@ fn plant_forest(
 
     let side = (config.trees as f32).sqrt().ceil() as usize;
     let half = config.half_extent();
-    let mut cells: HashMap<(i32, i32), Vec<Transform>> = HashMap::default();
+    let variants = tree.variants.len();
+    let mut cells: HashMap<(i32, i32, usize), Vec<Transform>> = HashMap::default();
     let mut planted = 0;
     for i in 0..config.trees {
         let seed = i as u32 * 4 + 17;
@@ -796,19 +832,24 @@ fn plant_forest(
         // Sunk a little so roots stay in the ground on slopes
         let transform = Transform::from_xyz(x, config.ground_height(x, z) - 0.3, z)
             .with_rotation(Quat::from_rotation_y(hash(seed + 2) * TAU))
-            .with_scale(Vec3::splat(0.8 + hash(seed + 3) * 0.6));
+            .with_scale(Vec3::splat(
+                (0.8 + hash(seed + 3) * 0.6) * config.tree_scale,
+            ));
+        let variant = (hash(seed + 6) * variants as f32) as usize % variants;
+        let (bark, leaf) = &tree.variants[variant];
 
         if config.cell > 0.0 {
             let key = (
                 (transform.translation.x / config.cell).floor() as i32,
                 (transform.translation.z / config.cell).floor() as i32,
+                variant,
             );
             cells.entry(key).or_default().push(transform);
             continue;
         }
 
         commands.spawn((
-            MeshletMesh3d(tree.bark.clone()),
+            MeshletMesh3d(bark.clone()),
             MeshMaterial3d(bark_material.clone()),
             transform,
         ));
@@ -816,7 +857,7 @@ fn plant_forest(
             continue;
         }
         let mut leaves = commands.spawn((
-            MeshletMesh3d(tree.leaves.clone()),
+            MeshletMesh3d(leaf.clone()),
             MeshMaterial3d(leaf_material.clone()),
             transform,
         ));
@@ -826,10 +867,11 @@ fn plant_forest(
     }
 
     let cell_count = cells.len();
-    for instances in cells.into_values() {
+    for ((_, _, variant), instances) in cells {
         let cell = MeshletCell::new(instances);
+        let (bark, leaf) = &tree.variants[variant];
         commands.spawn((
-            MeshletMesh3d(tree.bark.clone()),
+            MeshletMesh3d(bark.clone()),
             MeshMaterial3d(bark_material.clone()),
             cell.clone(),
         ));
@@ -837,7 +879,7 @@ fn plant_forest(
             continue;
         }
         let mut leaves = commands.spawn((
-            MeshletMesh3d(tree.leaves.clone()),
+            MeshletMesh3d(leaf.clone()),
             MeshMaterial3d(leaf_material.clone()),
             cell,
         ));
