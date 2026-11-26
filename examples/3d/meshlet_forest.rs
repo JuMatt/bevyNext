@@ -43,6 +43,9 @@ use std::{
     time::Instant,
 };
 
+/// Part of the cache file names. Bump it when the baking code changes what it produces.
+const BAKE_VERSION: &str = "voxel1";
+
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
         .ok()
@@ -103,7 +106,9 @@ impl Config {
             .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").into());
         PathBuf::from(root)
             .join("assets/trade_wind/cache")
-            .join(format!("{stem}_{part}_{sides}{parts}.meshlet_mesh"))
+            .join(format!(
+                "{stem}_{part}_{sides}{parts}_{BAKE_VERSION}.meshlet_mesh"
+            ))
     }
 }
 

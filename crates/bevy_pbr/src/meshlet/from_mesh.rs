@@ -72,19 +72,26 @@ impl MeshletMesh {
         let indices = validate_input_mesh(mesh)?;
 
         // Get meshlet vertices
-        let vertex_buffer = mesh.create_packed_vertex_buffer_data();
+        // The buffer grows while building, as voxel levels of detail add vertices of their own.
+        let mut vertex_buffer = mesh.create_packed_vertex_buffer_data();
         let vertex_stride = mesh.get_vertex_size() as usize;
-        let vertices = VertexDataAdapter::new(&vertex_buffer, vertex_stride, 0).unwrap();
-        let vertex_normals = bytemuck::cast_slice(&vertex_buffer[12..16]);
+        assert_eq!(vertex_stride, VOXEL_VERTEX_STRIDE);
 
-        // Generate a position-only vertex buffer for determining triangle/meshlet connectivity
-        let position_only_vertex_remap = generate_position_remap(&vertices);
+        let (mut position_only_vertex_remap, mut meshlets, mut cull_data) = {
+            let vertices = VertexDataAdapter::new(&vertex_buffer, vertex_stride, 0).unwrap();
 
-        // Split the mesh into an initial list of meshlets (LOD 0)
-        let (mut meshlets, mut cull_data) =
-            compute_meshlets(&indices, &vertices, &position_only_vertex_remap, None);
+            // Generate a position-only vertex buffer for determining triangle/meshlet connectivity
+            let position_only_vertex_remap = generate_position_remap(&vertices);
 
-        let mut vertex_locks = vec![false; vertices.vertex_count];
+            // Split the mesh into an initial list of meshlets (LOD 0)
+            let (meshlets, cull_data) =
+                compute_meshlets(&indices, &vertices, &position_only_vertex_remap, None);
+            (position_only_vertex_remap, meshlets, cull_data)
+        };
+
+        let mut vertex_locks = vec![false; vertex_buffer.len() / vertex_stride];
+        // Whether each meshlet is made of voxel proxy triangles instead of source triangles.
+        let mut is_voxel_meshlet = vec![false; meshlets.len()];
 
         // Build further LODs
         let mut bvh = BvhBuilder::default();
@@ -95,11 +102,21 @@ impl MeshletMesh {
             let s = debug_span!("simplify lod", meshlets = simplification_queue.len());
             let _e = s.enter();
 
+            let vertices = VertexDataAdapter::new(&vertex_buffer, vertex_stride, 0).unwrap();
+            let vertex_normals = bytemuck::cast_slice(&vertex_buffer[12..16]);
+
             // For each meshlet build a list of connected meshlets (meshlets that share a vertex)
-            let connected_meshlets_per_meshlet = find_connected_meshlets(
+            let mut connected_meshlets_per_meshlet = find_connected_meshlets(
                 &simplification_queue,
                 &meshlets,
                 &position_only_vertex_remap,
+            );
+            // Loose pieces (leaves, twigs, voxel proxies) share no vertices, so tie them to
+            // their nearest neighbours to get groups that are compact in space.
+            connect_isolated_meshlets(
+                &mut connected_meshlets_per_meshlet,
+                &simplification_queue,
+                &cull_data,
             );
 
             // Group meshlets into roughly groups of size TARGET_MESHLETS_PER_GROUP,
@@ -124,7 +141,26 @@ impl MeshletMesh {
 
                 // If the group only has a single meshlet we can't simplify it
                 if group.meshlets.len() == 1 {
-                    return Err(group);
+                    return GroupResult::Stuck(group);
+                }
+
+                // Voxelize the group: used when it already holds voxel proxies, or when
+                // triangle simplification below gives up.
+                let voxelize = |mut group: TempMeshletGroup| {
+                    let (proxy_vertices, mut group_error) =
+                        voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
+                    for &id in group.meshlets.iter() {
+                        group_error = group_error.max(cull_data[id as usize].error);
+                    }
+                    group.parent_error = group_error;
+                    GroupResult::Voxelized(group, proxy_vertices)
+                };
+                if group
+                    .meshlets
+                    .iter()
+                    .any(|&id| is_voxel_meshlet[id as usize])
+                {
+                    return voxelize(group);
                 }
 
                 let s = debug_span!("simplify group", meshlets = group.meshlets.len());
@@ -140,7 +176,7 @@ impl MeshletMesh {
                     &vertex_locks,
                 ) else {
                     // Couldn't simplify the group enough
-                    return Err(group);
+                    return voxelize(group);
                 };
 
                 // Force the group error to be atleast as large as all of its constituent meshlet's
@@ -158,31 +194,77 @@ impl MeshletMesh {
                     Some((group.lod_bounds, group.parent_error)),
                 );
 
-                Ok((group, new_meshlets))
+                GroupResult::Simplified(group, new_meshlets)
             });
+            drop(vertices);
+
+            // Voxel proxies bring their own vertices: add them to the vertex buffer, then
+            // cut each group's proxies into meshlets.
+            let mut voxel_groups = Vec::new();
+            let simplified: Vec<_> = simplified
+                .into_iter()
+                .filter_map(|result| match result {
+                    GroupResult::Voxelized(group, proxy_vertices) => {
+                        let first_vertex = (vertex_buffer.len() / vertex_stride) as u32;
+                        let vertex_count = proxy_vertices.len() as u32;
+                        vertex_buffer.extend_from_slice(bytemuck::cast_slice(&proxy_vertices));
+                        position_only_vertex_remap
+                            .extend(first_vertex..first_vertex + vertex_count);
+                        voxel_groups.push((group, first_vertex, vertex_count));
+                        None
+                    }
+                    other => Some(other),
+                })
+                .collect();
+            vertex_locks.resize(vertex_buffer.len() / vertex_stride, false);
+            let vertices = VertexDataAdapter::new(&vertex_buffer, vertex_stride, 0).unwrap();
+            let voxelized =
+                voxel_groups.par_chunk_map(AsyncComputeTaskPool::get(), 1, |_, groups| {
+                    let (group, first_vertex, vertex_count) = groups[0].clone();
+                    let new_meshlets = compute_voxel_meshlets(
+                        first_vertex,
+                        vertex_count,
+                        &vertices,
+                        (group.lod_bounds, group.parent_error),
+                    );
+                    (group, new_meshlets)
+                });
+            drop(vertices);
 
             let first_group = all_groups.len() as u32;
             let mut passed_tris = 0;
             let mut stuck_tris = 0;
-            for group in simplified {
-                match group {
-                    Ok((group, (new_meshlets, new_cull_data))) => {
-                        let start = meshlets.len();
-                        merge_meshlets(&mut meshlets, new_meshlets);
-                        cull_data.extend(new_cull_data);
-                        let end = meshlets.len();
-                        let new_meshlet_ids = start as u32..end as u32;
-
-                        passed_tris += triangles_in_meshlets(&meshlets, new_meshlet_ids.clone());
-                        simplification_queue.extend(new_meshlet_ids);
-                        all_groups.push(group);
+            let passed = simplified
+                .into_iter()
+                .filter_map(|result| match result {
+                    GroupResult::Simplified(group, new_meshlets) => {
+                        Some((group, new_meshlets, false))
                     }
-                    Err(group) => {
+                    GroupResult::Stuck(group) => {
                         stuck_tris +=
                             triangles_in_meshlets(&meshlets, group.meshlets.iter().copied());
                         stuck.push(group);
+                        None
                     }
-                }
+                    GroupResult::Voxelized(..) => unreachable!(),
+                })
+                .chain(
+                    voxelized
+                        .into_iter()
+                        .map(|(group, new_meshlets)| (group, new_meshlets, true)),
+                )
+                .collect::<Vec<_>>();
+            for (group, (new_meshlets, new_cull_data), is_voxel) in passed {
+                let start = meshlets.len();
+                merge_meshlets(&mut meshlets, new_meshlets);
+                cull_data.extend(new_cull_data);
+                let end = meshlets.len();
+                is_voxel_meshlet.resize(end, is_voxel);
+                let new_meshlet_ids = start as u32..end as u32;
+
+                passed_tris += triangles_in_meshlets(&meshlets, new_meshlet_ids.clone());
+                simplification_queue.extend(new_meshlet_ids);
+                all_groups.push(group);
             }
 
             // If we have enough triangles that passed, we can retry simplifying the stuck
@@ -567,6 +649,288 @@ fn simplify_meshlet_group(
     }
 
     Some((simplified_group_indices, error))
+}
+
+/// Size in bytes of a packed position + normal + UV vertex.
+const VOXEL_VERTEX_STRIDE: usize = 32;
+/// Voxel proxy triangles do not share vertices, and a meshlet holds at most 256 vertices.
+const VOXEL_TRIANGLES_PER_MESHLET: usize = 85;
+
+/// What happened to a group of meshlets when building the next level of detail.
+enum GroupResult {
+    /// Triangle simplification worked: the group and its replacement meshlets.
+    Simplified(TempMeshletGroup, (Meshlets, Vec<TempMeshletCullData>)),
+    /// The group was replaced by voxel proxy triangles: the group and their vertices.
+    Voxelized(TempMeshletGroup, Vec<[f32; 8]>),
+    /// Nothing could be done, the group is retried later or left as the coarsest level.
+    Stuck(TempMeshletGroup),
+}
+
+/// Area-weighted sums of the triangles that fall in one side of one voxel.
+#[derive(Clone, Copy, Default)]
+struct VoxelSide {
+    area: f32,
+    position: Vec3,
+    normal: Vec3,
+    uv: Vec2,
+}
+
+/// Replaces a group of meshlets that triangle simplification cannot reduce (loose leaves,
+/// thin twigs) with at most half as many proxy triangles.
+///
+/// The group is cut into a grid of voxels. Each voxel keeps the summed area, average position,
+/// normal and UV of the triangles inside it, split in two by facing so that the two sides of
+/// a leaf do not cancel out. Each side becomes one triangle with that area, capped at the
+/// voxel's cross-section, so the amount of surface seen from afar is preserved.
+///
+/// Returns the proxy vertices (three per triangle, position + normal + UV) and the error of
+/// the approximation, which is the voxel size.
+fn voxelize_meshlet_group(
+    group: &TempMeshletGroup,
+    meshlets: &Meshlets,
+    vertex_buffer: &[u8],
+) -> (Vec<[f32; 8]>, f32) {
+    let vertex = |id: u32| -> [f32; 8] {
+        bytemuck::pod_read_unaligned(
+            &vertex_buffer[id as usize * VOXEL_VERTEX_STRIDE..][..VOXEL_VERTEX_STRIDE],
+        )
+    };
+
+    // (area, centroid, normal, uv) of every triangle in the group
+    let mut triangles = Vec::new();
+    let mut total_area = 0.0;
+    for &meshlet_id in group.meshlets.iter() {
+        let meshlet = meshlets.get(meshlet_id as _);
+        for triangle in meshlet.triangles.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| vertex(meshlet.vertices[triangle[i] as usize]));
+            let [pa, pb, pc] = [a, b, c].map(|v| Vec3::new(v[0], v[1], v[2]));
+            let geometric_normal = (pb - pa).cross(pc - pa);
+            let area = geometric_normal.length() * 0.5;
+            if !(area > 0.0) || !area.is_finite() {
+                continue;
+            }
+            let shading_normal = [a, b, c]
+                .iter()
+                .map(|v| Vec3::new(v[3], v[4], v[5]))
+                .sum::<Vec3>();
+            let normal = if shading_normal.dot(geometric_normal) >= 0.0 {
+                geometric_normal
+            } else {
+                -geometric_normal
+            }
+            .normalize();
+            let uv = [a, b, c]
+                .iter()
+                .map(|v| Vec2::new(v[6], v[7]))
+                .sum::<Vec2>()
+                / 3.0;
+            triangles.push((area, (pa + pb + pc) / 3.0, normal, uv));
+            total_area += area;
+        }
+    }
+
+    let target_triangles = (triangles.len() / 2).max(1);
+    let origin = Vec3::from(group.aabb.min);
+    let extent = Vec3::from(group.aabb.max - group.aabb.min).max_element();
+
+    // Start from the voxel size that would give the target count if the surface were one flat
+    // sheet, and grow it until there are few enough occupied voxel sides.
+    let mut voxel_size = (total_area / target_triangles as f32).sqrt().max(1e-5);
+    let voxels = loop {
+        let mut voxels = <HashMap<IVec3, (Vec3, [VoxelSide; 2])>>::default();
+        for &(area, position, normal, uv) in &triangles {
+            let cell = ((position - origin) / voxel_size).floor().as_ivec3();
+            let (reference_normal, sides) = voxels
+                .entry(cell)
+                .or_insert((normal, [VoxelSide::default(); 2]));
+            let side = &mut sides[usize::from(normal.dot(*reference_normal) < 0.0)];
+            side.area += area;
+            side.position += position * area;
+            side.normal += normal * area;
+            side.uv += uv * area;
+        }
+        let proxy_count = voxels
+            .values()
+            .flat_map(|(_, sides)| sides)
+            .filter(|side| side.area > 0.0)
+            .count();
+        if proxy_count <= target_triangles || voxel_size > extent * 2.0 {
+            break voxels;
+        }
+        voxel_size *= 1.25;
+    };
+
+    // Stable order, so that baking the same mesh twice gives the same result.
+    let mut cells: Vec<_> = voxels.into_iter().collect();
+    cells.sort_unstable_by_key(|(cell, _)| cell.to_array());
+
+    let mut proxy_vertices = Vec::new();
+    for (cell, (reference_normal, sides)) in cells {
+        for (side_index, side) in sides.iter().enumerate() {
+            if !(side.area > 0.0) {
+                continue;
+            }
+            let center = side.position / side.area;
+            let uv = side.uv / side.area;
+            let normal = side.normal.try_normalize().unwrap_or(if side_index == 0 {
+                reference_normal
+            } else {
+                -reference_normal
+            });
+
+            // An equilateral triangle with the side's area, turned by a per-voxel angle so
+            // that proxies do not line up into a visible pattern.
+            let area = side.area.min(voxel_size * voxel_size);
+            let radius = (area * 4.0 / (3.0 * 3.0f32.sqrt())).sqrt();
+            let tangent = normal.any_orthonormal_vector();
+            let bitangent = normal.cross(tangent);
+            let hash = (cell.x.wrapping_mul(73_856_093)
+                ^ cell.y.wrapping_mul(19_349_663)
+                ^ cell.z.wrapping_mul(83_492_791)) as u32;
+            let turn = (hash % 1024) as f32 / 1024.0 * f32::consts::TAU;
+            for corner in 0..3 {
+                let angle = turn + corner as f32 * f32::consts::TAU / 3.0;
+                let position = center + (tangent * angle.cos() + bitangent * angle.sin()) * radius;
+                proxy_vertices.push([
+                    position.x, position.y, position.z, normal.x, normal.y, normal.z, uv.x, uv.y,
+                ]);
+            }
+        }
+    }
+
+    (proxy_vertices, voxel_size)
+}
+
+/// Cuts a run of voxel proxy triangles (three unshared vertices each) into meshlets.
+///
+/// Proxies are not connected to each other, so they are ordered along a space-filling curve
+/// and cut into runs, which keeps each meshlet compact for culling.
+fn compute_voxel_meshlets(
+    first_vertex: u32,
+    vertex_count: u32,
+    vertices: &VertexDataAdapter,
+    (lod_group_sphere, error): (BoundingSphere, f32),
+) -> (Meshlets, Vec<TempMeshletCullData>) {
+    let get_vertex = |v: u32| {
+        bytemuck::pod_read_unaligned::<Vec3>(
+            &vertices.reader.get_ref()
+                [vertices.position_offset + v as usize * vertices.vertex_stride..][..12],
+        )
+    };
+
+    let triangle_count = vertex_count / 3;
+    let centers: Vec<Vec3> = (0..triangle_count)
+        .map(|t| {
+            let v = first_vertex + t * 3;
+            (get_vertex(v) + get_vertex(v + 1) + get_vertex(v + 2)) / 3.0
+        })
+        .collect();
+    let min = centers.iter().copied().fold(Vec3::MAX, Vec3::min);
+    let max = centers.iter().copied().fold(Vec3::MIN, Vec3::max);
+    let scale = 1023.0 / (max - min).max_element().max(1e-6);
+    let spread = |x: u32| {
+        let mut x = x & 0x3ff;
+        x = (x | (x << 16)) & 0x0300_00ff;
+        x = (x | (x << 8)) & 0x0300_f00f;
+        x = (x | (x << 4)) & 0x030c_30c3;
+        (x | (x << 2)) & 0x0924_9249
+    };
+    let mut order: Vec<(u32, u32)> = centers
+        .iter()
+        .enumerate()
+        .map(|(t, center)| {
+            let cell = ((*center - min) * scale).as_uvec3();
+            (
+                spread(cell.x) | (spread(cell.y) << 1) | (spread(cell.z) << 2),
+                t as u32,
+            )
+        })
+        .collect();
+    order.sort_unstable();
+
+    let mut meshlets = Meshlets {
+        meshlets: Vec::new(),
+        vertices: Vec::new(),
+        triangles: Vec::new(),
+    };
+    let mut cull_data = Vec::new();
+    for run in order.chunks(VOXEL_TRIANGLES_PER_MESHLET) {
+        let run_indices: Vec<u32> = run
+            .iter()
+            .flat_map(|&(_, t)| {
+                let v = first_vertex + t * 3;
+                [v, v + 1, v + 2]
+            })
+            .collect();
+        let meshlet = build_meshlets(&run_indices, vertices, 256, 128, 0.0);
+        for meshlet in meshlet.iter() {
+            cull_data.push(TempMeshletCullData {
+                aabb: Aabb3d::from_point_cloud(
+                    Isometry3d::IDENTITY,
+                    meshlet.vertices.iter().map(|&v| get_vertex(v)),
+                ),
+                lod_group_sphere,
+                error,
+            });
+        }
+        merge_meshlets(&mut meshlets, meshlet);
+    }
+    (meshlets, cull_data)
+}
+
+/// Gives meshlets that share vertices with fewer than three others an edge to each of their
+/// four nearest neighbours, so that grouping keeps loose geometry together by position.
+fn connect_isolated_meshlets(
+    connected_meshlets_per_meshlet: &mut [Vec<(usize, usize)>],
+    simplification_queue: &[u32],
+    meshlet_cull_data: &[TempMeshletCullData],
+) {
+    const MIN_CONNECTIONS: usize = 3;
+    const NEIGHBOURS: usize = 4;
+
+    let centers: Vec<Vec3A> = simplification_queue
+        .iter()
+        .map(|&id| meshlet_cull_data[id as usize].aabb.center())
+        .collect();
+    let isolated: Vec<usize> = (0..centers.len())
+        .filter(|&i| connected_meshlets_per_meshlet[i].len() < MIN_CONNECTIONS)
+        .collect();
+
+    let new_edges = isolated.par_chunk_map(AsyncComputeTaskPool::get(), 64, |_, chunk| {
+        let mut edges = Vec::new();
+        for &i in chunk {
+            let mut nearest: SmallVec<[(f32, usize); NEIGHBOURS + 1]> = SmallVec::new();
+            for (j, center) in centers.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let distance = center.distance_squared(centers[i]);
+                if nearest.len() < NEIGHBOURS || distance < nearest[nearest.len() - 1].0 {
+                    let at = nearest.partition_point(|&(d, _)| d <= distance);
+                    nearest.insert(at, (distance, j));
+                    nearest.truncate(NEIGHBOURS);
+                }
+            }
+            edges.extend(nearest.into_iter().map(|(_, j)| (i.min(j), i.max(j))));
+        }
+        edges
+    });
+
+    let mut new_edges: Vec<_> = new_edges.into_iter().flatten().collect();
+    new_edges.sort_unstable();
+    new_edges.dedup();
+    for (a, b) in new_edges {
+        if connected_meshlets_per_meshlet[a]
+            .iter()
+            .all(|&(id, _)| id != b)
+        {
+            connected_meshlets_per_meshlet[a].push((b, 1));
+            connected_meshlets_per_meshlet[b].push((a, 1));
+        }
+    }
+    for list in connected_meshlets_per_meshlet.iter_mut() {
+        list.sort_unstable();
+    }
 }
 
 fn merge_meshlets(meshlets: &mut Meshlets, merge: Meshlets) {
