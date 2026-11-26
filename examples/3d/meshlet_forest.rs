@@ -44,7 +44,7 @@ use std::{
 };
 
 /// Part of the cache file names. Bump it when the baking code changes what it produces.
-const BAKE_VERSION: &str = "voxel1";
+const BAKE_VERSION: &str = "voxel2";
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)

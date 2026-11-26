@@ -144,23 +144,24 @@ impl MeshletMesh {
                     return GroupResult::Stuck(group);
                 }
 
-                // Voxelize the group: used when it already holds voxel proxies, or when
-                // triangle simplification below gives up.
-                let voxelize = |mut group: TempMeshletGroup| {
-                    let (proxy_vertices, mut group_error) =
-                        voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
-                    for &id in group.meshlets.iter() {
-                        group_error = group_error.max(cull_data[id as usize].error);
-                    }
-                    group.parent_error = group_error;
-                    GroupResult::Voxelized(group, proxy_vertices)
-                };
+                // Replace the group with voxel proxies: used when it already holds proxies,
+                // when triangle simplification below gives up, or when it does worse.
+                let use_voxels =
+                    |mut group: TempMeshletGroup,
+                     (proxy_vertices, mut group_error): (Vec<[f32; 8]>, f32)| {
+                        for &id in group.meshlets.iter() {
+                            group_error = group_error.max(cull_data[id as usize].error);
+                        }
+                        group.parent_error = group_error;
+                        GroupResult::Voxelized(group, proxy_vertices)
+                    };
                 if group
                     .meshlets
                     .iter()
                     .any(|&id| is_voxel_meshlet[id as usize])
                 {
-                    return voxelize(group);
+                    let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
+                    return use_voxels(group, voxels);
                 }
 
                 let s = debug_span!("simplify group", meshlets = group.meshlets.len());
@@ -176,8 +177,16 @@ impl MeshletMesh {
                     &vertex_locks,
                 ) else {
                     // Couldn't simplify the group enough
-                    return voxelize(group);
+                    let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
+                    return use_voxels(group, voxels);
                 };
+
+                // Thin or loose geometry (twigs) can simplify, but only with a large error.
+                // Take voxels instead whenever they stay closer to the original.
+                let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
+                if voxels.1 < group_error {
+                    return use_voxels(group, voxels);
+                }
 
                 // Force the group error to be atleast as large as all of its constituent meshlet's
                 // individual errors.
