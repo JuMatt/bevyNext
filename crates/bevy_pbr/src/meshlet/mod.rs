@@ -65,6 +65,7 @@ use bevy_ecs::{
     system::{Commands, Query, Res},
     template::FromTemplate,
 };
+use bevy_math::Vec2;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
     extract_resource::{ExtractResource, ExtractResourcePlugin},
@@ -171,6 +172,7 @@ impl Plugin for MeshletPlugin {
         app.init_asset::<MeshletMesh>()
             .register_asset_loader(MeshletMeshLoader)
             .init_resource::<MeshletLodSettings>()
+            .init_resource::<MeshletWind>()
             .add_plugins(ExtractResourcePlugin::<MeshletLodSettings>::default());
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -298,6 +300,37 @@ impl Default for MeshletLodSettings {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Clone, PartialEq)]
 pub struct MeshletTwoSided;
+
+/// Wind blowing on meshlet instances that have a [`MeshletWindSway`].
+///
+/// Vertices move sideways along `direction` by `strength` times the instance's sway, times
+/// the square of their height above the instance's origin. Gusts travel downwind, each plant
+/// sways on its own phase and tips flutter, all on the GPU. Changing this resource rewrites
+/// every swaying instance, so animate gusts through the shader rather than through it.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Resource, Default, Clone, PartialEq)]
+pub struct MeshletWind {
+    /// Horizontal direction the wind blows towards, as (x, z).
+    pub direction: Vec2,
+    /// Overall strength; 1 is a fresh breeze for the sway values below.
+    pub strength: f32,
+}
+
+impl Default for MeshletWind {
+    fn default() -> Self {
+        Self {
+            direction: Vec2::new(1.0, 0.3),
+            strength: 1.0,
+        }
+    }
+}
+
+/// Makes a [`MeshletMesh3d`] move in the [`MeshletWind`]: metres of sideways movement per
+/// square metre of height above the entity's origin, at strength 1. About 0.3 suits grass a
+/// metre tall, 0.002 a tree of 15 m.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default, Clone, PartialEq)]
+pub struct MeshletWindSway(pub f32);
 
 /// Draws many copies of a [`MeshletMesh3d`] from one entity: a cell of instances that the GPU
 /// culls as a unit before it looks at any instance inside.

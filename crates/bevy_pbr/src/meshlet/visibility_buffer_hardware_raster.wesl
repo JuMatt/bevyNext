@@ -15,11 +15,13 @@ import package::{
         get_meshlet_triangle_count,
         get_meshlet_vertex_id,
         get_meshlet_vertex_position,
+        meshlet_wind_offset,
     },
     render::mesh_functions::mesh_position_local_to_world,
 };
 import bevy_render::maths::affine3_to_square;
-var<immediate> meshlet_raster_cluster_rightmost_slot: u32;
+struct RasterImmediates { rightmost_slot: u32, wind_time: f32 }
+var<immediate> raster_immediates: RasterImmediates;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -30,7 +32,7 @@ struct VertexOutput {
 @vertex
 fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     let cluster_in_draw = meshlet_previous_raster_counts[1] + instance_index;
-    let cluster_id = meshlet_raster_cluster_rightmost_slot - cluster_in_draw;
+    let cluster_id = raster_immediates.rightmost_slot - cluster_in_draw;
     let instanced_offset = meshlet_raster_clusters[cluster_id];
     var meshlet = meshlets[instanced_offset.offset];
 
@@ -43,8 +45,10 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
 
     let vertex_position = get_meshlet_vertex_position(&meshlet, vertex_id);
     let world_from_local = affine3_to_square(instance_uniform.world_from_local);
-    let world_position = mesh_position_local_to_world(world_from_local, vec4(vertex_position, 1.0));
-    let clip_position = view.clip_from_world * vec4(world_position.xyz, 1.0);
+    let still_position = mesh_position_local_to_world(world_from_local, vec4(vertex_position, 1.0)).xyz;
+    let world_position = still_position
+        + meshlet_wind_offset(instance_uniform, still_position, raster_immediates.wind_time);
+    let clip_position = view.clip_from_world * vec4(world_position, 1.0);
 
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     return VertexOutput(

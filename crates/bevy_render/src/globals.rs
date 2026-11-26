@@ -56,6 +56,18 @@ pub struct GlobalsUniform {
     _webgl2_padding: f32,
 }
 
+impl GlobalsUniform {
+    /// The time since startup in seconds, as shaders see it (wraps to 0 after 1 hour).
+    pub fn time(&self) -> f32 {
+        self.time
+    }
+
+    /// The delta time since the previous frame in seconds, as shaders see it.
+    pub fn delta_time(&self) -> f32 {
+        self.delta_time
+    }
+}
+
 /// The buffer containing the [`GlobalsUniform`]
 #[derive(Resource, Default)]
 pub struct GlobalsBuffer {

@@ -2,6 +2,7 @@ import package::render::mesh_types::Mesh;
 import bevy_render::view::View;
 import package::prepass::bindings::PreviousViewUniforms;
 import bevy_render::utils::octahedral_decode_signed;
+import bevy_render::maths::affine3_to_square;
 
 struct BvhNode {
     aabbs: array<MeshletAabbErrorOffset, 8>,
@@ -348,4 +349,23 @@ fn get_meshlet_vertex_normal(meshlet: ptr<function, Meshlet>, vertex_id: u32) ->
 @if(MESHLET_MESH_MATERIAL_PASS)
 fn get_meshlet_vertex_uv(meshlet: ptr<function, Meshlet>, vertex_id: u32) -> vec2<f32> {
     return meshlet_vertex_uvs[(*meshlet).start_vertex_attribute_id + vertex_id];
+}
+
+/// How far wind moves a vertex of an instance at `world_position`, at `time` in seconds.
+///
+/// The instance's wind vector (`MeshletWind`, metres of tip displacement per square metre of
+/// height above the instance's origin) is kept in its otherwise unused `lightmap_uv_rect`.
+/// Gusts travel downwind across the landscape, each plant sways on its own phase, and tips
+/// flutter. Culling grows each box by the margin kept in `tag`, see `cull_shared.wesl`.
+fn meshlet_wind_offset(instance: Mesh, world_position: vec3<f32>, time: f32) -> vec3<f32> {
+    let wind = bitcast<vec2<f32>>(instance.lightmap_uv_rect);
+    if all(wind == vec2<f32>(0.0)) { return vec3<f32>(0.0); }
+    let origin = affine3_to_square(instance.world_from_local)[3].xyz;
+    let height = max(world_position.y - origin.y, 0.0);
+    let along = normalize(wind);
+    let gust = 0.65 + 0.35 * sin(time * 0.6 - dot(origin.xz, along) * 0.025);
+    let phase = fract(sin(dot(origin.xz, vec2<f32>(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+    let sway = 0.35 * sin(time * 1.7 + phase);
+    let flutter = 0.06 * sin(time * 7.0 + dot(world_position, vec3<f32>(3.1, 2.3, 2.7)));
+    return vec3<f32>(wind.x, 0.0, wind.y) * (height * height * (gust + sway + flutter));
 }

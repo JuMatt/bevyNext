@@ -128,10 +128,11 @@ is untested with this fork.
 | Near-field GI | Bevy's ambient occlusion is already a visibility bitmask; the bounce-light gather is missing |
 | Far-field voxel clipmap GI, cooked opacity volumes | Not started |
 | AgX | In Bevy and used by the bench (`LOOK`); the contrast control and ratio preservation are missing |
-| Volumetric clouds, water | Not started; Bevy has neither |
-| Sky scattering, volumetric fog, screen-space reflections | In Bevy; not wired in |
+| Volumetric clouds, water | Bench: a 2D cumulus layer (`assets/shaders/trade_wind_clouds.wesl`) 1.8 km up; no volume, no cloud shadows. Water not started |
+| Sky scattering, volumetric fog, screen-space reflections | Atmosphere wired into the bench (`SKY`); its sky-driven lighting costs 2.6 ms, so a constant ambient is the default. Volumetric fog and SSR not wired in |
 | Grass | Bench: real blade geometry in meshlet patches, streamed cells, no wind, no shadow casting |
-| Wind, textures | Not started (see below) |
+| Wind | Done for meshlets (fork change 11): trees, grass and flowers sway |
+| Textures | Not started (see below) |
 | Spatial upscaling | Not started (the bench uses SMAA for anti-aliasing) |
 
 ## Layout
@@ -196,6 +197,18 @@ is untested with this fork.
      data is still a full `MeshUniform` plus an AABB (about 220 bytes), so 10 million instances
      would need about 2 GB on the GPU and as much again in the CPU mirror. Slim it before the
      10 million test.
+11. **Wind on meshlets** (`MeshletWind` resource, `MeshletWindSway` component, `bindings.wesl`
+    `meshlet_wind_offset`). Vertices move sideways by sway x strength x (height above the
+    instance origin)^2, with gusts travelling downwind, a per-plant sway phase and tip
+    flutter. Applied identically in both rasterizers (time as an immediate, read from
+    `GlobalsBuffer`) and in the material resolve (`globals.time`, and the previous frame's
+    time for motion vectors). The wind vector and a culling margin live in each instance's
+    unused `lightmap_uv_rect` and `tag`; culling grows every box by the margin. Changing
+    `MeshletWind` rewrites every swaying instance. `GlobalsUniform` gained `time()` and
+    `delta_time()` getters for this.
+10. **Atmosphere with meshlets** (`material_pipeline_prepare.rs`). The meshlet main-pass
+    pipeline key ignored the atmosphere, so a view with `Atmosphere` failed validation (the
+    view bind group had bindings 31 to 33, the pipeline layout did not). Upstream has this too.
 9. **Builder sphere fix** (`from_mesh.rs`, `merge_spheres`). Merging lod spheres treated any
    zero radius as "empty" and returned the other sphere, so a degenerate cluster could sit
    outside its group's sphere (2.45 m on medlar variant A re-exported). An explicit empty
@@ -237,8 +250,13 @@ sunlight exposure with raw sunlight, AgX, SMAA, sky ambient and distance haze (`
 `TREE` takes a comma-separated list of glTF trees (default: medlar A to D); each planted tree
 picks one. `TREE_SCALE` scales them all.
 
+`SKY=1` (default) uses Bevy's atmosphere for the sky and aerial perspective;
+`SKY_ENV_SIZE=128` also lights the scene from it (2.6 ms). `CLOUDS=<coverage>` (0.42) draws a
+cloud layer, about 0.2 to 0.6 ms. `WIND=<strength>` (1) sways trees, grass and flowers, about
+0.5 ms. `FLY_PITCH=<degrees>` tilts the fly-mode start view up.
+
 The scene closest to the reference images so far (25,000 forest-sized trees, closed canopy,
-meadows with flowers; 18.5 ms with shadows matched, 14.6 ms at 2 px):
+meadows with flowers, atmosphere, clouds, wind; about 21 ms with shadows matched):
 
 ```
 LAYOUT=meadow TREES=50000 SPACING=9 TREE_SCALE=3 CELL=64 HILLS=60 GRASS=100 ALTITUDE=15 cargo run --release --example meshlet_forest --features "meshlet meshlet_processor free_camera"

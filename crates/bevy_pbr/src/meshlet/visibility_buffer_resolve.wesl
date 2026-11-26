@@ -11,9 +11,10 @@ import package::{
         get_meshlet_vertex_position,
         get_meshlet_vertex_normal,
         get_meshlet_vertex_uv,
+        meshlet_wind_offset,
     },
     render::{
-        mesh_view_bindings::view,
+        mesh_view_bindings::{view, globals},
         mesh_functions::mesh_position_local_to_world,
         mesh_types::{Mesh, MESH_FLAGS_MESHLET_TWO_SIDED_BIT, MESH_FLAGS_SIGN_DETERMINANT_MODEL_3X3_BIT},
         view_transformations::{position_world_to_clip, frag_coord_to_ndc},
@@ -120,9 +121,9 @@ fn resolve_vertex_output(frag_coord: vec4<f32>) -> VertexOutput {
     var instance_uniform = meshlet_instance_uniforms[instance_id];
 
     let world_from_local = affine3_to_square(instance_uniform.world_from_local);
-    let world_position_0 = mesh_position_local_to_world(world_from_local, vec4(vertex_0.position, 1.0));
-    let world_position_1 = mesh_position_local_to_world(world_from_local, vec4(vertex_1.position, 1.0));
-    let world_position_2 = mesh_position_local_to_world(world_from_local, vec4(vertex_2.position, 1.0));
+    let world_position_0 = with_wind(instance_uniform, mesh_position_local_to_world(world_from_local, vec4(vertex_0.position, 1.0)), globals.time);
+    let world_position_1 = with_wind(instance_uniform, mesh_position_local_to_world(world_from_local, vec4(vertex_1.position, 1.0)), globals.time);
+    let world_position_2 = with_wind(instance_uniform, mesh_position_local_to_world(world_from_local, vec4(vertex_2.position, 1.0)), globals.time);
 
     let frag_coord_ndc = frag_coord_to_ndc(frag_coord).xy;
     let partial_derivatives = compute_partial_derivatives(
@@ -171,9 +172,10 @@ fn resolve_vertex_output(frag_coord: vec4<f32>) -> VertexOutput {
     var motion_vector: vec2<f32>;
 @if(PREPASS_FRAGMENT && MOTION_VECTOR_PREPASS) {
     let previous_world_from_local = affine3_to_square(instance_uniform.previous_world_from_local);
-    let previous_world_position_0 = mesh_position_local_to_world(previous_world_from_local, vec4(vertex_0.position, 1.0));
-    let previous_world_position_1 = mesh_position_local_to_world(previous_world_from_local, vec4(vertex_1.position, 1.0));
-    let previous_world_position_2 = mesh_position_local_to_world(previous_world_from_local, vec4(vertex_2.position, 1.0));
+    let previous_time = globals.time - globals.delta_time;
+    let previous_world_position_0 = with_wind(instance_uniform, mesh_position_local_to_world(previous_world_from_local, vec4(vertex_0.position, 1.0)), previous_time);
+    let previous_world_position_1 = with_wind(instance_uniform, mesh_position_local_to_world(previous_world_from_local, vec4(vertex_1.position, 1.0)), previous_time);
+    let previous_world_position_2 = with_wind(instance_uniform, mesh_position_local_to_world(previous_world_from_local, vec4(vertex_2.position, 1.0)), previous_time);
     let previous_world_position = mat3x4(previous_world_position_0, previous_world_position_1, previous_world_position_2) * partial_derivatives.barycentrics;
     motion_vector = calculate_motion_vector(world_position, previous_world_position);
 }
@@ -252,4 +254,9 @@ fn calculate_world_tangent(
     let w = jacobian_sign * sign(dot(ddy_world_position, cross(world_normal, ddx_world_position)));
 
     return vec4(world_tangent, -w); // TODO: Unclear why we need to negate this to match mikktspace generated tangents
+}
+
+/// `world_position` moved by the wind at `time`, as the rasterizer moved it.
+fn with_wind(instance: Mesh, world_position: vec4<f32>, time: f32) -> vec4<f32> {
+    return vec4<f32>(world_position.xyz + meshlet_wind_offset(instance, world_position.xyz, time), world_position.w);
 }

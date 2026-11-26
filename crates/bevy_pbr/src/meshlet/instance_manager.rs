@@ -1,6 +1,6 @@
 use super::{
     meshlet_mesh_manager::MeshletMeshManager, MeshletCell, MeshletMesh, MeshletMesh3d,
-    MeshletTwoSided,
+    MeshletTwoSided, MeshletWind, MeshletWindSway,
 };
 use crate::{
     meshlet::asset::MeshletAabb, MeshFlags, MeshTransforms, MeshUniform, PreviousGlobalTransform,
@@ -17,7 +17,7 @@ use bevy_ecs::{
     system::{Local, Query, Res, ResMut, SystemState},
 };
 use bevy_light::{NotShadowCaster, NotShadowReceiver};
-use bevy_math::{Affine3A, Vec3, Vec3A};
+use bevy_math::{Affine3A, UVec2, Vec2, Vec3, Vec3A};
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_render::{
     material_bind_groups::{MaterialBindingId, RenderMaterialBindings},
@@ -102,6 +102,8 @@ struct CellRecord {
     material_slot: u32,
     flags: u32,
     material_id: u32,
+    /// Wind displacement per square metre of height (see `MeshletWind`).
+    wind: Vec2,
     /// The entity moved when the cell was last written, so its instances still carry the
     /// previous transform and must be written again once it stops.
     moving: bool,
@@ -178,6 +180,7 @@ impl InstanceManager {
         material_slot: MaterialBindingId,
         flags: MeshFlags,
         material_id: u32,
+        wind: Vec2,
     ) -> MeshletAabb {
         let count = range.len();
         let mut uniforms = Vec::with_capacity(count);
@@ -198,7 +201,7 @@ impl InstanceManager {
                 previous_world_from_local: previous_world_from_local.into(),
                 flags: flags.bits(),
             };
-            uniforms.push(MeshUniform::new(
+            let mut uniform = MeshUniform::new(
                 &transforms,
                 0,
                 material_slot.slot,
@@ -207,7 +210,23 @@ impl InstanceManager {
                 None,
                 None,
                 None,
-            ));
+            );
+            if wind != Vec2::ZERO {
+                // Meshlets have no lightmaps or tags: these carry the wind and how far it can
+                // move a vertex, in local units, for culling (`meshlet_wind_offset`)
+                let m = world_from_local.matrix3;
+                let top =
+                    (mesh_aabb.center.y + mesh_aabb.half_extent.y).max(0.0) * m.y_axis.length();
+                let reach = wind.length() * top * top * 1.41;
+                let scale = m
+                    .x_axis
+                    .length()
+                    .min(m.y_axis.length())
+                    .min(m.z_axis.length());
+                uniform.lightmap_uv_rect = UVec2::new(wind.x.to_bits(), wind.y.to_bits());
+                uniform.tag = (reach / scale.max(1e-6)).to_bits();
+            }
+            uniforms.push(uniform);
 
             // World bounds of the instance's box
             let center = world_from_local.transform_point3a(mesh_aabb.center.into());
@@ -307,7 +326,9 @@ pub fn extract_meshlet_mesh_entities(
                     Has<NotShadowCaster>,
                     Has<MeshletTwoSided>,
                     &InheritedVisibility,
+                    Option<&MeshletWindSway>,
                 )>,
+                Option<Res<MeshletWind>>,
                 Res<AssetServer>,
                 ResMut<Assets<MeshletMesh>>,
                 MessageReader<AssetEvent<MeshletMesh>>,
@@ -320,8 +341,10 @@ pub fn extract_meshlet_mesh_entities(
         *system_state = Some(SystemState::new(&mut main_world));
     }
     let system_state = system_state.as_mut().unwrap();
-    let (instances_query, asset_server, mut assets, mut asset_events) =
+    let (instances_query, wind_settings, asset_server, mut assets, mut asset_events) =
         system_state.get_mut(&mut main_world).unwrap();
+    let wind_settings = wind_settings.as_deref().copied().unwrap_or_default();
+    let wind_base = wind_settings.direction.normalize_or_zero() * wind_settings.strength;
 
     let instance_manager = instance_manager.deref_mut();
     instance_manager.frame = instance_manager.frame.wrapping_add(1);
@@ -350,6 +373,7 @@ pub fn extract_meshlet_mesh_entities(
         not_shadow_caster,
         two_sided,
         inherited_visibility,
+        sway,
     ) in &instances_query
     {
         // Skip hidden cells; their slots are freed below
@@ -391,6 +415,7 @@ pub fn extract_meshlet_mesh_entities(
         let previous_world = previous_transform.map_or(world, |t| t.0);
         let moved = transform.is_changed() && previous_world != world;
         let layers = render_layers.cloned().unwrap_or_default();
+        let wind = sway.map_or(Vec2::ZERO, |sway| wind_base * sway.0);
 
         let existing = instance_manager.records.get(&entity);
         let reuse = existing.filter(|r| r.instances.len() as u32 == count && count > 0);
@@ -405,6 +430,7 @@ pub fn extract_meshlet_mesh_entities(
                     || record.root_bvh_node != root_bvh_node
                     || record.material_slot != material_slot
                     || record.flags != flags.bits()
+                    || record.wind != wind
             }
         };
 
@@ -443,6 +469,7 @@ pub fn extract_meshlet_mesh_entities(
                 material_binding,
                 flags,
                 material_id,
+                wind,
             )
         } else {
             instance_manager.records[&entity].world_aabb
@@ -459,6 +486,7 @@ pub fn extract_meshlet_mesh_entities(
                 material_slot,
                 flags: flag_bits,
                 material_id,
+                wind,
                 moving,
                 layers,
                 not_shadow_caster,

@@ -322,7 +322,7 @@ pub fn init_meshlet_pipelines(
             ComputePipelineDescriptor {
                 label: Some("meshlet_visibility_buffer_software_raster_pipeline".into()),
                 layout: vec![visibility_buffer_raster_layout.clone()],
-                immediate_size: 0,
+                immediate_size: 4,
                 shader: visibility_buffer_software_raster.clone(),
                 shader_defs: vec![
                     "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
@@ -345,7 +345,7 @@ pub fn init_meshlet_pipelines(
                     "meshlet_visibility_buffer_software_raster_shadow_view_pipeline".into(),
                 ),
                 layout: vec![visibility_buffer_raster_shadow_view_layout.clone()],
-                immediate_size: 0,
+                immediate_size: 4,
                 shader: visibility_buffer_software_raster,
                 shader_defs: vec![
                     "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
@@ -364,7 +364,7 @@ pub fn init_meshlet_pipelines(
             RenderPipelineDescriptor {
                 label: Some("meshlet_visibility_buffer_hardware_raster_pipeline".into()),
                 layout: vec![visibility_buffer_raster_layout.clone()],
-                immediate_size: 4,
+                immediate_size: 8,
                 vertex: VertexState {
                     shader: visibility_buffer_hardware_raster.clone(),
                     shader_defs: vec![
@@ -398,7 +398,7 @@ pub fn init_meshlet_pipelines(
                     "meshlet_visibility_buffer_hardware_raster_shadow_view_pipeline".into(),
                 ),
                 layout: vec![visibility_buffer_raster_shadow_view_layout.clone()],
-                immediate_size: 4,
+                immediate_size: 8,
                 vertex: VertexState {
                     shader: visibility_buffer_hardware_raster.clone(),
                     shader_defs: vec!["MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into()],
@@ -425,7 +425,7 @@ pub fn init_meshlet_pipelines(
                         .into(),
                 ),
                 layout: vec![visibility_buffer_raster_shadow_view_layout],
-                immediate_size: 4,
+                immediate_size: 8,
                 vertex: VertexState {
                     shader: visibility_buffer_hardware_raster.clone(),
                     shader_defs: vec!["MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into()],

@@ -21,6 +21,10 @@
 //! | `GRASS`       | 0       | Grass blades per square metre, in 2 m patches streamed around the camera. `0` = no grass. Try 100. |
 //! | `GRASS_RADIUS`| 120     | With `GRASS`: radius in metres of the grass around the camera. |
 //! | `LOOK`        | 1       | Sunlight exposure, AgX tonemapping, SMAA and haze. `0` = the plain look of the earlier history rows. |
+//! | `SKY`         | 1       | With `LOOK`: Bevy's physical atmosphere for the sky and aerial perspective, instead of a flat colour and distance fog. |
+//! | `SKY_ENV_SIZE`| 0       | With `SKY`: side of the environment map the atmosphere lights the scene with. `0` = a constant sky-coloured ambient instead, 2.6 ms cheaper. |
+//! | `CLOUDS`      | 0.42    | With `LOOK`: coverage threshold of a cumulus layer 1.8 km up (lower = more cloud). `0` = no clouds. |
+//! | `WIND`        | 1       | Wind strength (`MeshletWind`); trees, grass and flowers sway (`MeshletWindSway`). `0` = still. |
 //! | `FOG`         | 9000    | With `LOOK`: distance in metres at which haze hides most of the view. |
 //! | `LAYOUT`      | grid    | `grid` plants every grid point. `meadow` keeps a point with the probability of a forest-cover field, giving forest masses and open meadows; `TREES` then counts grid points, not trees, and grass thins under the canopy. |
 //! | `STAGES`      | all     | Comma-separated stage numbers to measure, e.g. `1,3`. The empty scene (0) always runs. |
@@ -36,6 +40,7 @@
 //! | `SETTLE_SECS` | 3       | Seconds ignored at the start of each stage. |
 //! | `WARMUP_SECS` | 6       | Seconds ignored at the start of the first two stages. |
 //! | `FLY`         | 0       | `1` = no bench: fly freely with the settings below. |
+//! | `FLY_PITCH`   | 0       | With `FLY`: degrees to tilt the starting view up. |
 //! | `PIXEL_ERROR` | 1       | With `FLY`: detail error allowed on screen, in pixels. |
 //! | `SHADOW_ERROR`| 2       | With `FLY`: detail error allowed in shadows, in camera pixels (0 = off). |
 //! | `SHADOWS`     | 1       | With `FLY`: sun shadows on or off. |
@@ -55,17 +60,23 @@ use bevy::{
     core_pipeline::tonemapping::Tonemapping,
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
     light::{
+        atmosphere::ScatteringMedium, Atmosphere, AtmosphereEnvironmentMapLight,
         CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster,
-        ShadowCascadeUpdateInterval,
+        ShadowCascadeUpdateInterval, SunDisk,
     },
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
         MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin,
-        MeshletTwoSided, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
+        MeshletTwoSided, MeshletWind, MeshletWindSway,
+        MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     },
-    pbr::{DistanceFog, FogFalloff},
+    pbr::{AtmosphereSettings, DistanceFog, FogFalloff},
     prelude::*,
-    render::view::screenshot::{save_to_disk, Screenshot},
+    render::{
+        render_resource::AsBindGroup,
+        view::screenshot::{save_to_disk, Screenshot},
+    },
+    shader::ShaderRef,
     window::{PresentMode, WindowResolution},
     winit::{UpdateMode, WinitSettings},
 };
@@ -151,6 +162,9 @@ struct Config {
     hills: f32,
     grass: f32,
     look: bool,
+    sky: bool,
+    clouds: f32,
+    wind: f32,
     stages: Option<Vec<usize>>,
     cascades: usize,
     shadow_distance: f32,
@@ -185,6 +199,9 @@ impl Config {
             hills: env_or("HILLS", 0.0),
             grass: env_or("GRASS", 0.0),
             look: env_or("LOOK", 1u8) != 0,
+            sky: env_or("SKY", 1u8) != 0,
+            clouds: env_or("CLOUDS", 0.42),
+            wind: env_or("WIND", 1.0),
             stages: std::env::var("STAGES").ok().map(|list| {
                 list.split(',')
                     .filter_map(|stage| stage.trim().parse().ok())
@@ -336,6 +353,7 @@ struct BenchCamera;
 
 fn main() {
     let config = Config::from_env();
+    let wind = config.wind;
     let slots_log2: u32 = env_or("SLOTS_LOG2", 21).min(25);
     let resolution = WindowResolution::new(config.height * 16 / 9, config.height)
         .with_scale_factor_override(1.0);
@@ -344,19 +362,25 @@ fn main() {
         .insert_resource(DirectionalLightShadowMap {
             size: config.shadow_map,
         })
-        .insert_resource(if config.look {
-            // Sky light, at sunlight exposure
-            GlobalAmbientLight {
-                color: Color::srgb(0.85, 0.92, 1.0),
-                brightness: 6000.0,
-                ..default()
-            }
-        } else {
-            GlobalAmbientLight {
-                brightness: 300.0,
-                ..default()
-            }
-        })
+        .insert_resource(
+            if config.look && config.sky && env_or("SKY_ENV_SIZE", 0u32) > 0 {
+                // The atmosphere lights the scene
+                GlobalAmbientLight::NONE
+            } else if config.look {
+                // Sky light, at sunlight exposure. Brighter under the atmosphere, whose camera
+                // exposure is lower
+                GlobalAmbientLight {
+                    color: Color::srgb(0.85, 0.92, 1.0),
+                    brightness: if config.sky { 12000.0 } else { 6000.0 },
+                    ..default()
+                }
+            } else {
+                GlobalAmbientLight {
+                    brightness: 300.0,
+                    ..default()
+                }
+            },
+        )
         .insert_resource(ClearColor(Color::srgb(0.55, 0.72, 0.9)))
         .insert_resource(config)
         .init_resource::<Sweep>()
@@ -367,6 +391,10 @@ fn main() {
             unfocused_mode: UpdateMode::Continuous,
         })
         .init_resource::<GrassCells>()
+        .insert_resource(MeshletWind {
+            direction: Vec2::new(1.0, 0.3),
+            strength: wind,
+        })
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
                 primary_window: Some(Window {
@@ -381,6 +409,7 @@ fn main() {
                 cluster_buffer_slots: 1 << slots_log2,
             },
             FreeCameraPlugin,
+            MaterialPlugin::<CloudMaterial>::default(),
         ))
         .add_systems(Startup, setup)
         .add_systems(
@@ -391,6 +420,7 @@ fn main() {
                 fly_bench_path,
                 churn_cells,
                 stream_grass,
+                follow_clouds,
             )
                 .chain(),
         )
@@ -404,8 +434,15 @@ fn setup(
     mut meshlets: ResMut<Assets<MeshletMesh>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut scattering_media: ResMut<Assets<ScatteringMedium>>,
+    mut cloud_materials: ResMut<Assets<CloudMaterial>>,
 ) {
     let half = config.half_extent();
+    if config.look && config.sky {
+        commands.spawn(Atmosphere::earth(
+            scattering_media.add(ScatteringMedium::earth(256, 256)),
+        ));
+    }
 
     let mut camera = commands.spawn((
         Camera3d::default(),
@@ -419,9 +456,32 @@ fn setup(
             config.ground_height(half * 0.6, half * 0.6) + config.altitude,
             half * 0.6,
         )
-        .looking_at(Vec3::new(0.0, 0.0, 0.0), Vec3::Y),
+        .looking_at(Vec3::new(0.0, 0.0, 0.0), Vec3::Y)
+        .with_rotation_local_x(env_or("FLY_PITCH", 0.0_f32).to_radians()),
     ));
-    if config.look {
+    if config.look && config.sky {
+        camera.insert((
+            Exposure { ev100: 13.5 },
+            Tonemapping::AgX,
+            Smaa::default(),
+            // Lighter than the defaults: these are rebuilt every frame and the sky changes
+            // slowly at this scale
+            AtmosphereSettings {
+                transmittance_lut_samples: 20,
+                multiscattering_lut_dirs: 32,
+                multiscattering_lut_samples: 10,
+                sky_view_lut_size: UVec2::new(256, 128),
+                ..default()
+            },
+        ));
+        let env_size: u32 = env_or("SKY_ENV_SIZE", 0);
+        if env_size > 0 {
+            camera.insert(AtmosphereEnvironmentMapLight {
+                size: UVec2::splat(env_size),
+                ..default()
+            });
+        }
+    } else if config.look {
         camera.insert((
             Exposure::SUNLIGHT,
             Tonemapping::AgX,
@@ -458,8 +518,26 @@ fn setup(
         }
         .build(),
         ShadowCascadeUpdateInterval(config.cascade_every),
-        Transform::from_rotation(Quat::from_euler(EulerRot::ZYX, 0.0, PI * -0.2, PI * -0.22)),
+        SunDisk::EARTH,
+        Transform::from_rotation(sun_rotation()),
     ));
+
+    if config.look && config.clouds > 0.0 {
+        let towards_sun = sun_rotation() * Vec3::Z;
+        commands.spawn((
+            Mesh3d(meshes.add(Plane3d::new(
+                Vec3::NEG_Y,
+                Vec2::splat(CLOUD_LAYER_HALF_SIDE),
+            ))),
+            MeshMaterial3d(cloud_materials.add(CloudMaterial {
+                params: Vec4::new(config.clouds, 0.22, 6.0, 2.0),
+                sun: towards_sun.extend(if config.sky { 2.2 } else { 1.0 }),
+            })),
+            Transform::from_xyz(0.0, CLOUD_ALTITUDE, 0.0),
+            NotShadowCaster,
+            CloudLayer,
+        ));
+    }
 
     let ground = half * 2.0 + 400.0;
     let ground_material = MeshMaterial3d(materials.add(StandardMaterial {
@@ -851,6 +929,7 @@ fn plant_forest(
         commands.spawn((
             MeshletMesh3d(bark.clone()),
             MeshMaterial3d(bark_material.clone()),
+            MeshletWindSway(TREE_SWAY),
             transform,
         ));
         if !config.leaves {
@@ -859,6 +938,7 @@ fn plant_forest(
         let mut leaves = commands.spawn((
             MeshletMesh3d(leaf.clone()),
             MeshMaterial3d(leaf_material.clone()),
+            MeshletWindSway(TREE_SWAY),
             transform,
         ));
         if !config.back_faces {
@@ -873,6 +953,7 @@ fn plant_forest(
         commands.spawn((
             MeshletMesh3d(bark.clone()),
             MeshMaterial3d(bark_material.clone()),
+            MeshletWindSway(TREE_SWAY),
             cell.clone(),
         ));
         if !config.leaves {
@@ -881,6 +962,7 @@ fn plant_forest(
         let mut leaves = commands.spawn((
             MeshletMesh3d(leaf.clone()),
             MeshMaterial3d(leaf_material.clone()),
+            MeshletWindSway(TREE_SWAY),
             cell,
         ));
         if !config.back_faces {
@@ -1219,6 +1301,10 @@ fn terrain_meshlet_mesh(config: &Config, size: f32) -> MeshletMesh {
     }
     mesh
 }
+
+/// Wind sway of trees and of grass and flowers (`MeshletWindSway`).
+const TREE_SWAY: f32 = 0.002;
+const GRASS_SWAY: f32 = 0.3;
 
 /// Side in metres of one grass patch mesh.
 const GRASS_PATCH: f32 = 2.0;
@@ -1564,6 +1650,7 @@ fn stream_grass(
                         MeshletCell::new(transforms),
                         MeshletTwoSided,
                         NotShadowCaster,
+                        MeshletWindSway(if config.wind > 0.0 { GRASS_SWAY } else { 0.0 }),
                     ))
                     .id(),
             );
@@ -1577,5 +1664,64 @@ fn stream_grass(
             spawn(&grass.flower_heads, material, transforms);
         }
         cells.0.insert(key, (band(key), entities));
+    }
+}
+
+/// The sun's orientation: light travels along its -Z.
+fn sun_rotation() -> Quat {
+    Quat::from_euler(EulerRot::ZYX, 0.0, PI * -0.2, PI * -0.22)
+}
+
+/// Height in metres of the cloud layer.
+const CLOUD_ALTITUDE: f32 = 1800.0;
+/// Half the side in metres of the cloud plane, which follows the camera.
+const CLOUD_LAYER_HALF_SIDE: f32 = 18_000.0;
+
+/// A cumulus layer drawn on a plane (`assets/shaders/trade_wind_clouds.wesl`).
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+struct CloudMaterial {
+    /// Coverage threshold, edge softness, wind x and z in m/s.
+    #[uniform(0)]
+    params: Vec4,
+    /// Direction towards the sun, and brightness of the sunlit tops.
+    #[uniform(1)]
+    sun: Vec4,
+}
+
+impl Material for CloudMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/trade_wind_clouds.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+}
+
+#[derive(Component)]
+struct CloudLayer;
+
+/// Keeps the cloud plane above the camera; the clouds themselves are fixed in the world.
+fn follow_clouds(
+    camera: Query<&GlobalTransform, With<Camera3d>>,
+    mut clouds: Query<&mut Transform, With<CloudLayer>>,
+) {
+    let Ok(camera) = camera.single() else {
+        return;
+    };
+    for mut transform in &mut clouds {
+        let eye = camera.translation();
+        transform.translation = Vec3::new(eye.x, CLOUD_ALTITUDE, eye.z);
+    }
+}
+
+trait RotateLocalX {
+    fn with_rotation_local_x(self, angle: f32) -> Self;
+}
+
+impl RotateLocalX for Transform {
+    fn with_rotation_local_x(mut self, angle: f32) -> Self {
+        self.rotate_local_x(angle);
+        self
     }
 }

@@ -17,6 +17,7 @@ import package::{
         get_meshlet_triangle_count,
         get_meshlet_vertex_id,
         get_meshlet_vertex_position,
+        meshlet_wind_offset,
     },
     render::{
         mesh_functions::mesh_position_local_to_world,
@@ -25,6 +26,9 @@ import package::{
     },
 };
 import bevy_render::maths::affine3_to_square;
+
+/// Seconds, for `meshlet_wind_offset`.
+var<immediate> meshlet_wind_time: f32;
 
 // TODO: Fixed-point math and top-left rule
 
@@ -59,8 +63,10 @@ fn rasterize_cluster(
             let vertex_position = get_meshlet_vertex_position(&meshlet, vertex_id);
 
             // Project vertex to viewport space
-            let world_position = mesh_position_local_to_world(world_from_local, vec4(vertex_position, 1.0));
-            let clip_position = view.clip_from_world * vec4(world_position.xyz, 1.0);
+            let local_world_position = mesh_position_local_to_world(world_from_local, vec4(vertex_position, 1.0)).xyz;
+            let world_position = local_world_position
+                + meshlet_wind_offset(instance_uniform, local_world_position, meshlet_wind_time);
+            let clip_position = view.clip_from_world * vec4(world_position, 1.0);
             let ndc_position = clip_position.xyz / clip_position.w;
             let viewport_position_xy = ndc_to_uv(ndc_position.xy) * view.viewport.zw;
 

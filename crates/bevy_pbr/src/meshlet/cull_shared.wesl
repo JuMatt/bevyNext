@@ -56,7 +56,15 @@ fn normalize_plane(p: vec4<f32>) -> vec4<f32> {
 
 /// https://fgiesen.wordpress.com/2012/08/31/frustum-planes-from-the-projection-matrix/
 /// https://fgiesen.wordpress.com/2010/10/17/view-frustum-culling/
-fn aabb_in_frustum(aabb: MeshletAabb, instance_id: u32) -> bool {
+/// `aabb` grown by how far wind can move the instance's vertices, in its local units (kept in
+/// the instance's `tag`, zero without wind).
+fn with_wind_margin(aabb: MeshletAabb, instance_id: u32) -> MeshletAabb {
+    let margin = bitcast<f32>(meshlet_instance_uniforms[instance_id].tag);
+    return MeshletAabb(aabb.center, aabb.half_extent + vec3<f32>(margin));
+}
+
+fn aabb_in_frustum(aabb_in: MeshletAabb, instance_id: u32) -> bool {
+    let aabb = with_wind_margin(aabb_in, instance_id);
     let world_from_local = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local);
     return aabb_in_clip_frustum(aabb, view.clip_from_world * world_from_local);
 }
@@ -208,7 +216,8 @@ fn occlusion_cull_clip_from_local(instance_id: u32) -> mat4x4<f32> {
     return view.clip_from_world * world_from_local;
 }
 
-fn should_occlusion_cull_aabb(aabb: MeshletAabb, instance_id: u32) -> bool {
+fn should_occlusion_cull_aabb(aabb_in: MeshletAabb, instance_id: u32) -> bool {
+    let aabb = with_wind_margin(aabb_in, instance_id);
     let projection = occlusion_cull_projection();
     var near: f32;
     if projection[3][3] == 1.0 {

@@ -10,6 +10,7 @@ use bevy_math::UVec2;
 use bevy_render::{
     camera::ExtractedCamera,
     diagnostic::RecordDiagnostics,
+    globals::GlobalsBuffer,
     render_resource::*,
     renderer::{RenderContext, ViewQuery},
     view::{ExtractedView, ViewDepthStencilTexture, ViewUniformOffset},
@@ -78,6 +79,11 @@ pub fn meshlet_visibility_buffer_raster(
         return;
     };
 
+    // The time the material resolve sees as `globals.time`, so both move vertices alike
+    let wind_time = world
+        .get_resource::<GlobalsBuffer>()
+        .map_or(0.0, |globals| globals.buffer.get().time());
+
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
 
@@ -125,6 +131,7 @@ pub fn meshlet_visibility_buffer_raster(
         fill_counts_pipeline,
         Some(camera),
         meshlet_view_resources.rightmost_slot,
+        wind_time,
     );
     ctx.command_encoder().pop_debug_group();
 
@@ -166,6 +173,7 @@ pub fn meshlet_visibility_buffer_raster(
         fill_counts_pipeline,
         Some(camera),
         meshlet_view_resources.rightmost_slot,
+        wind_time,
     );
     ctx.command_encoder().pop_debug_group();
 
@@ -271,6 +279,7 @@ pub fn meshlet_visibility_buffer_raster(
             fill_counts_pipeline,
             None,
             meshlet_view_resources.rightmost_slot,
+            wind_time,
         );
         ctx.command_encoder().pop_debug_group();
 
@@ -312,6 +321,7 @@ pub fn meshlet_visibility_buffer_raster(
             fill_counts_pipeline,
             None,
             meshlet_view_resources.rightmost_slot,
+            wind_time,
         );
         ctx.command_encoder().pop_debug_group();
 
@@ -625,6 +635,7 @@ fn raster_pass(
     fill_counts_pipeline: &ComputePipeline,
     camera: Option<&ExtractedCamera>,
     raster_cluster_rightmost_slot: u32,
+    wind_time: f32,
 ) {
     let mut software_pass = ctx
         .command_encoder()
@@ -642,6 +653,7 @@ fn raster_pass(
         &meshlet_view_bind_groups.visibility_buffer_raster,
         &[view_offset.offset],
     );
+    software_pass.set_immediates(0, &wind_time.to_le_bytes());
     software_pass.dispatch_workgroups_indirect(visibility_buffer_software_raster_indirect_args, 0);
     drop(software_pass);
 
@@ -669,7 +681,10 @@ fn raster_pass(
         hardware_pass.set_camera_viewport(viewport);
     }
     hardware_pass.set_render_pipeline(visibility_buffer_hardware_raster_pipeline);
-    hardware_pass.set_immediates(0, &raster_cluster_rightmost_slot.to_le_bytes());
+    hardware_pass.set_immediates(
+        0,
+        bytemuck::cast_slice(&[raster_cluster_rightmost_slot, wind_time.to_bits()]),
+    );
     hardware_pass.set_bind_group(
         0,
         &meshlet_view_bind_groups.visibility_buffer_raster,
