@@ -45,6 +45,7 @@ use self::{
 };
 use crate::render::{per_view_shadow_pass, EARLY_SHADOW_PASS};
 use crate::{meshlet::meshlet_mesh_manager::init_meshlet_mesh_manager, PreviousGlobalTransform};
+use alloc::sync::Arc;
 use bevy_app::{App, Plugin};
 use bevy_asset::{embedded_asset, AssetApp, AssetId, Handle};
 use bevy_camera::visibility::{self, Visibility, VisibilityClass};
@@ -297,6 +298,32 @@ impl Default for MeshletLodSettings {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Clone, PartialEq)]
 pub struct MeshletTwoSided;
+
+/// Draws many copies of a [`MeshletMesh3d`] from one entity: a cell of instances that the GPU
+/// culls as a unit before it looks at any instance inside.
+///
+/// Each transform places one copy relative to the entity's own transform. Without this
+/// component the entity draws a single copy.
+///
+/// A cell's instances stay on the GPU from frame to frame and are only uploaded again when
+/// the cell changes (its transforms, its entity's transform, its mesh or its material), so
+/// static scenes cost almost nothing on the CPU however many instances they hold. Keep cells
+/// compact in space: the whole cell is skipped when its bounding box is outside the view or
+/// hidden behind other meshlet geometry.
+#[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default, Clone, PartialEq)]
+pub struct MeshletCell {
+    /// Transform of each instance, relative to the entity.
+    pub instances: Arc<[Transform]>,
+}
+
+impl MeshletCell {
+    pub fn new(instances: impl Into<Arc<[Transform]>>) -> Self {
+        Self {
+            instances: instances.into(),
+        }
+    }
+}
 
 /// The meshlet mesh equivalent of [`bevy_mesh::Mesh3d`].
 #[derive(

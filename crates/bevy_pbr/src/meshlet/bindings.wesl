@@ -84,8 +84,19 @@ struct InstancedOffset {
 
 const CENTIMETERS_PER_METER = 100.0;
 
+/// A cell of instances: a world-space box over a range of instances, culled as a unit.
+struct MeshletCell {
+    center: vec3<f32>,
+    first_instance: u32,
+    half_extent: vec3<f32>,
+    instance_count: u32,
+}
+
+/// Instances one culling workgroup takes from a cell. Must match `MESHLET_CELL_CHUNK_SIZE`.
+const MESHLET_CELL_CHUNK_SIZE = 128u;
+
 @if(MESHLET_INSTANCE_CULLING_PASS)
-struct Constants { scene_instance_count: u32 }
+struct Constants { scene_cell_count: u32, chunk_capacity: u32 }
 @if(MESHLET_INSTANCE_CULLING_PASS) {
 var<immediate> constants: Constants;
 
@@ -96,7 +107,7 @@ var<immediate> constants: Constants;
 
 // Per entity instance data
 @group(0) @binding(3) var<storage, read> meshlet_instance_uniforms: array<Mesh>;
-@group(0) @binding(4) var<storage, read> meshlet_view_instance_visibility: array<u32>; // 1 bit per entity instance, packed as a bitmask
+@group(0) @binding(4) var<storage, read> meshlet_cells: array<MeshletCell>;
 @group(0) @binding(5) var<storage, read> meshlet_instance_aabbs: array<MeshletAabb>;
 @group(0) @binding(6) var<storage, read> meshlet_instance_bvh_root_nodes: array<u32>;
 
@@ -104,17 +115,28 @@ var<immediate> constants: Constants;
 @group(0) @binding(7) var<storage, read_write> meshlet_bvh_cull_count_write: atomic<u32>;
 @group(0) @binding(8) var<storage, read_write> meshlet_bvh_cull_dispatch: DispatchIndirectArgs;
 @group(0) @binding(9) var<storage, read_write> meshlet_bvh_cull_queue: array<InstancedOffset>;
+
+// Cells to instances
+@group(0) @binding(10) var<storage, read> meshlet_view_cell_visibility: array<u32>; // 1 bit per cell, packed as a bitmask
+@group(0) @binding(11) var<storage, read_write> meshlet_chunk_count: atomic<u32>;
+@group(0) @binding(12) var<storage, read_write> meshlet_chunk_dispatch: DispatchIndirectArgs;
+@group(0) @binding(13) var<storage, read_write> meshlet_chunk_queue: array<vec2<u32>>; // (cell, first instance within the cell)
 }
 
 // Second pass queue data
 @if(MESHLET_INSTANCE_CULLING_PASS && MESHLET_FIRST_CULLING_PASS) {
-@group(0) @binding(10) var<storage, read_write> meshlet_second_pass_instance_count: atomic<u32>;
-@group(0) @binding(11) var<storage, read_write> meshlet_second_pass_instance_dispatch: DispatchIndirectArgs;
-@group(0) @binding(12) var<storage, read_write> meshlet_second_pass_instance_candidates: array<u32>;
+@group(0) @binding(14) var<storage, read_write> meshlet_second_pass_instance_count: atomic<u32>;
+@group(0) @binding(15) var<storage, read_write> meshlet_second_pass_instance_dispatch: DispatchIndirectArgs;
+@group(0) @binding(16) var<storage, read_write> meshlet_second_pass_instance_candidates: array<u32>;
+@group(0) @binding(17) var<storage, read_write> meshlet_second_pass_cell_count: atomic<u32>;
+@group(0) @binding(18) var<storage, read_write> meshlet_second_pass_cell_dispatch: DispatchIndirectArgs;
+@group(0) @binding(19) var<storage, read_write> meshlet_second_pass_cell_candidates: array<u32>;
 }
 @if(MESHLET_INSTANCE_CULLING_PASS && !MESHLET_FIRST_CULLING_PASS) {
-@group(0) @binding(10) var<storage, read> meshlet_second_pass_instance_count: u32;
-@group(0) @binding(11) var<storage, read> meshlet_second_pass_instance_candidates: array<u32>;
+@group(0) @binding(14) var<storage, read> meshlet_second_pass_instance_count: u32;
+@group(0) @binding(15) var<storage, read> meshlet_second_pass_instance_candidates: array<u32>;
+@group(0) @binding(16) var<storage, read> meshlet_second_pass_cell_count: u32;
+@group(0) @binding(17) var<storage, read> meshlet_second_pass_cell_candidates: array<u32>;
 }
 
 @if(MESHLET_BVH_CULLING_PASS)

@@ -15,6 +15,8 @@
 //! |---------------|---------|---------|
 //! | `TREES`       | 2500    | Trees planted. |
 //! | `SPACING`     | 8       | Grid spacing in metres, jittered. |
+//! | `CHURN`       | 0       | With `CELL`: cells despawned and spawned again every frame, to time streaming. |
+//! | `CELL`        | 0       | Side in metres of the square cells trees are grouped into, one entity per cell and part (`MeshletCell`). `0` = one entity per tree and part. |
 //! | `ALTITUDE`    | 60      | Camera height in metres on the bench path. |
 //! | `HEIGHT`      | 1080    | Window height in pixels, at 16:9. `720` shows what rendering at 720p for an upscaler would cost. |
 //! | `STAGE_SECS`  | 8       | Seconds measured per stage. |
@@ -31,14 +33,15 @@
 //! | `SCREENSHOT`  | none    | Path prefix: saves `<prefix>_<stage>.png` as each stage starts measuring. With `FLY`: path of one still, saved after the warm-up, then the bench quits. |
 //! | `MAX_PARTS`   | all     | Bake only the first N parts (quick tests; uses its own cache). |
 
+use bevy::platform::collections::HashMap;
 use bevy::{
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
     light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap},
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
-        MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin, MeshletTwoSided,
-        MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
+        MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin,
+        MeshletTwoSided, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     },
     prelude::*,
     render::view::screenshot::{save_to_disk, Screenshot},
@@ -122,6 +125,8 @@ fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
 struct Config {
     trees: usize,
     spacing: f32,
+    cell: f32,
+    churn: usize,
     altitude: f32,
     height: u32,
     stage_secs: f32,
@@ -140,6 +145,8 @@ impl Config {
         Self {
             trees: env_or("TREES", 2500),
             spacing: env_or("SPACING", 8.0),
+            cell: env_or("CELL", 0.0),
+            churn: env_or("CHURN", 0),
             altitude: env_or("ALTITUDE", 60.0),
             height: env_or("HEIGHT", 1080),
             stage_secs: env_or("STAGE_SECS", 8.0),
@@ -245,7 +252,7 @@ fn main() {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (bake_when_loaded, run_sweep, fly_bench_path).chain(),
+            (bake_when_loaded, run_sweep, fly_bench_path, churn_cells).chain(),
         )
         .run();
 }
@@ -577,6 +584,7 @@ fn plant_forest(
 
     let side = (config.trees as f32).sqrt().ceil() as usize;
     let half = config.half_extent();
+    let mut cells: HashMap<(i32, i32), Vec<Transform>> = HashMap::default();
     for i in 0..config.trees {
         let seed = i as u32 * 4 + 17;
         let (col, row) = ((i % side) as f32, (i / side) as f32);
@@ -588,6 +596,15 @@ fn plant_forest(
         )
         .with_rotation(Quat::from_rotation_y(hash(seed + 2) * TAU))
         .with_scale(Vec3::splat(0.8 + hash(seed + 3) * 0.6));
+
+        if config.cell > 0.0 {
+            let key = (
+                (transform.translation.x / config.cell).floor() as i32,
+                (transform.translation.z / config.cell).floor() as i32,
+            );
+            cells.entry(key).or_default().push(transform);
+            continue;
+        }
 
         commands.spawn((
             MeshletMesh3d(tree.bark.clone()),
@@ -606,10 +623,38 @@ fn plant_forest(
             leaves.insert(MeshletTwoSided);
         }
     }
+
+    let cell_count = cells.len();
+    for instances in cells.into_values() {
+        let cell = MeshletCell::new(instances);
+        commands.spawn((
+            MeshletMesh3d(tree.bark.clone()),
+            MeshMaterial3d(bark_material.clone()),
+            cell.clone(),
+        ));
+        if !config.leaves {
+            continue;
+        }
+        let mut leaves = commands.spawn((
+            MeshletMesh3d(tree.leaves.clone()),
+            MeshMaterial3d(leaf_material.clone()),
+            cell,
+        ));
+        if !config.back_faces {
+            leaves.insert(MeshletTwoSided);
+        }
+    }
+
+    let parts = if config.leaves { 2 } else { 1 };
     info!(
-        "Planted {} trees ({} meshlet instances) over {:.0} m x {:.0} m.",
+        "Planted {} trees ({} meshlet instances, {}) over {:.0} m x {:.0} m.",
         config.trees,
-        config.trees * if config.leaves { 2 } else { 1 },
+        config.trees * parts,
+        if cell_count > 0 {
+            format!("{} cells of {} m", cell_count * parts, config.cell)
+        } else {
+            "one entity each".to_string()
+        },
         half * 2.0,
         half * 2.0
     );
@@ -721,9 +766,17 @@ fn run_sweep(
     let empty = sweep.results[0].0;
     println!("\n===== meshlet_forest bench =====");
     println!(
-        "{} trees, {} m spacing, camera at {} m, {}x{}, leaves {}",
+        "{} trees, {} m spacing, {}, camera at {} m, {}x{}, leaves {}",
         config.trees,
         config.spacing,
+        if config.cell > 0.0 {
+            format!(
+                "{} m cells, {} streamed per frame",
+                config.cell, config.churn
+            )
+        } else {
+            "one entity per tree".to_string()
+        },
         config.altitude,
         config.height * 16 / 9,
         config.height,
@@ -776,4 +829,37 @@ fn fly_bench_path(
     let ahead = Vec3::new(-angle.sin(), 0.0, angle.cos());
     let target = position + ahead * (radius * 1.2).min(150.0) - Vec3::Y * config.altitude * 0.9;
     *transform = Transform::from_translation(position).looking_at(target, Vec3::Y);
+}
+
+/// Despawns `CHURN` cells every frame and spawns identical ones in their place, so the bench
+/// measures what streaming cells in and out costs.
+fn churn_cells(
+    mut commands: Commands,
+    config: Res<Config>,
+    cells: Query<(
+        Entity,
+        &MeshletMesh3d,
+        &MeshMaterial3d<StandardMaterial>,
+        &MeshletCell,
+        Has<MeshletTwoSided>,
+    )>,
+    mut next: Local<usize>,
+) {
+    let count = cells.iter().len();
+    if config.churn == 0 || count == 0 {
+        return;
+    }
+    for (entity, mesh, material, cell, two_sided) in cells
+        .iter()
+        .cycle()
+        .skip(*next % count)
+        .take(config.churn.min(count))
+    {
+        commands.entity(entity).despawn();
+        let mut new = commands.spawn((mesh.clone(), material.clone(), cell.clone()));
+        if two_sided {
+            new.insert(MeshletTwoSided);
+        }
+    }
+    *next += config.churn;
 }

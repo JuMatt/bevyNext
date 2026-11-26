@@ -1,51 +1,88 @@
 use super::{
-    meshlet_mesh_manager::MeshletMeshManager, MeshletMesh, MeshletMesh3d, MeshletTwoSided,
+    meshlet_mesh_manager::MeshletMeshManager, MeshletCell, MeshletMesh, MeshletMesh3d,
+    MeshletTwoSided,
 };
 use crate::{
     meshlet::asset::MeshletAabb, MeshFlags, MeshTransforms, MeshUniform, PreviousGlobalTransform,
     RenderMaterialInstances,
 };
-use bevy_asset::{AssetEvent, AssetServer, Assets, UntypedAssetId};
+use bevy_asset::{AssetEvent, AssetId, AssetServer, Assets, UntypedAssetId};
 use bevy_camera::visibility::{InheritedVisibility, RenderLayers};
 use bevy_ecs::{
-    entity::{Entities, Entity, EntityHashMap},
+    change_detection::{DetectChanges, Ref},
+    entity::{Entity, EntityHashMap},
     message::MessageReader,
     query::Has,
     resource::Resource,
     system::{Local, Query, Res, ResMut, SystemState},
 };
 use bevy_light::{NotShadowCaster, NotShadowReceiver};
+use bevy_math::{Affine3A, Vec3, Vec3A};
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_render::{
     material_bind_groups::{MaterialBindingId, RenderMaterialBindings},
-    render_resource::StorageBuffer,
+    render_resource::{
+        encase::{internal::WriteInto, StorageBuffer as EncaseStorageBuffer},
+        Buffer, BufferDescriptor, BufferUsages, ShaderSize, ShaderType, StorageBuffer,
+    },
+    renderer::{RenderDevice, RenderQueue},
     sync_world::MainEntity,
     MainWorld,
 };
-use bevy_transform::components::GlobalTransform;
-use core::ops::DerefMut;
+use bevy_transform::components::{GlobalTransform, Transform};
+use core::ops::{DerefMut, Range};
+use range_alloc::RangeAllocator;
+
+/// Instances a GPU culling workgroup takes from one cell. Must match `cull_instances.wesl`.
+pub const MESHLET_CELL_CHUNK_SIZE: u32 = 128;
+
+/// A cell as the GPU culls it: a world-space bounding box over a range of instances.
+#[derive(ShaderType, Clone, Copy, Default)]
+pub struct MeshletGpuCell {
+    pub center: Vec3,
+    pub first_instance: u32,
+    pub half_extent: Vec3,
+    pub instance_count: u32,
+}
 
 /// Manages data for each entity with a [`MeshletMesh`].
+///
+/// Every such entity is a cell: one instance, or one per transform of its [`MeshletCell`]. The
+/// instances of a cell occupy a contiguous range of the instance buffers, which persist across
+/// frames. A cell's range is only written again when the cell changes.
 #[derive(Resource)]
 pub struct InstanceManager {
-    /// Amount of instances in the scene.
-    pub scene_instance_count: u32,
+    /// Amount of cells in the scene.
+    pub scene_cell_count: u32,
+    /// Amount of instance slots in the instance buffers, including free ones.
+    pub instance_capacity: u32,
+    /// Total amount of instance chunks over all cells (see [`MESHLET_CELL_CHUNK_SIZE`]).
+    pub scene_chunk_count: u32,
     /// The max BVH depth of any instance in the scene. This is used to control the number of
     /// dependent dispatches emitted for BVH traversal.
     pub max_bvh_depth: u32,
 
-    /// Per-instance [`MainEntity`], [`RenderLayers`], and [`NotShadowCaster`].
-    pub instances: Vec<(MainEntity, RenderLayers, bool)>,
+    /// Per-cell [`MainEntity`], [`RenderLayers`], and [`NotShadowCaster`], in the order of
+    /// [`Self::cells`].
+    pub cell_entities: Vec<(MainEntity, RenderLayers, bool)>,
+    /// Per-cell bounds and instance range, rebuilt every frame.
+    pub cells: StorageBuffer<Vec<MeshletGpuCell>>,
+
     /// Per-instance [`MeshUniform`].
-    pub instance_uniforms: StorageBuffer<Vec<MeshUniform>>,
+    pub instance_uniforms: PersistentArray<MeshUniform>,
     /// Per-instance model-space AABB.
-    pub instance_aabbs: StorageBuffer<Vec<MeshletAabb>>,
+    pub instance_aabbs: PersistentArray<MeshletAabb>,
     /// Per-instance material ID.
-    pub instance_material_ids: StorageBuffer<Vec<u32>>,
+    pub instance_material_ids: PersistentArray<u32>,
     /// Per-instance index to the root node of the instance's BVH.
-    pub instance_bvh_root_nodes: StorageBuffer<Vec<u32>>,
-    /// Per-view per-instance visibility bit. Used for [`RenderLayers`] and [`NotShadowCaster`] support.
-    pub view_instance_visibility: EntityHashMap<StorageBuffer<Vec<u32>>>,
+    pub instance_bvh_root_nodes: PersistentArray<u32>,
+
+    /// What is known of every cell, by entity.
+    records: EntityHashMap<CellRecord>,
+    /// Free and used instance slots.
+    allocator: RangeAllocator<u32>,
+    /// Counts extractions, to find cells that were not seen in the latest one.
+    frame: u32,
 
     /// Next material ID available.
     next_material_id: u32,
@@ -55,111 +92,51 @@ pub struct InstanceManager {
     material_ids_present_in_scene: HashSet<u32>,
 }
 
+/// What the instance buffers currently hold for one cell.
+struct CellRecord {
+    instances: Range<u32>,
+    world_aabb: MeshletAabb,
+    mesh: AssetId<MeshletMesh>,
+    root_bvh_node: u32,
+    bvh_depth: u32,
+    material_slot: u32,
+    flags: u32,
+    material_id: u32,
+    /// The entity moved when the cell was last written, so its instances still carry the
+    /// previous transform and must be written again once it stops.
+    moving: bool,
+    layers: RenderLayers,
+    not_shadow_caster: bool,
+    last_seen: u32,
+}
+
 impl InstanceManager {
     pub fn new() -> Self {
         Self {
-            scene_instance_count: 0,
+            scene_cell_count: 0,
+            instance_capacity: 0,
+            scene_chunk_count: 0,
             max_bvh_depth: 0,
 
-            instances: Vec::new(),
-            instance_uniforms: {
+            cell_entities: Vec::new(),
+            cells: {
                 let mut buffer = StorageBuffer::default();
-                buffer.set_label(Some("meshlet_instance_uniforms"));
+                buffer.set_label(Some("meshlet_cells"));
                 buffer
             },
-            instance_aabbs: {
-                let mut buffer = StorageBuffer::default();
-                buffer.set_label(Some("meshlet_instance_aabbs"));
-                buffer
-            },
-            instance_material_ids: {
-                let mut buffer = StorageBuffer::default();
-                buffer.set_label(Some("meshlet_instance_material_ids"));
-                buffer
-            },
-            instance_bvh_root_nodes: {
-                let mut buffer = StorageBuffer::default();
-                buffer.set_label(Some("meshlet_instance_bvh_root_nodes"));
-                buffer
-            },
-            view_instance_visibility: EntityHashMap::default(),
+            instance_uniforms: PersistentArray::new("meshlet_instance_uniforms"),
+            instance_aabbs: PersistentArray::new("meshlet_instance_aabbs"),
+            instance_material_ids: PersistentArray::new("meshlet_instance_material_ids"),
+            instance_bvh_root_nodes: PersistentArray::new("meshlet_instance_bvh_root_nodes"),
+
+            records: EntityHashMap::default(),
+            allocator: RangeAllocator::new(0..0),
+            frame: 0,
 
             next_material_id: 0,
             material_id_lookup: HashMap::default(),
             material_ids_present_in_scene: HashSet::default(),
         }
-    }
-
-    pub fn add_instance(
-        &mut self,
-        instance: MainEntity,
-        root_bvh_node: u32,
-        aabb: MeshletAabb,
-        bvh_depth: u32,
-        transform: &GlobalTransform,
-        previous_transform: Option<&PreviousGlobalTransform>,
-        render_layers: Option<&RenderLayers>,
-        mesh_material_ids: &RenderMaterialInstances,
-        render_material_bindings: &RenderMaterialBindings,
-        not_shadow_receiver: bool,
-        not_shadow_caster: bool,
-        two_sided: bool,
-    ) {
-        // Build a MeshUniform for the instance
-        let transform = transform.affine();
-        let previous_transform = previous_transform.map(|t| t.0).unwrap_or(transform);
-        let mut flags = if not_shadow_receiver {
-            MeshFlags::empty()
-        } else {
-            MeshFlags::SHADOW_RECEIVER
-        };
-        if transform.matrix3.determinant().is_sign_positive() {
-            flags |= MeshFlags::SIGN_DETERMINANT_MODEL_3X3;
-        }
-        if two_sided {
-            flags |= MeshFlags::MESHLET_TWO_SIDED;
-        }
-        let transforms = MeshTransforms {
-            world_from_local: transform.into(),
-            previous_world_from_local: previous_transform.into(),
-            flags: flags.bits(),
-        };
-
-        let mesh_material = mesh_material_ids.mesh_material(instance);
-        let mesh_material_binding_id = if let Some(mesh_material) = mesh_material {
-            render_material_bindings
-                .get(&mesh_material)
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            // Use a dummy binding ID if the mesh has no material
-            MaterialBindingId::default()
-        };
-
-        let mesh_uniform = MeshUniform::new(
-            &transforms,
-            0,
-            mesh_material_binding_id.slot,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
-
-        // Append instance data
-        self.instances.push((
-            instance,
-            render_layers.cloned().unwrap_or(RenderLayers::default()),
-            not_shadow_caster,
-        ));
-        self.instance_uniforms.get_mut().push(mesh_uniform);
-        self.instance_aabbs.get_mut().push(aabb);
-        self.instance_material_ids.get_mut().push(0);
-        self.instance_bvh_root_nodes.get_mut().push(root_bvh_node);
-
-        self.scene_instance_count += 1;
-        self.max_bvh_depth = self.max_bvh_depth.max(bvh_depth);
     }
 
     /// Get the material ID for a [`crate::Material`].
@@ -177,24 +154,135 @@ impl InstanceManager {
         self.material_ids_present_in_scene.contains(material_id)
     }
 
-    pub fn reset(&mut self, entities: &Entities) {
-        self.scene_instance_count = 0;
+    /// Reserves `count` instance slots, growing the buffers when none are free.
+    fn allocate(&mut self, count: u32) -> Range<u32> {
+        if let Ok(range) = self.allocator.allocate_range(count) {
+            return range;
+        }
+        let end = self.allocator.initial_range().end;
+        self.allocator.grow_to(end + count.max(end / 2));
+        self.allocator
+            .allocate_range(count)
+            .expect("instance slots were just added")
+    }
+
+    /// Writes every instance of a cell.
+    fn write_cell(
+        &mut self,
+        range: Range<u32>,
+        world: &Affine3A,
+        previous_world: &Affine3A,
+        locals: Option<&[Transform]>,
+        mesh_aabb: MeshletAabb,
+        root_bvh_node: u32,
+        material_slot: MaterialBindingId,
+        flags: MeshFlags,
+        material_id: u32,
+    ) -> MeshletAabb {
+        let count = range.len();
+        let mut uniforms = Vec::with_capacity(count);
+        let mut bounds_min = Vec3A::INFINITY;
+        let mut bounds_max = Vec3A::NEG_INFINITY;
+        let identity = [Transform::IDENTITY];
+        for local in locals.unwrap_or(&identity) {
+            let local = local.compute_affine();
+            let world_from_local = *world * local;
+            let previous_world_from_local = *previous_world * local;
+
+            let mut flags = MeshFlags::from_bits_retain(flags.bits());
+            if world_from_local.matrix3.determinant().is_sign_positive() {
+                flags |= MeshFlags::SIGN_DETERMINANT_MODEL_3X3;
+            }
+            let transforms = MeshTransforms {
+                world_from_local: world_from_local.into(),
+                previous_world_from_local: previous_world_from_local.into(),
+                flags: flags.bits(),
+            };
+            uniforms.push(MeshUniform::new(
+                &transforms,
+                0,
+                material_slot.slot,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ));
+
+            // World bounds of the instance's box
+            let center = world_from_local.transform_point3a(mesh_aabb.center.into());
+            let m = world_from_local.matrix3;
+            let half = Vec3A::from(mesh_aabb.half_extent);
+            let half_extent =
+                m.x_axis.abs() * half.x + m.y_axis.abs() * half.y + m.z_axis.abs() * half.z;
+            bounds_min = bounds_min.min(center - half_extent);
+            bounds_max = bounds_max.max(center + half_extent);
+        }
+
+        let start = range.start;
+        self.instance_uniforms.write(start, uniforms);
+        self.instance_aabbs.write(start, vec![mesh_aabb; count]);
+        self.instance_material_ids
+            .write(start, vec![material_id; count]);
+        self.instance_bvh_root_nodes
+            .write(start, vec![root_bvh_node; count]);
+
+        MeshletAabb {
+            center: ((bounds_min + bounds_max) * 0.5).into(),
+            half_extent: ((bounds_max - bounds_min) * 0.5).into(),
+        }
+    }
+
+    /// Frees the cells that were not seen in the latest extraction, then lists the cells for
+    /// the GPU.
+    fn finish_extraction(&mut self) {
+        let frame = self.frame;
+        let allocator = &mut self.allocator;
+        self.records.retain(|_, record| {
+            if record.last_seen == frame {
+                return true;
+            }
+            allocator.free_range(record.instances.clone());
+            false
+        });
+
+        self.cell_entities.clear();
+        let cells = self.cells.get_mut();
+        cells.clear();
         self.max_bvh_depth = 0;
+        self.scene_chunk_count = 0;
+        for (entity, record) in &self.records {
+            self.cell_entities.push((
+                (*entity).into(),
+                record.layers.clone(),
+                record.not_shadow_caster,
+            ));
+            let instance_count = record.instances.len() as u32;
+            cells.push(MeshletGpuCell {
+                center: record.world_aabb.center,
+                first_instance: record.instances.start,
+                half_extent: record.world_aabb.half_extent,
+                instance_count,
+            });
+            self.max_bvh_depth = self.max_bvh_depth.max(record.bvh_depth);
+            self.scene_chunk_count += instance_count.div_ceil(MESHLET_CELL_CHUNK_SIZE);
+        }
+        self.scene_cell_count = cells.len() as u32;
+        self.instance_capacity = self.allocator.initial_range().end;
+    }
 
-        self.instances.clear();
-        self.instance_uniforms.get_mut().clear();
-        self.instance_aabbs.get_mut().clear();
-        self.instance_material_ids.get_mut().clear();
-        self.instance_bvh_root_nodes.get_mut().clear();
-        self.view_instance_visibility
-            .retain(|view_entity, _| entities.contains(*view_entity));
-        self.view_instance_visibility
-            .values_mut()
-            .for_each(|b| b.get_mut().clear());
-
-        self.next_material_id = 0;
-        self.material_id_lookup.clear();
-        self.material_ids_present_in_scene.clear();
+    /// Uploads what changed since the last upload.
+    pub fn upload(&mut self, render_device: &RenderDevice, render_queue: &RenderQueue) {
+        self.cells.write_buffer(render_device, render_queue);
+        let capacity = self.instance_capacity as usize;
+        self.instance_uniforms
+            .upload(capacity, render_device, render_queue);
+        self.instance_aabbs
+            .upload(capacity, render_device, render_queue);
+        self.instance_material_ids
+            .upload(capacity, render_device, render_queue);
+        self.instance_bvh_root_nodes
+            .upload(capacity, render_device, render_queue);
     }
 }
 
@@ -210,9 +298,10 @@ pub fn extract_meshlet_mesh_entities(
             SystemState<(
                 Query<(
                     Entity,
-                    &MeshletMesh3d,
-                    &GlobalTransform,
+                    Ref<MeshletMesh3d>,
+                    Ref<GlobalTransform>,
                     Option<&PreviousGlobalTransform>,
+                    Option<Ref<MeshletCell>>,
                     Option<&RenderLayers>,
                     Has<NotShadowReceiver>,
                     Has<NotShadowCaster>,
@@ -225,7 +314,6 @@ pub fn extract_meshlet_mesh_entities(
             )>,
         >,
     >,
-    render_entities: &Entities,
 ) {
     // Get instances query
     if system_state.is_none() {
@@ -235,8 +323,14 @@ pub fn extract_meshlet_mesh_entities(
     let (instances_query, asset_server, mut assets, mut asset_events) =
         system_state.get_mut(&mut main_world).unwrap();
 
-    // Reset per-frame data
-    instance_manager.reset(render_entities);
+    let instance_manager = instance_manager.deref_mut();
+    instance_manager.frame = instance_manager.frame.wrapping_add(1);
+    let frame = instance_manager.frame;
+
+    // Material IDs are handed out again every frame
+    instance_manager.next_material_id = 0;
+    instance_manager.material_id_lookup.clear();
+    instance_manager.material_ids_present_in_scene.clear();
 
     // Free GPU buffer space for any modified or dropped MeshletMesh assets
     for asset_event in asset_events.read() {
@@ -245,13 +339,12 @@ pub fn extract_meshlet_mesh_entities(
         }
     }
 
-    // Iterate over every instance
-    // TODO: Switch to change events to not upload every instance every frame.
     for (
-        instance,
+        entity,
         meshlet_mesh,
         transform,
         previous_transform,
+        cell,
         render_layers,
         not_shadow_receiver,
         not_shadow_caster,
@@ -259,12 +352,12 @@ pub fn extract_meshlet_mesh_entities(
         inherited_visibility,
     ) in &instances_query
     {
-        // Skip hidden instances
+        // Skip hidden cells; their slots are freed below
         if !inherited_visibility.get() {
             continue;
         }
 
-        // Skip instances with an unloaded MeshletMesh asset
+        // Skip cells with an unloaded MeshletMesh asset
         // TODO: This is a semi-expensive check
         if asset_server.is_managed(meshlet_mesh.id())
             && !asset_server.is_loaded_with_dependencies(meshlet_mesh.id())
@@ -272,29 +365,112 @@ pub fn extract_meshlet_mesh_entities(
             continue;
         }
 
-        // Upload the instance's MeshletMesh asset data if not done already done
-        let (root_bvh_node, aabb, bvh_depth) =
+        // Upload the cell's MeshletMesh asset data if not done already done
+        let (root_bvh_node, mesh_aabb, bvh_depth) =
             meshlet_mesh_manager.queue_upload_if_needed(meshlet_mesh.id(), &mut assets);
 
-        // Add the instance's data to the instance manager
-        instance_manager.add_instance(
-            instance.into(),
-            root_bvh_node,
-            aabb,
-            bvh_depth,
-            transform,
-            previous_transform,
-            render_layers,
-            &mesh_material_ids,
-            &render_material_bindings,
-            not_shadow_receiver,
-            not_shadow_caster,
-            two_sided,
+        let material_binding = mesh_material_ids
+            .mesh_material(entity.into())
+            .and_then(|material| render_material_bindings.get(&material).cloned())
+            // Use a dummy binding ID if the mesh has no material
+            .unwrap_or_default();
+        let material_slot = u32::from(material_binding.slot);
+
+        let mut flags = if not_shadow_receiver {
+            MeshFlags::empty()
+        } else {
+            MeshFlags::SHADOW_RECEIVER
+        };
+        if two_sided {
+            flags |= MeshFlags::MESHLET_TWO_SIDED;
+        }
+
+        let locals = cell.as_ref().map(|cell| &cell.instances[..]);
+        let count = locals.map_or(1, <[Transform]>::len) as u32;
+        let world = transform.affine();
+        let previous_world = previous_transform.map_or(world, |t| t.0);
+        let moved = transform.is_changed() && previous_world != world;
+        let layers = render_layers.cloned().unwrap_or_default();
+
+        let existing = instance_manager.records.get(&entity);
+        let reuse = existing.filter(|r| r.instances.len() as u32 == count && count > 0);
+        let needs_write = match reuse {
+            None => true,
+            Some(record) => {
+                transform.is_changed()
+                    || record.moving
+                    || cell.as_ref().is_some_and(DetectChanges::is_changed)
+                    || meshlet_mesh.is_changed()
+                    || record.mesh != meshlet_mesh.id()
+                    || record.root_bvh_node != root_bvh_node
+                    || record.material_slot != material_slot
+                    || record.flags != flags.bits()
+            }
+        };
+
+        if count == 0 {
+            // An empty cell draws nothing
+            if let Some(record) = instance_manager.records.remove(&entity) {
+                instance_manager.allocator.free_range(record.instances);
+            }
+            continue;
+        }
+
+        let (range, material_id) = match (existing, reuse.is_some()) {
+            (Some(record), true) => (record.instances.clone(), record.material_id),
+            (Some(record), false) => {
+                let (old, material_id) = (record.instances.clone(), record.material_id);
+                instance_manager.allocator.free_range(old);
+                (instance_manager.allocate(count), material_id)
+            }
+            (None, _) => (instance_manager.allocate(count), 0),
+        };
+
+        let flag_bits = flags.bits();
+        let moving = if needs_write {
+            moved
+        } else {
+            instance_manager.records[&entity].moving
+        };
+        let world_aabb = if needs_write {
+            instance_manager.write_cell(
+                range.clone(),
+                &world,
+                &previous_world,
+                locals,
+                mesh_aabb,
+                root_bvh_node,
+                material_binding,
+                flags,
+                material_id,
+            )
+        } else {
+            instance_manager.records[&entity].world_aabb
+        };
+
+        instance_manager.records.insert(
+            entity,
+            CellRecord {
+                instances: range,
+                world_aabb,
+                mesh: meshlet_mesh.id(),
+                root_bvh_node,
+                bvh_depth,
+                material_slot,
+                flags: flag_bits,
+                material_id,
+                moving,
+                layers,
+                not_shadow_caster,
+                last_seen: frame,
+            },
         );
     }
+
+    instance_manager.finish_extraction();
 }
 
-/// For each entity in the scene, record what material ID its material was assigned in the `prepare_material_meshlet_meshes` systems,
+/// For each cell in the scene, record what material ID its material was assigned in the `prepare_material_meshlet_meshes` systems,
 /// and note that the material is used by at least one entity in the scene.
 pub fn queue_material_meshlet_meshes(
     mut instance_manager: ResMut<InstanceManager>,
@@ -302,16 +478,140 @@ pub fn queue_material_meshlet_meshes(
 ) {
     let instance_manager = instance_manager.deref_mut();
 
-    for (i, (instance, _, _)) in instance_manager.instances.iter().enumerate() {
-        if let Some(material_instance) = render_material_instances.instances.get(instance)
-            && let Some(material_id) = instance_manager
-                .material_id_lookup
-                .get(&material_instance.asset_id)
-        {
-            instance_manager
-                .material_ids_present_in_scene
-                .insert(*material_id);
-            instance_manager.instance_material_ids.get_mut()[i] = *material_id;
+    for (entity, record) in instance_manager.records.iter_mut() {
+        let main_entity: MainEntity = (*entity).into();
+        let Some(material_id) = render_material_instances
+            .instances
+            .get(&main_entity)
+            .and_then(|material_instance| {
+                instance_manager
+                    .material_id_lookup
+                    .get(&material_instance.asset_id)
+            })
+        else {
+            continue;
+        };
+        instance_manager
+            .material_ids_present_in_scene
+            .insert(*material_id);
+        if record.material_id != *material_id {
+            record.material_id = *material_id;
+            instance_manager.instance_material_ids.write(
+                record.instances.start,
+                vec![*material_id; record.instances.len()],
+            );
         }
     }
+}
+
+/// A GPU array that persists across frames, written in ranges.
+pub struct PersistentArray<T> {
+    label: &'static str,
+    data: Vec<T>,
+    buffer: Option<Buffer>,
+    /// Element ranges written since the last upload.
+    dirty: Vec<Range<u32>>,
+    /// Bytes between elements on the GPU.
+    stride: u64,
+}
+
+impl<T: ShaderType + ShaderSize + WriteInto + Clone> PersistentArray<T> {
+    fn new(label: &'static str) -> Self {
+        Self {
+            label,
+            data: Vec::new(),
+            buffer: None,
+            dirty: Vec::new(),
+            stride: 0,
+        }
+    }
+
+    /// Replaces the elements from `start` on, growing the array when needed.
+    fn write(&mut self, start: u32, values: Vec<T>) {
+        let Some(first) = values.first() else {
+            return;
+        };
+        if self.stride == 0 {
+            self.stride = (encode(&[first.clone(), first.clone(), first.clone()]).len()
+                - encode(core::slice::from_ref(first)).len()) as u64
+                / 2;
+        }
+        let start_index = start as usize;
+        let end = start_index + values.len();
+        if self.data.len() < end {
+            self.data.resize(end, first.clone());
+        }
+        self.data[start_index..end].clone_from_slice(&values);
+        self.dirty.push(start..end as u32);
+    }
+
+    pub fn binding(&self) -> Option<bevy_render::render_resource::BindingResource<'_>> {
+        self.buffer
+            .as_ref()
+            .map(|buffer| buffer.as_entire_binding())
+    }
+
+    /// Uploads the written ranges, or everything when the buffer has to grow to hold
+    /// `capacity` elements.
+    fn upload(
+        &mut self,
+        capacity: usize,
+        render_device: &RenderDevice,
+        render_queue: &RenderQueue,
+    ) {
+        if self.data.is_empty() {
+            return;
+        }
+        let needed = self.stride * capacity.max(self.data.len()) as u64;
+        if self
+            .buffer
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() < needed)
+        {
+            self.buffer = Some(render_device.create_buffer(&BufferDescriptor {
+                label: Some(self.label),
+                size: needed,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.dirty.clear();
+            self.dirty.push(0..self.data.len() as u32);
+        }
+        if self.dirty.is_empty() {
+            return;
+        }
+
+        // Merge touching ranges into as few writes as possible
+        self.dirty.sort_unstable_by_key(|range| range.start);
+        let mut merged: Vec<Range<u32>> = Vec::new();
+        for range in self.dirty.drain(..) {
+            match merged.last_mut() {
+                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                _ => merged.push(range),
+            }
+        }
+
+        let buffer = self.buffer.as_ref().unwrap();
+        // Encode in pieces so a large first upload needs no second copy of everything
+        const PIECE: u32 = 1 << 16;
+        for range in merged {
+            let mut start = range.start;
+            while start < range.end {
+                let end = range.end.min(start + PIECE);
+                let bytes = encode(&self.data[start as usize..end as usize]);
+                let len = ((end - start) as u64 * self.stride) as usize;
+                render_queue.write_buffer(buffer, start as u64 * self.stride, &bytes[..len]);
+                start = end;
+            }
+        }
+    }
+}
+
+/// Lays out elements the way a WGSL storage array holds them.
+fn encode<T: ShaderType + ShaderSize + WriteInto>(values: &[T]) -> Vec<u8> {
+    let mut buffer = EncaseStorageBuffer::new(Vec::new());
+    buffer
+        .write(values)
+        .expect("encoding meshlet instance data");
+    buffer.into_inner()
 }

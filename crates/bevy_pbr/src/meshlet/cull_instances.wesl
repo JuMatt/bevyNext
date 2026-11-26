@@ -1,57 +1,117 @@
+//! Coarse-to-fine culling down to the root of each instance's BVH.
+//!
+//! `cull_cells` tests whole cells of instances against the frustum and the depth pyramid, and
+//! splits each surviving cell into chunks of `MESHLET_CELL_CHUNK_SIZE` instances.
+//! `cull_instance_chunks` then tests each instance of those chunks, one workgroup per chunk.
+//!
+//! In the first pass, cells and instances that look hidden behind last frame's depth pyramid
+//! are kept as candidates for the second pass, which tests them again against this frame's.
+//! The second pass runs `cull_cells` on cell candidates, `cull_instance_chunks` on the chunks
+//! that produces, and `cull_instance_candidates` on instance candidates.
+
 import package::meshlet::bindings::{
     InstancedOffset,
+    MeshletAabb,
+    MESHLET_CELL_CHUNK_SIZE,
     constants,
-    meshlet_view_instance_visibility,
+    meshlet_cells,
+    meshlet_view_cell_visibility,
     meshlet_instance_aabbs,
     meshlet_instance_bvh_root_nodes,
     meshlet_bvh_cull_count_write,
     meshlet_bvh_cull_dispatch,
     meshlet_bvh_cull_queue,
+    meshlet_chunk_count,
+    meshlet_chunk_dispatch,
+    meshlet_chunk_queue,
     meshlet_second_pass_instance_count,
-    meshlet_second_pass_instance_dispatch,
     meshlet_second_pass_instance_candidates,
+    meshlet_second_pass_cell_count,
+    meshlet_second_pass_cell_candidates,
+};
+@if(MESHLET_FIRST_CULLING_PASS)
+import package::meshlet::bindings::{
+    meshlet_second_pass_instance_dispatch,
+    meshlet_second_pass_cell_dispatch,
 };
 import package::meshlet::cull_shared::{
     aabb_in_frustum,
+    world_aabb_in_frustum,
     should_occlusion_cull_aabb,
+    should_occlusion_cull_world_aabb,
 };
 
-fn instance_count() -> u32 {
+fn cell_count() -> u32 {
     @if(MESHLET_FIRST_CULLING_PASS)
-    return constants.scene_instance_count;
+    return constants.scene_cell_count;
     @else
-    return meshlet_second_pass_instance_count;
+    return meshlet_second_pass_cell_count;
 }
 
-fn map_instance_id(id: u32) -> u32 {
+fn map_cell_id(id: u32) -> u32 {
     @if(MESHLET_FIRST_CULLING_PASS)
     return id;
     @else
-    return meshlet_second_pass_instance_candidates[id];
+    return meshlet_second_pass_cell_candidates[id];
 }
 
-fn should_cull_instance(instance_id: u32) -> bool {
-    let index = instance_id >> 5u;
-    let bit_offset = instance_id & 31u;
-    let packed_visibility = meshlet_view_instance_visibility[index];
-    return bool(extractBits(packed_visibility, bit_offset, 1u));
+fn cell_hidden_in_view(cell_id: u32) -> bool {
+    let packed_visibility = meshlet_view_cell_visibility[cell_id >> 5u];
+    return bool(extractBits(packed_visibility, cell_id & 31u, 1u));
 }
 
 @compute
-@workgroup_size(128, 1, 1) // 1 instance per thread
-fn cull_instances(@builtin(global_invocation_id) global_invocation_id: vec3<u32>) {
-    // Calculate the instance ID for this thread
+@workgroup_size(128, 1, 1) // 1 cell per thread
+fn cull_cells(@builtin(global_invocation_id) global_invocation_id: vec3<u32>) {
     let dispatch_id = global_invocation_id.x;
-    if dispatch_id >= instance_count() { return; }
+    if dispatch_id >= cell_count() { return; }
 
-    let instance_id = map_instance_id(dispatch_id);
-    let aabb = meshlet_instance_aabbs[instance_id];
+    let cell_id = map_cell_id(dispatch_id);
+    let cell = meshlet_cells[cell_id];
+    let aabb = MeshletAabb(cell.center, cell.half_extent);
 
     // Visibility and frustum cull, but only in the first pass
     @if(MESHLET_FIRST_CULLING_PASS)
-    if should_cull_instance(instance_id) || !aabb_in_frustum(aabb, instance_id) { return; }
+    if cell_hidden_in_view(cell_id) || !world_aabb_in_frustum(aabb) { return; }
 
-    // If we pass, try occlusion culling
+    // If this cell was occluded, push it to the second pass to check against this frame's HZB
+    if should_occlusion_cull_world_aabb(aabb) {
+@if(MESHLET_FIRST_CULLING_PASS) {
+        let id = atomicAdd(&meshlet_second_pass_cell_count, 1u);
+        meshlet_second_pass_cell_candidates[id] = cell_id;
+        if ((id & 127u) == 0u) {
+            atomicAdd(&meshlet_second_pass_cell_dispatch.x, 1u);
+        }
+}
+        return;
+    }
+
+    // Hand the cell's instances to the instance cull, a chunk per workgroup
+    let chunks = (cell.instance_count + MESHLET_CELL_CHUNK_SIZE - 1u) / MESHLET_CELL_CHUNK_SIZE;
+    let first = atomicAdd(&meshlet_chunk_count, chunks);
+    let end = min(first + chunks, constants.chunk_capacity);
+    if first >= end { return; }
+    for (var i = first; i < end; i++) {
+        meshlet_chunk_queue[i] = vec2<u32>(cell_id, (i - first) * MESHLET_CELL_CHUNK_SIZE);
+    }
+    atomicAdd(&meshlet_chunk_dispatch.x, end - first);
+}
+
+@compute
+@workgroup_size(128, 1, 1) // 1 chunk per workgroup, 1 instance per thread
+fn cull_instance_chunks(
+    @builtin(workgroup_id) workgroup_id: vec3<u32>,
+    @builtin(local_invocation_index) local_index: u32,
+) {
+    let chunk = meshlet_chunk_queue[workgroup_id.x];
+    let cell = meshlet_cells[chunk.x];
+    let offset = chunk.y + local_index;
+    if offset >= cell.instance_count { return; }
+    let instance_id = cell.first_instance + offset;
+
+    let aabb = meshlet_instance_aabbs[instance_id];
+    if !aabb_in_frustum(aabb, instance_id) { return; }
+
     // If this instance was occluded, push it to the second pass to check against this frame's HZB
     if should_occlusion_cull_aabb(aabb, instance_id) {
 @if(MESHLET_FIRST_CULLING_PASS) {
@@ -64,7 +124,24 @@ fn cull_instances(@builtin(global_invocation_id) global_invocation_id: vec3<u32>
         return;
     }
 
-    // If we pass, push the instance's root node to BVH cull
+    push_bvh_root(instance_id);
+}
+
+@if(!MESHLET_FIRST_CULLING_PASS)
+@compute
+@workgroup_size(128, 1, 1) // 1 instance per thread
+fn cull_instance_candidates(@builtin(global_invocation_id) global_invocation_id: vec3<u32>) {
+    let dispatch_id = global_invocation_id.x;
+    if dispatch_id >= meshlet_second_pass_instance_count { return; }
+
+    let instance_id = meshlet_second_pass_instance_candidates[dispatch_id];
+    let aabb = meshlet_instance_aabbs[instance_id];
+    if should_occlusion_cull_aabb(aabb, instance_id) { return; }
+
+    push_bvh_root(instance_id);
+}
+
+fn push_bvh_root(instance_id: u32) {
     let root_node = meshlet_instance_bvh_root_nodes[instance_id];
     let id = atomicAdd(&meshlet_bvh_cull_count_write, 1u);
     meshlet_bvh_cull_queue[id] = InstancedOffset(instance_id, root_node);

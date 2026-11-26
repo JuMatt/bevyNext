@@ -368,22 +368,34 @@ fn first_cull(
     lod_camera: [f32; 4],
     view_offset: &ViewUniformOffset,
     previous_view_offset: &PreviousViewUniformOffset,
-    first_instance_cull_pipeline: &ComputePipeline,
+    first_instance_cull_pipeline: (&ComputePipeline, &ComputePipeline),
     first_bvh_cull_pipeline: &ComputePipeline,
     first_meshlet_cull_pipeline: &ComputePipeline,
     remap_1d_to_2d_pipeline: Option<&ComputePipeline>,
 ) {
-    let workgroups = meshlet_view_resources.scene_instance_count.div_ceil(128);
-    cull_pass(
+    let (first_cell_cull_pipeline, first_instance_cull_pipeline) = first_instance_cull_pipeline;
+    let immediates = [
+        meshlet_view_resources.scene_cell_count,
+        meshlet_view_resources.chunk_capacity,
+    ];
+    let mut pass = cull_pass(
         "meshlet_first_instance_cull",
         ctx,
         &meshlet_view_bind_groups.first_instance_cull,
         view_offset,
         previous_view_offset,
-        first_instance_cull_pipeline,
-        &[meshlet_view_resources.scene_instance_count],
-    )
-    .dispatch_workgroups(workgroups, 1, 1);
+        first_cell_cull_pipeline,
+        &immediates,
+    );
+    pass.dispatch_workgroups(meshlet_view_resources.scene_cell_count.div_ceil(128), 1, 1);
+    pass.set_pipeline(first_instance_cull_pipeline);
+    pass.set_bind_group(
+        0,
+        &meshlet_view_bind_groups.first_instance_chunk_cull,
+        &[view_offset.offset, previous_view_offset.offset],
+    );
+    pass.dispatch_workgroups_indirect(&meshlet_view_resources.first_chunk_dispatch, 0);
+    drop(pass);
 
     ctx.command_encoder()
         .push_debug_group("meshlet_first_bvh_cull");
@@ -471,21 +483,37 @@ fn second_cull(
     lod_camera: [f32; 4],
     view_offset: &ViewUniformOffset,
     previous_view_offset: &PreviousViewUniformOffset,
-    second_instance_cull_pipeline: &ComputePipeline,
+    second_instance_cull_pipeline: (&ComputePipeline, &ComputePipeline, &ComputePipeline),
     second_bvh_cull_pipeline: &ComputePipeline,
     second_meshlet_cull_pipeline: &ComputePipeline,
     remap_1d_to_2d_pipeline: Option<&ComputePipeline>,
 ) {
-    cull_pass(
+    let (second_cell_cull_pipeline, second_instance_cull_pipeline, second_candidate_cull_pipeline) =
+        second_instance_cull_pipeline;
+    let immediates = [
+        meshlet_view_resources.scene_cell_count,
+        meshlet_view_resources.chunk_capacity,
+    ];
+    let mut pass = cull_pass(
         "meshlet_second_instance_cull",
         ctx,
         &meshlet_view_bind_groups.second_instance_cull,
         view_offset,
         previous_view_offset,
-        second_instance_cull_pipeline,
-        &[meshlet_view_resources.scene_instance_count],
-    )
-    .dispatch_workgroups_indirect(&meshlet_view_resources.second_pass_dispatch, 0);
+        second_candidate_cull_pipeline,
+        &immediates,
+    );
+    pass.dispatch_workgroups_indirect(&meshlet_view_resources.second_pass_dispatch, 0);
+    pass.set_pipeline(second_cell_cull_pipeline);
+    pass.dispatch_workgroups_indirect(&meshlet_view_resources.second_pass_cell_dispatch, 0);
+    pass.set_pipeline(second_instance_cull_pipeline);
+    pass.set_bind_group(
+        0,
+        &meshlet_view_bind_groups.second_instance_chunk_cull,
+        &[view_offset.offset, previous_view_offset.offset],
+    );
+    pass.dispatch_workgroups_indirect(&meshlet_view_resources.second_chunk_dispatch, 0);
+    drop(pass);
 
     ctx.command_encoder()
         .push_debug_group("meshlet_second_bvh_cull");

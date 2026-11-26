@@ -23,7 +23,6 @@ use bevy_render::{
     view::{ExtractedView, ViewUniform, ViewUniforms},
 };
 use binding_types::*;
-use core::iter;
 
 /// Manages per-view and per-cluster GPU resources for [`MeshletPlugin`](`super::MeshletPlugin`).
 #[derive(Resource)]
@@ -43,6 +42,17 @@ pub struct ResourceManager {
 
     /// Second pass instance candidates
     second_pass_candidates: Option<Buffer>,
+    /// Second pass cell candidates
+    second_pass_cell_candidates: Option<Buffer>,
+    /// Chunks of instances from cells that passed cell culling
+    chunk_queue: Option<Buffer>,
+    /// Per-view bit per cell, set when the cell is hidden from the view
+    view_cell_visibility: EntityHashMap<StorageBuffer<Vec<u32>>>,
+    /// Largest indirect dispatch the GPU takes along one dimension
+    max_workgroups_per_dimension: u32,
+    /// Stands in for a dispatch buffer that a pass reads as indirect arguments, which it may
+    /// not also bind as storage
+    dummy_dispatch: Buffer,
     /// Sampler for a depth pyramid
     depth_pyramid_sampler: Sampler,
     /// Dummy texture view for binding depth pyramids with less than the maximum amount of mips
@@ -140,6 +150,18 @@ impl ResourceManager {
             cull_queue_rightmost_slot: cluster_buffer_slots - 1,
 
             second_pass_candidates: None,
+            second_pass_cell_candidates: None,
+            chunk_queue: None,
+            view_cell_visibility: EntityHashMap::default(),
+            max_workgroups_per_dimension: render_device
+                .limits()
+                .max_compute_workgroups_per_dimension,
+            dummy_dispatch: render_device.create_buffer(&BufferDescriptor {
+                label: Some("meshlet_dummy_dispatch"),
+                size: 16,
+                usage: BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
             depth_pyramid_sampler: render_device.create_sampler(&SamplerDescriptor {
                 label: Some("meshlet_depth_pyramid_sampler"),
                 ..SamplerDescriptor::default()
@@ -184,6 +206,13 @@ impl ResourceManager {
                         storage_buffer_sized(false, None),
                         storage_buffer_sized(false, None),
                         storage_buffer_sized(false, None),
+                        storage_buffer_read_only_sized(false, None),
+                        storage_buffer_sized(false, None),
+                        storage_buffer_sized(false, None),
+                        storage_buffer_sized(false, None),
+                        storage_buffer_sized(false, None),
+                        storage_buffer_sized(false, None),
+                        storage_buffer_sized(false, None),
                         storage_buffer_sized(false, None),
                         storage_buffer_sized(false, None),
                         storage_buffer_sized(false, None),
@@ -205,6 +234,12 @@ impl ResourceManager {
                         storage_buffer_sized(false, None),
                         storage_buffer_sized(false, None),
                         storage_buffer_sized(false, None),
+                        storage_buffer_read_only_sized(false, None),
+                        storage_buffer_sized(false, None),
+                        storage_buffer_sized(false, None),
+                        storage_buffer_sized(false, None),
+                        storage_buffer_read_only_sized(false, None),
+                        storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
                     ),
@@ -472,10 +507,20 @@ impl ResourceManager {
 
 #[derive(Component)]
 pub struct MeshletViewResources {
-    pub scene_instance_count: u32,
+    pub scene_cell_count: u32,
+    /// Most instance chunks the instance cull takes per pass.
+    pub chunk_capacity: u32,
     pub rightmost_slot: u32,
     pub max_bvh_depth: u32,
-    instance_visibility: Buffer,
+    cell_visibility: Buffer,
+    chunk_queue: Buffer,
+    pub first_chunk_count: Buffer,
+    pub first_chunk_dispatch: Buffer,
+    pub second_chunk_count: Buffer,
+    pub second_chunk_dispatch: Buffer,
+    pub second_pass_cell_count: Buffer,
+    pub second_pass_cell_dispatch: Buffer,
+    second_pass_cell_candidates: Buffer,
     pub dummy_render_target: CachedTexture,
     pub visibility_buffer: MeshletVisibilityBuffer,
     pub second_pass_count: Buffer,
@@ -534,6 +579,10 @@ pub struct MeshletViewBindGroups {
     pub clear_visibility_buffer: BindGroup,
     pub first_instance_cull: BindGroup,
     pub second_instance_cull: BindGroup,
+    /// [`Self::first_instance_cull`] without the chunk dispatch the pass reads.
+    pub first_instance_chunk_cull: BindGroup,
+    /// [`Self::second_instance_cull`] without the chunk dispatch the pass reads.
+    pub second_instance_chunk_cull: BindGroup,
     pub first_bvh_cull_ping: BindGroup,
     pub first_bvh_cull_pong: BindGroup,
     pub second_bvh_cull_ping: BindGroup,
@@ -565,73 +614,107 @@ pub fn prepare_meshlet_per_frame_resources(
     lod_settings: Res<MeshletLodSettings>,
     mut commands: Commands,
 ) {
-    if instance_manager.scene_instance_count == 0 {
+    if instance_manager.scene_cell_count == 0 {
         return;
     }
 
     let instance_manager = instance_manager.as_mut();
+    instance_manager.upload(&render_device, &render_queue);
 
-    // TODO: Move this and the submit to a separate system and remove pub from the fields
-    instance_manager
-        .instance_uniforms
-        .write_buffer(&render_device, &render_queue);
-    instance_manager
-        .instance_aabbs
-        .write_buffer(&render_device, &render_queue);
-    instance_manager
-        .instance_material_ids
-        .write_buffer(&render_device, &render_queue);
-    instance_manager
-        .instance_bvh_root_nodes
-        .write_buffer(&render_device, &render_queue);
-
-    let needed_buffer_size = 4 * instance_manager.scene_instance_count as u64;
-    let second_pass_candidates = match &mut resource_manager.second_pass_candidates {
-        Some(buffer) if buffer.size() >= needed_buffer_size => buffer.clone(),
-        slot => {
-            let buffer = render_device.create_buffer(&BufferDescriptor {
-                label: Some("meshlet_second_pass_candidates"),
-                size: needed_buffer_size,
-                usage: BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
-            *slot = Some(buffer.clone());
-            buffer
+    fn reuse_or_create(
+        slot: &mut Option<Buffer>,
+        size: u64,
+        label: &'static str,
+        render_device: &RenderDevice,
+    ) -> Buffer {
+        match slot {
+            Some(buffer) if buffer.size() >= size => buffer.clone(),
+            slot => {
+                let buffer = render_device.create_buffer(&BufferDescriptor {
+                    label: Some(label),
+                    size: size.max(16),
+                    usage: BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+                *slot = Some(buffer.clone());
+                buffer
+            }
         }
-    };
+    }
+
+    let second_pass_candidates = reuse_or_create(
+        &mut resource_manager.second_pass_candidates,
+        4 * instance_manager.instance_capacity as u64,
+        "meshlet_second_pass_candidates",
+        &render_device,
+    );
+    let second_pass_cell_candidates = reuse_or_create(
+        &mut resource_manager.second_pass_cell_candidates,
+        4 * instance_manager.scene_cell_count as u64,
+        "meshlet_second_pass_cell_candidates",
+        &render_device,
+    );
+    let chunk_capacity = instance_manager
+        .scene_chunk_count
+        .min(resource_manager.max_workgroups_per_dimension);
+    let chunk_queue = reuse_or_create(
+        &mut resource_manager.chunk_queue,
+        8 * chunk_capacity as u64,
+        "meshlet_chunk_queue",
+        &render_device,
+    );
+
+    resource_manager
+        .view_cell_visibility
+        .retain(|view_entity, _| views.contains(*view_entity));
 
     for (view_entity, view, render_layers, (_, shadow_view)) in &views {
         let not_shadow_view = shadow_view.is_none();
 
-        let instance_visibility = instance_manager
-            .view_instance_visibility
+        let cell_visibility = resource_manager
+            .view_cell_visibility
             .entry(view_entity)
             .or_insert_with(|| {
                 let mut buffer = StorageBuffer::default();
-                buffer.set_label(Some("meshlet_view_instance_visibility"));
+                buffer.set_label(Some("meshlet_view_cell_visibility"));
                 buffer
             });
-        for (instance_index, (_, layers, not_shadow_caster)) in
-            instance_manager.instances.iter().enumerate()
+        let bits = cell_visibility.get_mut();
+        bits.clear();
+        bits.resize(instance_manager.scene_cell_count.div_ceil(32) as usize, 0);
+        let view_layers = render_layers.unwrap_or(&RenderLayers::default()).clone();
+        for (cell_index, (_, layers, not_shadow_caster)) in
+            instance_manager.cell_entities.iter().enumerate()
         {
             // If either the layers don't match the view's layers or this is a shadow view
-            // and the instance is not a shadow caster, hide the instance for this view
-            if !render_layers
-                .unwrap_or(&RenderLayers::default())
-                .intersects(layers)
-                || (shadow_view.is_some() && *not_shadow_caster)
-            {
-                let vec = instance_visibility.get_mut();
-                let index = instance_index / 32;
-                let bit = instance_index - index * 32;
-                if vec.len() <= index {
-                    vec.extend(iter::repeat_n(0, index - vec.len() + 1));
-                }
-                vec[index] |= 1 << bit;
+            // and the cell is not a shadow caster, hide the cell for this view
+            if !view_layers.intersects(layers) || (shadow_view.is_some() && *not_shadow_caster) {
+                bits[cell_index / 32] |= 1 << (cell_index % 32);
             }
         }
-        instance_visibility.write_buffer(&render_device, &render_queue);
-        let instance_visibility = instance_visibility.buffer().unwrap().clone();
+        cell_visibility.write_buffer(&render_device, &render_queue);
+        let cell_visibility = cell_visibility.buffer().unwrap().clone();
+
+        let counter = |label: &'static str| {
+            render_device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::bytes_of(&0u32),
+                usage: BufferUsages::STORAGE,
+            })
+        };
+        let dispatch = |label: &'static str| {
+            render_device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some(label),
+                contents: DispatchIndirectArgs { x: 0, y: 1, z: 1 }.as_bytes(),
+                usage: BufferUsages::STORAGE | BufferUsages::INDIRECT,
+            })
+        };
+        let first_chunk_count = counter("meshlet_first_chunk_count");
+        let first_chunk_dispatch = dispatch("meshlet_first_chunk_dispatch");
+        let second_chunk_count = counter("meshlet_second_chunk_count");
+        let second_chunk_dispatch = dispatch("meshlet_second_chunk_dispatch");
+        let second_pass_cell_count = counter("meshlet_second_pass_cell_count");
+        let second_pass_cell_dispatch = dispatch("meshlet_second_pass_cell_dispatch");
 
         // TODO: Remove this once wgpu allows render passes with no attachments
         let dummy_render_target = texture_cache.get(
@@ -822,10 +905,19 @@ pub fn prepare_meshlet_per_frame_resources(
         };
 
         commands.entity(view_entity).insert(MeshletViewResources {
-            scene_instance_count: instance_manager.scene_instance_count,
+            scene_cell_count: instance_manager.scene_cell_count,
+            chunk_capacity,
             rightmost_slot: resource_manager.cull_queue_rightmost_slot,
             max_bvh_depth: instance_manager.max_bvh_depth,
-            instance_visibility,
+            cell_visibility,
+            chunk_queue: chunk_queue.clone(),
+            first_chunk_count,
+            first_chunk_dispatch,
+            second_chunk_count,
+            second_chunk_dispatch,
+            second_pass_cell_count,
+            second_pass_cell_dispatch,
+            second_pass_cell_candidates: second_pass_cell_candidates.clone(),
             dummy_render_target,
             visibility_buffer,
             second_pass_count,
@@ -913,7 +1005,7 @@ pub fn prepare_meshlet_view_bind_groups(
                 view_uniforms.clone(),
                 previous_view_uniforms.clone(),
                 instance_manager.instance_uniforms.binding().unwrap(),
-                view_resources.instance_visibility.as_entire_binding(),
+                instance_manager.cells.binding().unwrap(),
                 instance_manager.instance_aabbs.binding().unwrap(),
                 instance_manager.instance_bvh_root_nodes.binding().unwrap(),
                 view_resources
@@ -923,9 +1015,52 @@ pub fn prepare_meshlet_view_bind_groups(
                     .first_bvh_cull_dispatch_front
                     .as_entire_binding(),
                 view_resources.first_bvh_cull_queue.as_entire_binding(),
+                view_resources.cell_visibility.as_entire_binding(),
+                view_resources.first_chunk_count.as_entire_binding(),
+                view_resources.first_chunk_dispatch.as_entire_binding(),
+                view_resources.chunk_queue.as_entire_binding(),
                 view_resources.second_pass_count.as_entire_binding(),
                 view_resources.second_pass_dispatch.as_entire_binding(),
                 view_resources.second_pass_candidates.as_entire_binding(),
+                view_resources.second_pass_cell_count.as_entire_binding(),
+                view_resources.second_pass_cell_dispatch.as_entire_binding(),
+                view_resources
+                    .second_pass_cell_candidates
+                    .as_entire_binding(),
+            )),
+        );
+
+        let first_instance_chunk_cull = render_device.create_bind_group(
+            "meshlet_first_instance_chunk_cull_bind_group",
+            &pipeline_cache
+                .get_bind_group_layout(&resource_manager.first_instance_cull_bind_group_layout),
+            &BindGroupEntries::sequential((
+                &view_resources.previous_depth_pyramid,
+                view_uniforms.clone(),
+                previous_view_uniforms.clone(),
+                instance_manager.instance_uniforms.binding().unwrap(),
+                instance_manager.cells.binding().unwrap(),
+                instance_manager.instance_aabbs.binding().unwrap(),
+                instance_manager.instance_bvh_root_nodes.binding().unwrap(),
+                view_resources
+                    .first_bvh_cull_count_front
+                    .as_entire_binding(),
+                view_resources
+                    .first_bvh_cull_dispatch_front
+                    .as_entire_binding(),
+                view_resources.first_bvh_cull_queue.as_entire_binding(),
+                view_resources.cell_visibility.as_entire_binding(),
+                view_resources.first_chunk_count.as_entire_binding(),
+                resource_manager.dummy_dispatch.as_entire_binding(),
+                view_resources.chunk_queue.as_entire_binding(),
+                view_resources.second_pass_count.as_entire_binding(),
+                view_resources.second_pass_dispatch.as_entire_binding(),
+                view_resources.second_pass_candidates.as_entire_binding(),
+                view_resources.second_pass_cell_count.as_entire_binding(),
+                view_resources.second_pass_cell_dispatch.as_entire_binding(),
+                view_resources
+                    .second_pass_cell_candidates
+                    .as_entire_binding(),
             )),
         );
 
@@ -938,7 +1073,7 @@ pub fn prepare_meshlet_view_bind_groups(
                 view_uniforms.clone(),
                 previous_view_uniforms.clone(),
                 instance_manager.instance_uniforms.binding().unwrap(),
-                view_resources.instance_visibility.as_entire_binding(),
+                instance_manager.cells.binding().unwrap(),
                 instance_manager.instance_aabbs.binding().unwrap(),
                 instance_manager.instance_bvh_root_nodes.binding().unwrap(),
                 view_resources
@@ -948,8 +1083,48 @@ pub fn prepare_meshlet_view_bind_groups(
                     .second_bvh_cull_dispatch_front
                     .as_entire_binding(),
                 view_resources.second_bvh_cull_queue.as_entire_binding(),
+                view_resources.cell_visibility.as_entire_binding(),
+                view_resources.second_chunk_count.as_entire_binding(),
+                view_resources.second_chunk_dispatch.as_entire_binding(),
+                view_resources.chunk_queue.as_entire_binding(),
                 view_resources.second_pass_count.as_entire_binding(),
                 view_resources.second_pass_candidates.as_entire_binding(),
+                view_resources.second_pass_cell_count.as_entire_binding(),
+                view_resources
+                    .second_pass_cell_candidates
+                    .as_entire_binding(),
+            )),
+        );
+
+        let second_instance_chunk_cull = render_device.create_bind_group(
+            "meshlet_second_instance_chunk_cull_bind_group",
+            &pipeline_cache
+                .get_bind_group_layout(&resource_manager.second_instance_cull_bind_group_layout),
+            &BindGroupEntries::sequential((
+                &view_resources.previous_depth_pyramid,
+                view_uniforms.clone(),
+                previous_view_uniforms.clone(),
+                instance_manager.instance_uniforms.binding().unwrap(),
+                instance_manager.cells.binding().unwrap(),
+                instance_manager.instance_aabbs.binding().unwrap(),
+                instance_manager.instance_bvh_root_nodes.binding().unwrap(),
+                view_resources
+                    .second_bvh_cull_count_front
+                    .as_entire_binding(),
+                view_resources
+                    .second_bvh_cull_dispatch_front
+                    .as_entire_binding(),
+                view_resources.second_bvh_cull_queue.as_entire_binding(),
+                view_resources.cell_visibility.as_entire_binding(),
+                view_resources.second_chunk_count.as_entire_binding(),
+                resource_manager.dummy_dispatch.as_entire_binding(),
+                view_resources.chunk_queue.as_entire_binding(),
+                view_resources.second_pass_count.as_entire_binding(),
+                view_resources.second_pass_candidates.as_entire_binding(),
+                view_resources.second_pass_cell_count.as_entire_binding(),
+                view_resources
+                    .second_pass_cell_candidates
+                    .as_entire_binding(),
             )),
         );
 
@@ -1297,6 +1472,8 @@ pub fn prepare_meshlet_view_bind_groups(
             clear_visibility_buffer,
             first_instance_cull,
             second_instance_cull,
+            first_instance_chunk_cull,
+            second_instance_chunk_cull,
             first_bvh_cull_ping,
             first_bvh_cull_pong,
             second_bvh_cull_ping,

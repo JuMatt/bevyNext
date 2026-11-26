@@ -58,7 +58,15 @@ fn normalize_plane(p: vec4<f32>) -> vec4<f32> {
 /// https://fgiesen.wordpress.com/2010/10/17/view-frustum-culling/
 fn aabb_in_frustum(aabb: MeshletAabb, instance_id: u32) -> bool {
     let world_from_local = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local);
-    let clip_from_local = view.clip_from_world * world_from_local;
+    return aabb_in_clip_frustum(aabb, view.clip_from_world * world_from_local);
+}
+
+/// Whether a box given in world space is at least partly inside the view frustum.
+fn world_aabb_in_frustum(aabb: MeshletAabb) -> bool {
+    return aabb_in_clip_frustum(aabb, view.clip_from_world);
+}
+
+fn aabb_in_clip_frustum(aabb: MeshletAabb, clip_from_local: mat4x4<f32>) -> bool {
     let row_major = transpose(clip_from_local);
     let planes = array(
         row_major[3] + row_major[0],
@@ -210,6 +218,22 @@ fn should_occlusion_cull_aabb(aabb: MeshletAabb, instance_id: u32) -> bool {
     }
 
     let clip_from_local = occlusion_cull_clip_from_local(instance_id);
+    return should_occlusion_cull_clip_aabb(aabb, clip_from_local, near);
+}
+
+/// Occlusion test for a box given in world space, such as a cell.
+fn should_occlusion_cull_world_aabb(aabb: MeshletAabb) -> bool {
+    let projection = occlusion_cull_projection();
+    var near: f32;
+    if projection[3][3] == 1.0 {
+        near = projection[3][2] / projection[2][2];
+    } else {
+        near = projection[3][2];
+    }
+    return should_occlusion_cull_clip_aabb(aabb, projection, near);
+}
+
+fn should_occlusion_cull_clip_aabb(aabb: MeshletAabb, clip_from_local: mat4x4<f32>, near: f32) -> bool {
     var screen_aabb = ScreenAabb(vec3<f32>(0.0), vec3<f32>(0.0));
     if project_aabb(clip_from_local, near, aabb, &screen_aabb) {
         return occlusion_cull_screen_aabb(screen_aabb, view.viewport.zw);

@@ -17,8 +17,11 @@ use bevy_utils::default;
 pub struct MeshletPipelines {
     clear_visibility_buffer: CachedComputePipelineId,
     clear_visibility_buffer_shadow_view: CachedComputePipelineId,
+    first_cell_cull: CachedComputePipelineId,
     first_instance_cull: CachedComputePipelineId,
+    second_cell_cull: CachedComputePipelineId,
     second_instance_cull: CachedComputePipelineId,
+    second_instance_candidate_cull: CachedComputePipelineId,
     first_bvh_cull: CachedComputePipelineId,
     second_bvh_cull: CachedComputePipelineId,
     first_meshlet_cull: CachedComputePipelineId,
@@ -147,29 +150,72 @@ pub fn init_meshlet_pipelines(
             },
         ),
 
-        first_instance_cull: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
-            label: Some("meshlet_first_instance_cull_pipeline".into()),
+        first_cell_cull: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("meshlet_first_cell_cull_pipeline".into()),
             layout: vec![first_instance_cull_bind_group_layout.clone()],
-            immediate_size: 4,
+            immediate_size: 8,
             shader: cull_instances.clone(),
             shader_defs: vec![
                 "MESHLET_INSTANCE_CULLING_PASS".into(),
                 "MESHLET_FIRST_CULLING_PASS".into(),
             ],
+            entry_point: Some("cull_cells".into()),
+            ..default()
+        }),
+
+        first_instance_cull: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("meshlet_first_instance_cull_pipeline".into()),
+            layout: vec![first_instance_cull_bind_group_layout.clone()],
+            immediate_size: 8,
+            shader: cull_instances.clone(),
+            shader_defs: vec![
+                "MESHLET_INSTANCE_CULLING_PASS".into(),
+                "MESHLET_FIRST_CULLING_PASS".into(),
+            ],
+            entry_point: Some("cull_instance_chunks".into()),
+            ..default()
+        }),
+
+        second_cell_cull: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("meshlet_second_cell_cull_pipeline".into()),
+            layout: vec![second_instance_cull_bind_group_layout.clone()],
+            immediate_size: 8,
+            shader: cull_instances.clone(),
+            shader_defs: vec![
+                "MESHLET_INSTANCE_CULLING_PASS".into(),
+                "MESHLET_SECOND_CULLING_PASS".into(),
+            ],
+            entry_point: Some("cull_cells".into()),
             ..default()
         }),
 
         second_instance_cull: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_second_instance_cull_pipeline".into()),
             layout: vec![second_instance_cull_bind_group_layout.clone()],
-            immediate_size: 4,
-            shader: cull_instances,
+            immediate_size: 8,
+            shader: cull_instances.clone(),
             shader_defs: vec![
                 "MESHLET_INSTANCE_CULLING_PASS".into(),
                 "MESHLET_SECOND_CULLING_PASS".into(),
             ],
+            entry_point: Some("cull_instance_chunks".into()),
             ..default()
         }),
+
+        second_instance_candidate_cull: pipeline_cache.queue_compute_pipeline(
+            ComputePipelineDescriptor {
+                label: Some("meshlet_second_instance_candidate_cull_pipeline".into()),
+                layout: vec![second_instance_cull_bind_group_layout.clone()],
+                immediate_size: 8,
+                shader: cull_instances.clone(),
+                shader_defs: vec![
+                    "MESHLET_INSTANCE_CULLING_PASS".into(),
+                    "MESHLET_SECOND_CULLING_PASS".into(),
+                ],
+                entry_point: Some("cull_instance_candidates".into()),
+                ..default()
+            },
+        ),
 
         first_bvh_cull: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_first_bvh_cull_pipeline".into()),
@@ -501,8 +547,8 @@ impl MeshletPipelines {
     ) -> Option<(
         &ComputePipeline,
         &ComputePipeline,
-        &ComputePipeline,
-        &ComputePipeline,
+        (&ComputePipeline, &ComputePipeline),
+        (&ComputePipeline, &ComputePipeline, &ComputePipeline),
         &ComputePipeline,
         &ComputePipeline,
         &ComputePipeline,
@@ -527,8 +573,15 @@ impl MeshletPipelines {
         Some((
             pipeline_cache.get_compute_pipeline(pipeline.clear_visibility_buffer)?,
             pipeline_cache.get_compute_pipeline(pipeline.clear_visibility_buffer_shadow_view)?,
-            pipeline_cache.get_compute_pipeline(pipeline.first_instance_cull)?,
-            pipeline_cache.get_compute_pipeline(pipeline.second_instance_cull)?,
+            (
+                pipeline_cache.get_compute_pipeline(pipeline.first_cell_cull)?,
+                pipeline_cache.get_compute_pipeline(pipeline.first_instance_cull)?,
+            ),
+            (
+                pipeline_cache.get_compute_pipeline(pipeline.second_cell_cull)?,
+                pipeline_cache.get_compute_pipeline(pipeline.second_instance_cull)?,
+                pipeline_cache.get_compute_pipeline(pipeline.second_instance_candidate_cull)?,
+            ),
             pipeline_cache.get_compute_pipeline(pipeline.first_bvh_cull)?,
             pipeline_cache.get_compute_pipeline(pipeline.second_bvh_cull)?,
             pipeline_cache.get_compute_pipeline(pipeline.first_meshlet_cull)?,
