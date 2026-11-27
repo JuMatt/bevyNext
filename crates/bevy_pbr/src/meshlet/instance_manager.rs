@@ -350,9 +350,16 @@ pub fn extract_meshlet_mesh_entities(
     instance_manager.frame = instance_manager.frame.wrapping_add(1);
     let frame = instance_manager.frame;
 
-    // Material IDs are handed out again every frame
-    instance_manager.next_material_id = 0;
-    instance_manager.material_id_lookup.clear();
+    // Material IDs stay with their material from frame to frame. They used to be handed out
+    // again every frame, in whatever order the pipeline preparation met the materials; with
+    // more than one view preparing materials (a prepass for ambient occlusion, say) that order
+    // changed between frames, and since the cells' stored IDs are corrected a frame late, whole
+    // sets of cells were shaded with another material for a frame (flickering trees). The
+    // numbering restarts only before it outgrows the 16-bit material depth.
+    if instance_manager.next_material_id >= MAX_MATERIAL_ID {
+        instance_manager.next_material_id = 0;
+        instance_manager.material_id_lookup.clear();
+    }
     instance_manager.material_ids_present_in_scene.clear();
 
     // Free GPU buffer space for any modified or dropped MeshletMesh assets
@@ -497,6 +504,9 @@ pub fn extract_meshlet_mesh_entities(
 
     instance_manager.finish_extraction();
 }
+
+/// Material IDs are written to a 16-bit material depth; the numbering restarts before this.
+const MAX_MATERIAL_ID: u32 = 60_000;
 
 /// For each cell in the scene, record what material ID its material was assigned in the `prepare_material_meshlet_meshes` systems,
 /// and note that the material is used by at least one entity in the scene.

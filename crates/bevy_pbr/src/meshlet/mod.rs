@@ -21,7 +21,7 @@ pub(crate) use self::{
 };
 
 pub use self::asset::{
-    MeshletMesh, MeshletMeshLoader, MeshletMeshSaver, MESHLET_MESH_ASSET_VERSION,
+    MeshletAabb, MeshletMesh, MeshletMeshLoader, MeshletMeshSaver, MESHLET_MESH_ASSET_VERSION,
 };
 #[cfg(feature = "meshlet_processor")]
 pub use self::from_mesh::{
@@ -51,7 +51,10 @@ use bevy_asset::{embedded_asset, AssetApp, AssetId, Handle};
 use bevy_camera::visibility::{self, Visibility, VisibilityClass};
 use bevy_core_pipeline::{
     core_3d::main_opaque_pass_3d,
-    prepass::{DeferredPrepass, MotionVectorPrepass, NormalPrepass},
+    prepass::{
+        node::{early_prepass, late_prepass},
+        DeferredPrepass, MotionVectorPrepass, NormalPrepass,
+    },
     schedule::{Core3d, Core3dSystems},
 };
 use bevy_derive::{Deref, DerefMut};
@@ -220,15 +223,25 @@ impl Plugin for MeshletPlugin {
             .add_systems(
                 Core3d,
                 (
+                    // The core sets are chained only weakly (systems whose ECS accesses do
+                    // not conflict stay unordered), and these passes depend on each other only
+                    // through GPU textures the scheduler cannot see, so every edge here is
+                    // strict. Without that, adding systems (screen-space ambient occlusion) let
+                    // the executor reorder the meshlet passes against the prepass from frame to
+                    // frame, and meshlets lost their shading on some frames.
                     meshlet_visibility_buffer_raster
-                        .before(per_view_shadow_pass::<EARLY_SHADOW_PASS>),
+                        .before(per_view_shadow_pass::<EARLY_SHADOW_PASS>)
+                        .before(Core3dSystems::Prepass),
                     meshlet_prepass
                         .after(per_view_shadow_pass::<EARLY_SHADOW_PASS>)
+                        .after(early_prepass)
+                        .after(late_prepass)
                         .in_set(Core3dSystems::Prepass),
                     meshlet_deferred_gbuffer_prepass
                         .after(meshlet_prepass)
                         .in_set(Core3dSystems::Prepass),
                     meshlet_main_opaque_pass
+                        .after(Core3dSystems::Prepass)
                         .before(main_opaque_pass_3d)
                         .in_set(Core3dSystems::MainPass),
                 ),

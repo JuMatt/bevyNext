@@ -14,13 +14,19 @@ import package::{
         meshlet_wind_offset,
     },
     render::{
-        mesh_view_bindings::{view, globals},
+        mesh_view_bindings::view,
         mesh_functions::mesh_position_local_to_world,
         mesh_types::{Mesh, MESH_FLAGS_MESHLET_TWO_SIDED_BIT, MESH_FLAGS_SIGN_DETERMINANT_MODEL_3X3_BIT},
         view_transformations::{position_world_to_clip, frag_coord_to_ndc},
     },
 };
 import bevy_render::maths::{affine3_to_square, mat2x4_f32_to_mat3x3_unpack};
+
+// The globals (wind time) sit at a different binding in the prepass view bind group
+@if(PREPASS_PIPELINE)
+import package::prepass::bindings::globals;
+@else
+import package::render::mesh_view_bindings::globals;
 
 @if(PREPASS_FRAGMENT && MOTION_VECTOR_PREPASS)
 import package::{
@@ -244,14 +250,19 @@ fn calculate_world_tangent(
 
     var world_tangent = jacobian_sign * (ddy_uv.y * ddx_world_position_s - ddx_uv.y * ddy_world_position_s);
 
-    // The sign intrinsic returns 0 if the argument is 0
-    if jacobian_sign != 0.0 {
-        world_tangent = normalize(world_tangent);
-    }
-
     // The second factor here ensures a consistent handedness between
     // the tangent frame and surface basis w.r.t. screenspace.
     let w = jacobian_sign * sign(dot(ddy_world_position, cross(world_normal, ddx_world_position)));
+
+    // Degenerate UVs (collapsed by mesh simplification, or none at all) leave no tangent:
+    // normalizing it would give NaN, which shading spreads into garish colours. Any tangent
+    // perpendicular to the normal will do there, as the normal map has nothing to follow.
+    let tangent_length_squared = dot(world_tangent, world_tangent);
+    if jacobian_sign == 0.0 || w == 0.0 || !(tangent_length_squared > 1e-20) {
+        let helper = select(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), abs(world_normal.x) > 0.9);
+        return vec4(normalize(cross(world_normal, helper)), 1.0);
+    }
+    world_tangent = world_tangent * inverseSqrt(tangent_length_squared);
 
     return vec4(world_tangent, -w); // TODO: Unclear why we need to negate this to match mikktspace generated tangents
 }

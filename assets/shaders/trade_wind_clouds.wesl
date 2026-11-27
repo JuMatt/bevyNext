@@ -81,20 +81,26 @@ fn density(p: vec3<f32>, detailed: bool) -> f32 {
     }
     let drift = vec3<f32>(params.z, 0.0, params.w) * globals.time;
     let q = p - drift;
-    // Flat-ish bases, rounded tops: cloud needs more coverage the higher it goes
-    let profile = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.35, 1.0, h));
-    let coverage = shape(q.xz) * profile;
-    var d = (coverage - params.x) / params.y;
+    // Cumulus: flat bases, and a dome whose top rises with how far the cloud mass beats the
+    // coverage threshold, so the thick middle of a cloud towers over its thin edges
+    let excess = (shape(q.xz) - params.x) / params.y;
+    if excess <= 0.0 {
+        return 0.0;
+    }
+    let top = saturate(sqrt(excess * 0.9));
+    var d = smoothstep(0.0, 0.06, h) * saturate((top - h) * 6.0);
     if d <= 0.0 {
         return 0.0;
     }
     if detailed {
-        // Billows: 3D noise rising with the cloud, eating most at thin edges
-        let r = q * (1.0 / 150.0) + vec3<f32>(0.0, globals.time * -0.004, 0.0);
-        let billow = value_noise3(r) * 0.65 + value_noise3(r * 2.7) * 0.35;
-        d -= (1.0 - saturate(d)) * billow * 1.3;
+        // Billows: rounded lumps, larger towards the top (cauliflower), eating the cloud's
+        // outer shell more than its core
+        let size = mix(70.0, 230.0, h);
+        let r = q / size + vec3<f32>(0.0, globals.time * -0.004, 0.0);
+        let billow = value_noise3(r) * 0.6 + value_noise3(r * 2.3) * 0.3 + value_noise3(r * 5.1) * 0.1;
+        d -= (1.0 - saturate(d * 1.2)) * billow * 1.45;
     }
-    return saturate(d);
+    return saturate(d * 1.1);
 }
 
 /// Sunlight reaching a world point, after the atmosphere above it, in exposed units comparable
@@ -120,6 +126,31 @@ fn sunlight_at(p: vec3<f32>, towards_sun: vec3<f32>) -> vec3<f32> {
     }
 }
 
+/// Height of the cheap flat cloud layer (`CLOUD_STEPS=0`).
+const FLAT_LAYER_ALTITUDE: f32 = 5000.0;
+
+/// Wispy cirrus streaks on a thin layer `CIRRUS_ALTITUDE` up: noise stretched along the high
+/// wind, thresholded into strands. Returns opacity, 0 to about 0.5.
+const CIRRUS_ALTITUDE: f32 = 8000.0;
+fn cirrus(xz: vec2<f32>) -> f32 {
+    let drift = vec2<f32>(params.z, params.w) * globals.time * 3.0;
+    let q = xz - drift;
+    // Streaks run along a direction a little off the low wind
+    let along = normalize(vec2<f32>(0.9, 0.45));
+    let p = vec2<f32>(dot(q, along) / 9000.0, dot(q, vec2<f32>(-along.y, along.x)) / 900.0);
+    var sum = 0.0;
+    var amplitude = 0.5;
+    var r = p;
+    for (var octave = 0; octave < 4; octave++) {
+        sum += amplitude * value_noise(r);
+        r = r * vec2<f32>(2.3, 2.0) + vec2<f32>(5.1, 1.7);
+        amplitude *= 0.5;
+    }
+    // Patches of streaks, with clear sky between them
+    let patches = value_noise(xz / 14000.0 + vec2<f32>(3.0, 7.0));
+    return smoothstep(0.5, 0.8, sum / 0.9375) * smoothstep(0.45, 0.75, patches) * 0.09;
+}
+
 fn henyey_greenstein(cos_theta: f32, g: f32) -> f32 {
     let g2 = g * g;
     return (1.0 - g2) / (12.566 * pow(1.0 + g2 - 2.0 * g * cos_theta, 1.5));
@@ -133,6 +164,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if eye.y >= base {
         discard;
     }
+    let cirrus_ray = normalize(in.world_position.xyz - eye);
     let to_plane = in.world_position.xyz - eye;
     let ray = normalize(to_plane);
     // The plane is at the base, so the march starts here and leaves through the top
@@ -161,6 +193,29 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var transmittance = 1.0;
     var light = vec3<f32>(0.0);
+    // No march steps: the cheap flat layer. Cloud masses from the same coverage field, soft
+    // edges eaten by finer noise, lit from a second sample towards the sun (denser there means
+    // in shade) with grey-blue undersides; a few texture lookups instead of a volume march
+    if steps == 0 {
+        let drift = vec3<f32>(params.z, 0.0, params.w) * globals.time;
+        // Sampled on a virtual plane well above the slab: at a grazing angle a low layer
+        // squashes into streaks, a high one keeps round masses across the sky
+        let t_layer = (FLAT_LAYER_ALTITUDE - eye.y) / max(ray.y, 0.02);
+        let q = (eye + ray * t_layer - drift).xz * 0.75;
+        let coverage = (shape(q) - params.x) / params.y;
+        if coverage > -0.3 {
+            let fine = value_noise(q / 260.0) * 0.6 + value_noise(q / 90.0) * 0.3 + value_noise(q / 35.0) * 0.1;
+            let d = saturate(coverage * 1.2 - (1.0 - saturate(coverage * 1.5)) * fine * 1.1);
+            let towards = (shape(q + towards_sun.xz * 300.0) - params.x) / params.y;
+            let lit = saturate(0.75 - (towards - coverage) * 2.5);
+            let thick = saturate(d * 1.4);
+            let shaded = mix(sky_above * 1.35, sunlight * vec3<f32>(0.80, 0.82, 0.86), 0.35);
+            let bright = sunlight * (0.85 + 0.25 * phase * 12.566 * 0.1);
+            light = mix(bright, shaded, saturate((1.0 - lit) * 0.8 + thick * 0.45) * 0.85);
+            transmittance = 1.0 - smoothstep(0.0, 0.9, d) * 0.97;
+            light *= 1.0 - transmittance;
+        }
+    }
     var t = t_enter + step_length * jitter;
     for (var i = 0; i < steps; i++) {
         let p = eye + ray * t;
@@ -196,15 +251,24 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     var alpha = 1.0 - transmittance;
-    if alpha <= 0.003 {
-        discard;
-    }
-    var colour = light / alpha;
-
     // Fade towards the horizon, where the atmosphere would hide them
     let distance = t_enter;
     let fade = 1.0 - smoothstep(7000.0, 17000.0, distance);
+
+    // Cirrus behind the cumulus
+    let t_cirrus = (CIRRUS_ALTITUDE - eye.y) / max(cirrus_ray.y, 1e-3);
+    let cirrus_alpha = cirrus(eye.xz + cirrus_ray.xz * t_cirrus)
+        * (1.0 - smoothstep(20000.0, 60000.0, t_cirrus));
+    let cirrus_colour = sunlight * vec3<f32>(0.92, 0.95, 1.0) * 0.95;
+
+    if alpha <= 0.003 && cirrus_alpha <= 0.003 {
+        discard;
+    }
+    var colour = light / max(alpha, 1e-4);
     colour = mix(colour, sunlight * vec3<f32>(0.75, 0.80, 0.86), (1.0 - fade) * 0.6);
     alpha *= fade;
-    return vec4<f32>(colour, alpha);
+    // Cumulus over cirrus
+    let total = alpha + cirrus_alpha * (1.0 - alpha);
+    colour = (colour * alpha + cirrus_colour * cirrus_alpha * (1.0 - alpha)) / max(total, 1e-4);
+    return vec4<f32>(colour, total);
 }

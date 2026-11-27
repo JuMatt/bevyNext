@@ -58,8 +58,12 @@ pub struct ResourceManager {
     /// Dummy texture view for binding depth pyramids with less than the maximum amount of mips
     depth_pyramid_dummy_texture: TextureView,
 
-    // TODO
-    previous_depth_pyramids: EntityHashMap<TextureView>,
+    /// Two depth pyramids per view, owned here and used in turn: one is written this frame
+    /// while the other, last frame's, is read for occlusion culling. They used to come from the
+    /// `TextureCache`, which counts a texture as free once its frame is over and could hand
+    /// last frame's pyramid to another user (with screen-space ambient occlusion on, trees
+    /// were culled against foreign data on about one frame in three).
+    depth_pyramids: EntityHashMap<DepthPyramidPair>,
     /// Per-view 64-bit visibility buffers, used when [`Self::visibility_buffer_storage`] is set
     visibility_buffers: EntityHashMap<Buffer>,
     /// Whether non-shadow views keep their 64-bit visibility buffer in a storage buffer written
@@ -172,7 +176,7 @@ impl ResourceManager {
                 "meshlet_depth_pyramid_dummy_texture_view",
             ),
 
-            previous_depth_pyramids: EntityHashMap::default(),
+            depth_pyramids: EntityHashMap::default(),
             visibility_buffers: EntityHashMap::default(),
             visibility_buffer_storage,
 
@@ -665,6 +669,9 @@ pub fn prepare_meshlet_per_frame_resources(
     );
 
     resource_manager
+        .depth_pyramids
+        .retain(|view_entity, _| views.contains(*view_entity));
+    resource_manager
         .view_cell_visibility
         .retain(|view_entity, _| views.contains(*view_entity));
 
@@ -875,23 +882,18 @@ pub fn prepare_meshlet_per_frame_resources(
                 usage: BufferUsages::STORAGE | BufferUsages::INDIRECT,
             });
 
-        let depth_pyramid = ViewDepthPyramid::new(
-            &render_device,
-            &mut texture_cache,
-            &resource_manager.depth_pyramid_dummy_texture,
-            view.viewport.zw(),
-            "meshlet_depth_pyramid",
-            "meshlet_depth_pyramid_texture_view",
-        );
-
-        let previous_depth_pyramid =
-            match resource_manager.previous_depth_pyramids.get(&view_entity) {
-                Some(texture_view) => texture_view.clone(),
-                None => depth_pyramid.all_mips.clone(),
-            };
-        resource_manager
-            .previous_depth_pyramids
-            .insert(view_entity, depth_pyramid.all_mips.clone());
+        let size = view.viewport.zw();
+        let dummy = resource_manager.depth_pyramid_dummy_texture.clone();
+        let pair = resource_manager
+            .depth_pyramids
+            .entry(view_entity)
+            .or_insert_with(|| DepthPyramidPair::new(&render_device, size));
+        if pair.size != size {
+            *pair = DepthPyramidPair::new(&render_device, size);
+        }
+        pair.current ^= 1;
+        let depth_pyramid = pair.view_pyramid(pair.current, &dummy);
+        let previous_depth_pyramid = pair.textures[pair.current ^ 1].create_view(&Default::default());
 
         let material_depth = TextureDescriptor {
             label: Some("meshlet_material_depth"),
@@ -1488,5 +1490,71 @@ pub fn prepare_meshlet_view_bind_groups(
             remap_1d_to_2d_dispatch,
             fill_counts,
         });
+    }
+}
+
+/// The two depth pyramids of one view, see [`ResourceManager::depth_pyramids`].
+struct DepthPyramidPair {
+    size: UVec2,
+    textures: [Texture; 2],
+    mip_count: u32,
+    /// The one written this frame.
+    current: usize,
+}
+
+impl DepthPyramidPair {
+    fn new(render_device: &RenderDevice, size: UVec2) -> Self {
+        // The size of the depth buffer rounded down to powers of two, like `ViewDepthPyramid`
+        let previous_power_of_two = |x: u32| 1u32 << (31 - x.max(1).leading_zeros());
+        let extent = Extent3d {
+            width: previous_power_of_two(size.x),
+            height: previous_power_of_two(size.y),
+            depth_or_array_layers: 1,
+        };
+        let mip_count = extent.max_mips(TextureDimension::D2);
+        let texture = || {
+            render_device.create_texture(&TextureDescriptor {
+                label: Some("meshlet_depth_pyramid"),
+                size: extent,
+                mip_level_count: mip_count,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::R32Float,
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        Self {
+            size,
+            textures: [texture(), texture()],
+            mip_count,
+            current: 0,
+        }
+    }
+
+    fn view_pyramid(&self, index: usize, dummy: &TextureView) -> ViewDepthPyramid {
+        let texture = &self.textures[index];
+        let mips = core::array::from_fn(|i| {
+            if (i as u32) < self.mip_count {
+                texture.create_view(&TextureViewDescriptor {
+                    label: Some("meshlet_depth_pyramid_texture_view"),
+                    format: Some(TextureFormat::R32Float),
+                    dimension: Some(TextureViewDimension::D2),
+                    usage: None,
+                    aspect: TextureAspect::All,
+                    base_mip_level: i as u32,
+                    mip_level_count: Some(1),
+                    base_array_layer: 0,
+                    array_layer_count: Some(1),
+                })
+            } else {
+                dummy.clone()
+            }
+        });
+        ViewDepthPyramid {
+            all_mips: texture.create_view(&Default::default()),
+            mips,
+            mip_count: self.mip_count,
+        }
     }
 }

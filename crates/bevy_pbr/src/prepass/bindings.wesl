@@ -9,4 +9,7 @@ struct PreviousViewUniforms {
 
 @group(0) @binding(2) var<uniform> previous_view_uniforms: PreviousViewUniforms;
 
+// The prepass view bind group has the globals at binding 1 (binding 11 in the main pass)
+@group(0) @binding(1) var<uniform> globals: bevy_render::globals::Globals;
+
 // Material bindings will be in @group(2)

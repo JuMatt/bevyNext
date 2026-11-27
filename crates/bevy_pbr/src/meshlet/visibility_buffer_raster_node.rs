@@ -387,6 +387,7 @@ fn first_cull(
     let immediates = [
         meshlet_view_resources.scene_cell_count,
         meshlet_view_resources.chunk_capacity,
+        meshlet_view_resources.rightmost_slot,
     ];
     let mut pass = cull_pass(
         "meshlet_first_instance_cull",
@@ -503,6 +504,7 @@ fn second_cull(
     let immediates = [
         meshlet_view_resources.scene_cell_count,
         meshlet_view_resources.chunk_capacity,
+        meshlet_view_resources.rightmost_slot,
     ];
     let mut pass = cull_pass(
         "meshlet_second_instance_cull",

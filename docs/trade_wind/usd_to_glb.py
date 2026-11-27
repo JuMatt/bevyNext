@@ -2,11 +2,29 @@
 
 Blender imports the instancer as a geometry-nodes point cloud that neither the glTF exporter
 nor Convert to Mesh realizes, so the instances are read from `usdcat` text and placed as
-linked copies of the prototype meshes."""
-import bpy, sys, re, subprocess
+linked copies of the prototype meshes.
+
+Usage: blender -b --python usd_to_glb.py -- in.usd out.glb [decimate_ratio] [--trunk R]
+An optional ratio below 1 decimates each prototype mesh (the twigs, with their leaves) once
+before it is instanced, so a tree of 20 million triangles can be brought to a size the
+meshlet builder bakes in memory. `--trunk R` decimates the meshes that are not instanced
+(the trunk and main limbs), which carry most of the bark triangles.
+
+Only the `st` UV set is kept (the leaf atlas and the bark tiling); meshes without one, like
+the trunk, get a box projection in metres (`BARK_TILE` metres per texture repeat), so the
+glTF can carry textured PBR materials."""
+import bpy, bmesh, sys, re, subprocess
 from mathutils import Matrix, Quaternion, Vector
 
-src, dst = sys.argv[sys.argv.index("--") + 1:]
+args = sys.argv[sys.argv.index("--") + 1:]
+trunk_ratio = 1.0
+if "--trunk" in args:
+    at = args.index("--trunk")
+    trunk_ratio = float(args[at + 1])
+    del args[at:at + 2]
+src, dst = args[0], args[1]
+ratio = float(args[2]) if len(args) > 2 else 1.0
+BARK_TILE = 1.2
 text = subprocess.run(["usdcat", src], capture_output=True, text=True).stdout
 block = text[text.index('def PointInstancer'):]
 
@@ -43,6 +61,65 @@ def meshes_under(obj):
     return out
 
 instancer = next(o for o in bpy.data.objects if o.type == 'POINTCLOUD')
+
+def decimate(m, r):
+    if m.data.users > 1:
+        m.data = m.data.copy()
+    for mod in list(m.modifiers):
+        m.modifiers.remove(mod)
+    mod = m.modifiers.new("decimate", 'DECIMATE')
+    mod.ratio = r
+    mod.use_collapse_triangulate = True
+    bpy.context.view_layer.objects.active = m
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+
+def keep_st(me):
+    for uv in list(me.uv_layers):
+        if uv.name != "st":
+            me.uv_layers.remove(uv)
+    if "st" in me.uv_layers:
+        me.uv_layers["st"].active = True
+        me.uv_layers["st"].active_render = True
+        return True
+    return False
+
+def box_uv(o):
+    """UVs from the face's dominant axis, in metres over BARK_TILE, v along the height."""
+    me = o.data
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    layer = bm.loops.layers.uv.new("st")
+    scale = o.matrix_world.to_scale()
+    for face in bm.faces:
+        n = face.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for loop in face.loops:
+            p = loop.vert.co
+            p = Vector((p.x * scale.x, p.y * scale.y, p.z * scale.z))
+            # USD trees are Z up in Blender: bark runs along Z
+            if az >= ax and az >= ay:
+                uv = (p.x, p.y)
+            elif ax >= ay:
+                uv = (p.y, p.z)
+            else:
+                uv = (p.x, p.z)
+            loop[layer].uv = (uv[0] / BARK_TILE, uv[1] / BARK_TILE)
+    bm.to_mesh(me)
+    bm.free()
+
+for o in [o for o in bpy.data.objects if o.type == 'MESH']:
+    is_prototype = any(o.name == m.name for name in proto_names for m in meshes_under(top_named(name)))
+    if not is_prototype and trunk_ratio < 1.0:
+        decimate(o, trunk_ratio)
+    if not keep_st(o.data):
+        box_uv(o)
+        keep_st(o.data)
+print("UVS kept; trunk decimated to", trunk_ratio)
+if ratio < 1.0:
+    for name in proto_names:
+        for m in meshes_under(top_named(name)):
+            decimate(m, ratio)
+    print("DECIMATED prototypes to", ratio)
 prototypes = []
 for name in proto_names:
     root = top_named(name)
@@ -72,5 +149,7 @@ for o in bpy.data.objects:
 
 polys = sum(len(o.data.polygons) for o in bpy.data.objects if o.type == 'MESH')
 print("PLACED", placed, "MESH POLYGONS", polys)
-bpy.ops.export_scene.gltf(filepath=dst, export_format='GLB', export_apply=False)
+bpy.ops.export_scene.gltf(
+    filepath=dst, export_format='GLB', export_apply=False, export_texcoords=True, export_normals=True
+)
 print("EXPORTED", dst)

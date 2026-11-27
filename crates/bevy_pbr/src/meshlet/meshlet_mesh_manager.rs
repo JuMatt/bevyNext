@@ -77,7 +77,7 @@ impl MeshletMeshManager {
             let base_meshlet_index = (meshlets_slice.start / size_of::<Meshlet>() as u64) as u32;
             let bvh_node_slice = self
                 .bvh_nodes
-                .queue_write(Arc::clone(&meshlet_mesh.bvh), base_meshlet_index);
+                .queue_write(bvh_with_coarsest_shortcut(&meshlet_mesh), base_meshlet_index);
             let meshlet_cull_data_slice = self
                 .meshlet_cull_data
                 .queue_write(Arc::clone(&meshlet_mesh.meshlet_cull_data), ());
@@ -158,4 +158,44 @@ pub fn perform_pending_meshlet_mesh_writes(
     meshlet_mesh_manager
         .meshlet_cull_data
         .perform_writes(&render_queue, &render_device);
+}
+
+/// The mesh's BVH with one node appended that lists its coarsest groups (those with no coarser
+/// level above them), each with the largest error of its own clusters and their group sphere.
+/// The root's `_padding[0]` gives that node's position from the root (0: none).
+///
+/// `cull_bvh` checks it when it reaches the root: if every coarsest group is already detailed
+/// enough for the instance's size on screen, it hands their clusters straight to cluster
+/// culling, which is what walking the whole hierarchy would have picked, without the walk
+/// (the "coarsest-level shortcut" of TRADE_WIND.md). Distant trees then cost one node test.
+fn bvh_with_coarsest_shortcut(mesh: &MeshletMesh) -> Arc<[BvhNode]> {
+    let mut groups = Vec::new();
+    for node in mesh.bvh.iter() {
+        for i in 0..8 {
+            let count = node.child_counts[i];
+            if count == u8::MAX || count == 0 || node.aabbs[i].error < f32::MAX {
+                continue;
+            }
+            let start = node.aabbs[i].child_offset as usize;
+            let clusters = &mesh.meshlet_cull_data[start..start + count as usize];
+            let mut entry = node.aabbs[i];
+            entry.error = clusters.iter().map(|c| c.aabb.error).fold(0.0, f32::max);
+            groups.push((entry, clusters[0].lod_group_sphere, count));
+        }
+    }
+    // `MESHLET_NO_SHORTCUT` turns it off, to compare
+    let disabled = std::env::var_os("MESHLET_NO_SHORTCUT").is_some();
+    if disabled || groups.is_empty() || groups.len() > 8 || mesh.bvh.is_empty() {
+        return Arc::clone(&mesh.bvh);
+    }
+    let mut nodes = mesh.bvh.to_vec();
+    let mut shortcut = BvhNode::default();
+    for (i, (entry, sphere, count)) in groups.into_iter().enumerate() {
+        shortcut.aabbs[i] = entry;
+        shortcut.lod_bounds[i] = sphere;
+        shortcut.child_counts[i] = count;
+    }
+    nodes[0]._padding[0] = nodes.len() as u32;
+    nodes.push(shortcut);
+    nodes.into()
 }

@@ -144,6 +144,11 @@ fn cull_instance_candidates(@builtin(global_invocation_id) global_invocation_id:
 fn push_bvh_root(instance_id: u32) {
     let root_node = meshlet_instance_bvh_root_nodes[instance_id];
     let id = atomicAdd(&meshlet_bvh_cull_count_write, 1u);
+    // Out of slots: drop the instance rather than write past the queue (see `cull_bvh`)
+    if id > constants.rightmost_slot {
+        atomicSub(&meshlet_bvh_cull_count_write, 1u);
+        return;
+    }
     meshlet_bvh_cull_queue[id] = InstancedOffset(instance_id, root_node);
     if ((id & 15u) == 0u) {
         atomicAdd(&meshlet_bvh_cull_dispatch.x, 1u);

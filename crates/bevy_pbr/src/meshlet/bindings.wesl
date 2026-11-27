@@ -97,7 +97,7 @@ struct MeshletCell {
 const MESHLET_CELL_CHUNK_SIZE = 128u;
 
 @if(MESHLET_INSTANCE_CULLING_PASS)
-struct Constants { scene_cell_count: u32, chunk_capacity: u32 }
+struct Constants { scene_cell_count: u32, chunk_capacity: u32, rightmost_slot: u32 }
 @if(MESHLET_INSTANCE_CULLING_PASS) {
 var<immediate> constants: Constants;
 

@@ -140,6 +140,11 @@ impl MeshletMesh {
         (clusters, triangles)
     }
 
+    /// The tight axis-aligned bounding box of the mesh, in mesh units.
+    pub fn aabb(&self) -> MeshletAabb {
+        self.aabb
+    }
+
     /// The number of clusters in this mesh, across every level of detail.
     pub fn cluster_count(&self) -> usize {
         self.meshlets.len()

@@ -67,6 +67,19 @@ Gates: the forest bench at or under 10 ms for vegetation; global illumination at
 This is the design Julien wants followed. It comes from a developer building a similar
 engine for the same kind of scene, and it matches the architecture in the ground rules.
 
+### Why no ray tracing, and what the contact's engine achieves
+
+- No hardware ray tracing. With geometry this dense, ray tracing is still an open research
+  problem and inefficient. At affordable ray counts it is temporally unstable unless it goes
+  through probes or surfels, and then the result is coarse again. Pixel-perfect shadows would
+  not make a visible difference.
+- Their numbers: about 100 fps (more in aerial views, less close to foliage, never under 70)
+  on an RTX 3080, targeting at least 70 fps at high settings; settings scale down a long way
+  for weaker hardware.
+- Their expected bottleneck is not shading but memory: VRAM, or SSD read speed, depending on
+  how much geometry stays resident and how much is streamed continuously. Plan streaming and
+  residency with that in mind (16 GB unified memory here).
+
 ### Shadows
 
 - High-resolution **virtual shadow maps**, plus **screen-space shadows** for anything
@@ -219,6 +232,115 @@ is untested with this fork.
    staggered. In between a cascade keeps its previous matrices and shadow-map layer, so
    static shadows stay exact; only the edges of its coverage lag. Changing the light's
    direction while cascades are stale is not handled (a frame or two of wrong shadows).
+
+12. **Meshlet prepass works** (`render/pbr_prepass.wesl`, `prepass/bindings.wesl`,
+    `meshlet/visibility_buffer_resolve.wesl`, `meshlet/material_shade_nodes.rs`). A depth or
+    normal prepass (needed by screen-space ambient occlusion) failed with meshlets: the meshlet
+    prepass read undeclared material `flags`/`uv_transform`, the wind code read `globals` at the
+    main pass's binding (11, the prepass has it at 1), and the prepass and deferred material
+    draws bound the material at group 2 instead of 3. Upstream has the last one too.
+13. **Stable material IDs** (`instance_manager.rs`). IDs were handed out again every frame in
+    the order pipeline preparation met materials, while cells' stored IDs are fixed a frame
+    late; IDs now stay with their material.
+14. **Owned depth pyramids** (`resource_manager.rs`). Two per view, used in turn, instead of
+    `TextureCache` textures whose previous-frame copy the cache could hand to someone else.
+15. **Software raster threshold 128 px** (`cull_clusters.wesl`, was 64). Foliage and grass
+    clusters are big boxes of tiny triangles; the hardware path runs 384 vertex invocations
+    per cluster whatever its triangle count. About 4 ms saved on the valley at 720p.
+16. **Normal mapping without UV gradients** (`visibility_buffer_resolve.wesl`). Degenerate UVs
+    (collapsed by simplification) gave a NaN tangent and garish pixels; a perpendicular
+    tangent is used instead.
+
+17. **Strict ordering of the meshlet passes** (`meshlet/mod.rs`). The `Core3d` sets are
+    chained weakly: systems whose ECS accesses do not conflict stay unordered, and render
+    passes depend on each other only through GPU textures the scheduler cannot see. With
+    screen-space ambient occlusion added, the executor reordered the meshlet passes against
+    the prepass from frame to frame and trees and flowers lost their shading on one frame in
+    three (they kept their depth: the clouds showed tree-shaped holes). The visibility raster
+    now runs strictly before the prepass set, the meshlet prepass strictly after Bevy's
+    prepasses, the meshlet main pass strictly after the prepass set. Any new render system
+    must order itself strictly against what it reads, not rely on the set chain. Upstream has
+    the same weak chain.
+
+18. **Bounded culling queues** (`cull_instances.wesl`, `cull_bvh.wesl`, `cull_clusters.wesl`).
+    Every queue write checks its index against `rightmost_slot`; past the end the counter is
+    taken back and the item dropped, so an overflowing frame loses distant geometry instead
+    of corrupting GPU memory. The instance cull pass gained `rightmost_slot` in its
+    immediates (12 bytes). Forcing overflow (2^19 slots on the valley) now renders cleanly.
+19. **Coarsest-level shortcut** (`meshlet_mesh_manager.rs`, `cull_bvh.wesl`). At upload each
+    mesh's BVH gets one extra node listing its coarsest groups (with the largest error of
+    their clusters); the root's `_padding[0]` points to it. When `cull_bvh` reaches a root
+    and every coarsest group is detailed enough, it queues their clusters directly and skips
+    the walk. Images are identical (diff 0). `MESHLET_NO_SHORTCUT=1` turns it off.
+20. **`MeshletMesh::aabb()`** and `MeshletAabb` are public, for proxies built from a mesh's
+    bounds.
+
+### Forest-patch proxies (HLOD), in the bench
+
+`HLOD=<m>` with `CELL=64`: each cell of trees gets a voxel canopy built from its trees' crowns
+(the bounding boxes of their leaves, as ellipsoids splatted into a 4 m grid, meshed by surface
+nets, filled from neighbouring cells so patches meet), drawn past that distance instead of the
+cell's instances; cells start hidden, so only near ones are extracted and uploaded. A coarser
+proxy per 4 x 4 cells (12 m voxels) exists behind `HLOD_BLOCKS=1`; it is off because thin
+forests vanish at that voxel size. Numbers at 720p (meadow scene, 500,000 trees): 27.8 ms
+without proxies, 14.9 ms with `HLOD=400`. 10 million medlars on 14.4 km2 (spacing 1.2 m):
+28.5 ms and 9 GB resident without proxies; 21 ms (`HLOD=100`) and 3.4 GB with. The cost left
+is near trees at full detail (the hardware raster path): proxies nearer than 100 m show.
+
+### The `tahiti` layout
+
+`LAYOUT=tahiti FLY=1`: the island at 1:1 from the 30 m elevation model in `~/Downloads/output_hh.tif`
+(Tahiti Nui and Iti, 67 x 54 km), converted by `docs/trade_wind/dem_to_raw.py` into
+`assets/trade_wind/tahiti/`. Code: `examples/3d/meshlet_forest/tahiti.rs`.
+
+- Ground: the model plus procedural detail below 30 m (fractal noise, stronger on steep
+  ground), beaches flattened at the shore.
+- Terrain: 348 chunks of 64 x 64 model cells; six levels from 7 m to 236 m quads by distance;
+  the two coarsest built for every chunk at start (0.1 s), finer ones on background threads.
+  Skirts hide level seams. Only near chunks could cast shadows, and none do (10 ms for little
+  visible gain).
+- Forest: past about 450 m it is the terrain: canopy bumps in the mesh and crowns drawn per
+  pixel by `assets/shaders/trade_wind_terrain_fragment.wesl` (cellular domes at 9 m and 27 m,
+  chosen by pixel footprint). Nearer, `trade_wind_terrain.wesl` sinks the canopy into the
+  forest floor and real trees stand, streamed in 64 m cells (the PBR oaks and saplings; the
+  medlars' 1.4 million-triangle bark cost 15 ms in shadows). Coconut palms are procedural
+  (`tahiti::palm_meshes`), in groves along the shore and on the coastal plain.
+- Sea: no bathymetry in the model, so depth is made up from the distance to the coast: a
+  lagoon to a fringing reef 400 to 1,200 m out, passes where a noise field says, then the
+  outer slope. `assets/shaders/trade_wind_ocean.wesl` colours by depth, breaks foam on the
+  reef crest and the shore, moves the surface with four wave trains and noise, lit by Bevy's
+  PBR with a Fresnel sky reflection.
+- Grass near the camera on open ground (not sand); flat cheap clouds (`CLOUD_STEPS=0`).
+- 720p: 12.8 ms on the coast among palms, 2.7 ms from the air over the lagoon.
+
+Still to do on the island: reef and lagoon from real data if a bathymetry source turns up,
+rivers, rock and cliff detail meshes, villages, cloud caps on the peaks, wave geometry near
+the camera, and the far-terrain proxies for the 10 million tree test on the island itself.
+
+### Open bugs (found 2026-11-26)
+
+- ~~Cluster slot overflow corrupts GPU memory~~: fixed by change 18. The valley still uses
+  2^23 slots so nothing is dropped.
+- **A 4 km terrain as one meshlet mesh** draws stray giant triangles (coarse clusters span
+  kilometres; quantization suspected). The valley terrain is an ordinary mesh.
+- **Meshlet material pipelines are cached per view key and material type**, not per material
+  key, so all `StandardMaterial`s share the variant compiled first.
+
+## The valley shot
+
+`LAYOUT=valley FLY=1` reproduces `../targets/target_valley_meadow.png` and is budgeted at
+720p under 33 ms (18 ms on 2026-11-27, with ambient occlusion) for a spatial upscale.
+Leaves are baked with crown shading (`Soup::shade_as_crown`: normals bent outward, and each
+triangle moved to one of 8 darker bands of its leaf atlas by its depth in the crown), the
+meadow has 320 blades per m2 to 120 m with buttercups at the grass tips, a summer haze
+(`HAZE`, 7 km), and cheap flat clouds. Trees are the four English
+oaks and beech, maple and aspen saplings converted with `docs/trade_wind/usd_to_glb.py` (UVs
+kept, twigs decimated 0.08 for oaks and 0.3 for saplings, trunk 0.15) into
+`assets/trade_wind/pbr/`, with CC0 Poly Haven bark and leaf textures from
+`docs/trade_wind/leaf_atlas.py`. Real trees grow only in a 30 m band along forest edges within
+300 m; deeper and farther forest is canopy-textured bumps on the terrain (a cheap HLOD). A
+Metal System Trace (`xcrun xctrace record --template 'Metal System Trace'`) gives per-pass GPU
+times; at 720p nearly all the cost is meshlet rasterisation (hardware vertex stage first).
 
 The builder logs one line per level at debug level:
 `RUST_LOG=warn,bevy_pbr::meshlet=debug,meshlet_forest=info`.

@@ -24,11 +24,19 @@
 //! | `SKY`         | 1       | With `LOOK`: Bevy's physical atmosphere for the sky and aerial perspective, instead of a flat colour and distance fog. |
 //! | `SKY_ENV_SIZE`| 0       | With `SKY`: side of the environment map the atmosphere lights the scene with. `0` = a constant sky-coloured ambient instead, 2.6 ms cheaper. |
 //! | `CLOUDS`      | 0.42    | With `LOOK`: coverage threshold of volumetric cumulus 1.8 km up (lower = more cloud). `0` = no clouds. |
-//! | `CLOUD_STEPS` | 16      | View-ray samples through the cloud slab. |
+//! | `CLOUD_STEPS` | 16 (`valley`: 0) | View-ray samples through the cloud slab. `0` = a cheap flat layer of soft clouds instead of the volume. |
 //! | `CLOUD_THICKNESS` | 1000 | Depth of the cloud slab in metres. |
 //! | `WIND`        | 1       | Wind strength (`MeshletWind`); trees, grass and flowers sway (`MeshletWindSway`). `0` = still. |
 //! | `FOG`         | 9000    | With `LOOK`: distance in metres at which haze hides most of the view. |
-//! | `LAYOUT`      | grid    | `grid` plants every grid point. `meadow` keeps a point with the probability of a forest-cover field, giving forest masses and open meadows; `TREES` then counts grid points, not trees, and grass thins under the canopy. |
+//! | `LAYOUT`      | grid    | `grid` plants every grid point. `meadow` keeps a point with the probability of a forest-cover field, giving forest masses and open meadows; `TREES` then counts grid points, not trees, and grass thins under the canopy. `valley` is one composed shot (`../targets/target_valley_meadow.png`): a meadow at the foot of a steep grassy slope, forest ahead and on the left, a forested hill 2 km away; it has its own terrain (`HILLS` is ignored), camera, and PBR-textured trees from `trade_wind/pbr` (see `docs/trade_wind/usd_to_glb.py` and `leaf_atlas.py`). Real trees stop about 300 m out; farther forest is canopy-coloured bumps on the terrain. |
+//! | `LAYOUT=tahiti` | - | The island of Tahiti at 1:1 from `assets/trade_wind/tahiti/height.r32` (`docs/trade_wind/dem_to_raw.py`): streamed terrain with procedural detail, made-up lagoon and reef, ocean, streamed trees and coconut palms, grass. See `examples/3d/meshlet_forest/tahiti.rs`. |
+//! | `HLOD`        | 0       | With `CELL`: metres past which a cell of trees is drawn as a voxel canopy (surface nets over the trees' crowns); cells past 4x that are drawn as one coarser canopy per 4 x 4 cells only with `HLOD_BLOCKS=1`. Distant cells start hidden, so memory follows what is near. Try 100. |
+//! | `SHRUB`       | none (`valley`: the beech, maple and aspen saplings) | Comma-separated asset paths of shrubs planted along forest edges and in a few meadow clumps. |
+//! | `FOV`         | 45 (`valley`: 55) | Vertical field of view in degrees. |
+//! | `SUN_YAW`, `SUN_PITCH` | per layout | Sun direction in degrees: yaw from the camera's starting view direction (`valley`), elevation above the horizon. |
+//! | `AO`          | 0 (`valley`: 1) | Screen-space ambient occlusion (visibility bitmask) on the sky ambient. `AO_RADIUS` (2) is its reach in metres. |
+//! | `TONEMAP`     | agx     | `agx`, `tony` (TonyMcMapface) or `aces`. |
+//! | `EV100`       | 13.5    | With `SKY`: camera exposure. |
 //! | `STAGES`      | all     | Comma-separated stage numbers to measure, e.g. `1,3`. The empty scene (0) always runs. |
 //! | `CASCADES`    | 4       | Sun shadow cascades. |
 //! | `SHADOW_DIST` | 600     | Distance in metres the sun's shadows reach. |
@@ -36,27 +44,37 @@
 //! | `CASCADE_EVERY` | 2     | Render the sun's cascades after the first every N frames, staggered (`ShadowCascadeUpdateInterval`). |
 //! | `TERRAIN_SHADOWS` | 1   | With `HILLS`: whether the terrain casts shadows. |
 //! | `HILLS`       | 0       | Height in metres of rolling hills under the forest. `0` = flat ground. |
-//! | `TERRAIN`     | clusters | With `HILLS`: `clusters` draws the hills as a meshlet mesh, so they hide the trees behind them; `mesh` draws an ordinary mesh, which hides nothing from meshlet culling. |
+//! | `TERRAIN`     | clusters (`valley`: mesh) | With `HILLS`: `clusters` draws the hills as a meshlet mesh, so they hide the trees behind them; `mesh` draws an ordinary mesh, which hides nothing from meshlet culling. The valley's 4 km terrain breaks as clusters (stray giant triangles that stall the GPU). |
 //! | `HEIGHT`      | 1080    | Window height in pixels, at 16:9. `720` shows what rendering at 720p for an upscaler would cost. |
 //! | `STAGE_SECS`  | 8       | Seconds measured per stage. |
 //! | `SETTLE_SECS` | 3       | Seconds ignored at the start of each stage. |
 //! | `WARMUP_SECS` | 6       | Seconds ignored at the start of the first two stages. |
 //! | `FLY`         | 0       | `1` = no bench: fly freely with the settings below. |
 //! | `FLY_PITCH`   | 0       | With `FLY`: degrees to tilt the starting view up. |
+//! | `VIEW_X`, `VIEW_Z`, `VIEW_HEIGHT`, `VIEW_YAW` | 12, 0, 2, 12 | With `valley`: camera position in metres, eye height above the ground, and degrees turned right from looking up the valley. |
 //! | `PIXEL_ERROR` | 1       | With `FLY`: detail error allowed on screen, in pixels. |
 //! | `SHADOW_ERROR`| 2       | With `FLY`: detail error allowed in shadows, in camera pixels (0 = off). |
 //! | `SHADOWS`     | 1       | With `FLY`: sun shadows on or off. |
 //! | `LEAVES`      | 1       | Plant the leaf meshes. `0` draws bare trees. |
 //! | `BACK_FACES`  | 0       | Bake leaf back faces instead of drawing leaves two-sided. |
-//! | `SLOTS_LOG2`  | 21      | log2 of `MeshletPlugin::cluster_buffer_slots`. |
-//! | `TREE`        | the four medlar variants | Comma-separated asset paths of the trees to plant; each tree picks one at random. |
+//! | `SLOTS_LOG2`  | 21 (`valley`: 23) | log2 of `MeshletPlugin::cluster_buffer_slots`. More clusters in view than slots makes the culling write outside its buffers: garbage geometry, black frames, frames ten times slower, and possibly a GPU timeout. |
+//! | `TREE`        | the four medlar variants (`valley`: the four English oaks) | Comma-separated asset paths of the trees to plant; each tree picks one at random. |
 //! | `TREE_SCALE`  | 1       | Scale applied to every tree. |
+//! | `FRAMES`      | 0       | With `FLY` and `SCREENSHOT`: also save the next N frames as `<path>_<k>.png`, to catch flicker. |
 //! | `SCREENSHOT`  | none    | Path prefix: saves `<prefix>_<stage>.png` as each stage starts measuring. With `FLY`: path of one still, saved after the warm-up, then the bench quits. |
 //! | `MAX_PARTS`   | all     | Bake only the first N parts (quick tests; uses its own cache). |
+
+#[path = "meshlet_forest/tahiti.rs"]
+mod tahiti;
 
 use bevy::platform::collections::HashMap;
 use bevy::{
     anti_alias::smaa::Smaa,
+    asset::RenderAssetUsages,
+    image::{
+        CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler,
+        ImageSamplerDescriptor, ImageType,
+    },
     camera::Exposure,
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     core_pipeline::tonemapping::Tonemapping,
@@ -68,14 +86,17 @@ use bevy::{
     },
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
-        MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin,
+        MeshletAabb, MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin,
         MeshletTwoSided, MeshletWind, MeshletWindSway,
         MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     },
-    pbr::{AtmosphereSettings, DistanceFog, FogFalloff},
+    pbr::{
+        AtmosphereSettings, DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion,
+        ScreenSpaceAmbientOcclusionQualityLevel,
+    },
     prelude::*,
     render::{
-        render_resource::AsBindGroup,
+        render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
         view::screenshot::{save_to_disk, Screenshot},
     },
     shader::ShaderRef,
@@ -90,8 +111,14 @@ use std::{
     time::Instant,
 };
 
+/// Scale of each leaf triangle about its centre at bake, to close decimated crowns.
+const LEAF_INFLATION: f32 = 1.0;
+
+/// Bands of darkening in the leaf atlases, along u (see `Soup::shade_as_crown`).
+const CROWN_BANDS: u32 = 8;
+
 /// Part of the cache file names. Bump it when the baking code changes what it produces.
-const BAKE_VERSION: &str = "voxel5";
+const BAKE_VERSION: &str = "voxel5crown4";
 
 /// One pass over the bench arc with fixed settings.
 struct Stage {
@@ -176,6 +203,8 @@ struct Config {
     terrain_shadows: bool,
     cascade_every: u32,
     meadow: bool,
+    /// The composed `valley` shot; also `meadow`.
+    valley: bool,
     fog: f32,
     grass_radius: f32,
     terrain_clusters: bool,
@@ -188,84 +217,164 @@ struct Config {
     fly: bool,
     back_faces: bool,
     leaves: bool,
+    /// Canopy trees first, then shrubs.
     tree_paths: Vec<String>,
+    /// How many of `tree_paths` are canopy trees; the rest are shrubs.
+    canopy_variants: usize,
     tree_scale: f32,
+    fov: f32,
+    sun_yaw: f32,
+    sun_pitch: f32,
     max_parts: usize,
     screenshot: Option<String>,
+    /// With `CELL`: distance in metres past which a cell of trees is drawn as one voxel
+    /// canopy proxy instead of its instances (0: never).
+    hlod: f32,
+    /// The `tahiti` layout's elevation model.
+    tahiti: Option<std::sync::Arc<tahiti::Dem>>,
 }
 
 impl Config {
     fn from_env() -> Self {
+        let layout = env_or("LAYOUT", "grid".to_string());
+        let valley = layout == "valley";
+        let island = layout == "tahiti";
+        let list = |name: &str, default: String| -> Vec<String> {
+            env_or(name, default)
+                .split(',')
+                .map(|path| path.trim().to_string())
+                .filter(|path| !path.is_empty())
+                .collect()
+        };
+        // The valley's trees come from `docs/trade_wind/usd_to_glb.py` with UVs kept, for
+        // their PBR textures
+        let folder = if valley || island { "trade_wind/pbr" } else { "trade_wind" };
+        let variants = |stem: &str| {
+            ["A", "B", "C", "D"]
+                .map(|v| format!("{folder}/{stem}_{v}.glb"))
+                .join(",")
+        };
+        let mut tree_paths = list(
+            "TREE",
+            variants(if valley || island {
+                "Tree_English_Oak_Forest_01"
+            } else {
+                "Tree_Japanese_Medlar_01"
+            }),
+        );
+        let canopy_variants = tree_paths.len();
+        tree_paths.extend(list(
+            "SHRUB",
+            if valley || island {
+                [
+                    variants("Tree_European_Beech_Saplings_01"),
+                    variants("Tree_Norway_Maple_Sapling_01"),
+                    variants("Tree_European_Aspen_Sapling_01"),
+                ]
+                .join(",")
+            } else {
+                String::new()
+            },
+        ));
         Self {
             trees: env_or("TREES", 2500),
-            spacing: env_or("SPACING", 8.0),
+            spacing: env_or("SPACING", if valley { 5.0 } else { 8.0 }),
             cell: env_or("CELL", 0.0),
             hills: env_or("HILLS", 0.0),
-            grass: env_or("GRASS", 0.0),
+            grass: env_or("GRASS", if valley { 320.0 } else if island { 200.0 } else { 0.0 }),
             look: env_or("LOOK", 1u8) != 0,
             sky: env_or("SKY", 1u8) != 0,
-            clouds: env_or("CLOUDS", 0.42),
-            cloud_steps: env_or("CLOUD_STEPS", 16),
-            cloud_thickness: env_or("CLOUD_THICKNESS", 1000.0),
+            clouds: env_or("CLOUDS", if valley { 0.56 } else { 0.42 }),
+            cloud_steps: env_or("CLOUD_STEPS", if valley || island { 0 } else { 16 }),
+            cloud_thickness: env_or("CLOUD_THICKNESS", if valley { 1500.0 } else { 1000.0 }),
             wind: env_or("WIND", 1.0),
             stages: std::env::var("STAGES").ok().map(|list| {
                 list.split(',')
                     .filter_map(|stage| stage.trim().parse().ok())
                     .collect()
             }),
-            cascades: env_or("CASCADES", 4),
-            shadow_distance: env_or("SHADOW_DIST", 600.0),
+            cascades: env_or("CASCADES", if valley || island { 2 } else { 4 }),
+            shadow_distance: env_or("SHADOW_DIST", if valley { 200.0 } else if island { 300.0 } else { 600.0 }),
             shadow_map: env_or("SHADOW_MAP", 2048),
             terrain_shadows: env_or("TERRAIN_SHADOWS", 1u8) != 0,
             cascade_every: env_or("CASCADE_EVERY", 2),
-            meadow: env_or("LAYOUT", "grid".to_string()) == "meadow",
+            meadow: layout == "meadow" || valley || island,
+            valley,
             fog: env_or("FOG", 9000.0),
-            grass_radius: env_or("GRASS_RADIUS", 200.0),
-            terrain_clusters: env_or("TERRAIN", "clusters".to_string()) != "mesh",
+            grass_radius: env_or("GRASS_RADIUS", if valley { 120.0 } else if island { 70.0 } else { 200.0 }),
+            // The valley's 4 km terrain as clusters breaks (coarse clusters kilometres across
+            // decode to stray giant triangles); it is a mesh, dense near the camera, instead
+            terrain_clusters: env_or("TERRAIN", if valley { "mesh" } else { "clusters" }.to_string())
+                != "mesh",
             churn: env_or("CHURN", 0),
             altitude: env_or("ALTITUDE", 60.0),
-            height: env_or("HEIGHT", 1080),
+            // The valley and the island are budgeted at 720p, for a spatial upscale to 1080p
+            height: env_or("HEIGHT", if valley || island { 720 } else { 1080 }),
             stage_secs: env_or("STAGE_SECS", 8.0),
             settle_secs: env_or("SETTLE_SECS", 3.0),
             warmup_secs: env_or("WARMUP_SECS", 6.0),
             fly: env_or("FLY", 0u8) != 0,
             back_faces: env_or("BACK_FACES", 0u8) != 0,
             leaves: env_or("LEAVES", 1u8) != 0,
-            tree_paths: env_or(
-                "TREE",
-                ["A", "B", "C", "D"]
-                    .map(|v| format!("trade_wind/Tree_Japanese_Medlar_01_{v}.glb"))
-                    .join(","),
-            )
-            .split(',')
-            .map(|path| path.trim().to_string())
-            .filter(|path| !path.is_empty())
-            .collect(),
-            tree_scale: env_or("TREE_SCALE", 1.0),
+            tree_paths,
+            canopy_variants,
+            tree_scale: env_or("TREE_SCALE", if valley { 1.45 } else { 1.0 }),
+            fov: env_or("FOV", if valley { 46.0 } else { 45.0 }),
+            sun_yaw: env_or("SUN_YAW", if valley { 150.0 } else if island { 200.0 } else { f32::NAN }),
+            sun_pitch: env_or("SUN_PITCH", if valley { 52.0 } else if island { 48.0 } else { f32::NAN }),
             max_parts: env_or("MAX_PARTS", usize::MAX),
             screenshot: std::env::var("SCREENSHOT").ok(),
+            hlod: env_or("HLOD", 0.0),
+            tahiti: island.then(|| std::sync::Arc::new(tahiti::Dem::load())),
         }
     }
 
     /// Ground height in metres at `x`, `z`: a few octaves of crossed waves, rotated against
     /// each other so no ridge lines up with the planting grid. Between 0 and `HILLS`.
     fn ground_height(&self, x: f32, z: f32) -> f32 {
+        if let Some(dem) = &self.tahiti {
+            return dem.ground(x, z);
+        }
+        if self.valley {
+            return self.valley_height(x, z);
+        }
         if self.hills <= 0.0 {
             return 0.0;
         }
-        let (mut sum, mut amplitude, mut total, mut wavelength) = (0.0, 1.0, 0.0, 500.0);
-        for octave in 0..4 {
-            let (sin, cos) = (octave as f32 * 1.1 + 0.3).sin_cos();
-            let u = x * cos - z * sin;
-            let v = x * sin + z * cos;
-            sum += amplitude
-                * (u / wavelength * TAU + octave as f32 * 1.7).sin()
-                * (v / (wavelength * 1.3) * TAU + octave as f32 * 0.9).cos();
-            total += amplitude;
-            amplitude *= 0.45;
-            wavelength /= 2.1;
-        }
-        self.hills * 0.5 * (sum / total + 1.0)
+        self.hills * rolling(x, z, 500.0)
+    }
+
+    /// Whether there is terrain to draw rather than a flat plane.
+    fn has_terrain(&self) -> bool {
+        self.valley || self.hills > 0.0 || self.tahiti.is_some()
+    }
+
+    /// Height of the steep grassy slope on the right of the `valley` shot, which also carries
+    /// the forest along its crest.
+    fn valley_slope(&self, x: f32, z: f32) -> f32 {
+        // The slope runs away from the camera, turned a little to the right of its view
+        let (sin, cos) = VALLEY_SLOPE_ANGLE.to_radians().sin_cos();
+        let across = x * cos + z * sin;
+        let wobble = 6.0 * (z / 90.0).sin() + 3.0 * (z / 37.0 + 1.0).sin();
+        let t = ((across + wobble - 2.0) / 90.0).clamp(0.0, 1.0);
+        // Concave foot, steepest in the middle, rounded crest, then a gentle climb
+        46.0 * t * t * (3.0 - 2.0 * t) + 0.15 * (across - 92.0).max(0.0)
+    }
+
+    /// The `valley` shot's terrain: a meadow floor at the foot of the right-hand slope, a
+    /// hillside rising on the left, a rounded hill 2 km ahead, and small undulations.
+    fn valley_height(&self, x: f32, z: f32) -> f32 {
+        let smooth = |a: f32, b: f32, v: f32| {
+            let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let left = 95.0 * smooth(110.0, 420.0, -x - 0.4 * z);
+        let hill = 170.0 * (-(Vec2::new(x - 60.0, z + 2000.0).length() / 700.0).powi(2)).exp();
+        // The meadow falls away ahead of the camera into the valley bottom, so the forest
+        // beyond sits below eye level
+        let fall = -9.0 * smooth(0.0, 260.0, -z);
+        let bumps = 5.0 * rolling(x, z, 140.0);
+        self.valley_slope(x, z) + left + hill + fall + bumps
     }
 
     /// Fraction of the ground covered by forest at `x`, `z`, from 0 (meadow) to 1 (closed
@@ -274,6 +383,33 @@ impl Config {
         if !self.meadow {
             return 1.0;
         }
+        if let Some(dem) = &self.tahiti {
+            return dem.forest_cover(x, z);
+        }
+        if self.valley {
+            return self.valley_cover(x, z);
+        }
+        (self.cover_noise(x, z) * 5.0 + 0.5).clamp(0.0, 1.0)
+    }
+
+    /// Forest cover of the `valley` shot: open meadow on the valley floor and the lower right
+    /// slope; forest ahead beyond about 170 m, on the left hillside, along the slope's crest and
+    /// behind the camera, with ragged edges.
+    fn valley_cover(&self, x: f32, z: f32) -> f32 {
+        let smooth = |a: f32, b: f32, v: f32| {
+            let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let ragged = self.cover_noise(x * 3.0, z * 3.0) * 60.0;
+        let ahead = smooth(100.0, 125.0, -z + ragged * 0.6);
+        let left = smooth(85.0, 110.0, -x - 0.35 * z + ragged * 0.6);
+        let crest = smooth(30.0, 38.0, self.valley_slope(x, z) + ragged * 0.15);
+        let behind = smooth(70.0, 100.0, z + ragged);
+        ahead.max(left).max(crest).max(behind)
+    }
+
+    /// Smooth noise around 0 (about -0.5 to 0.5) that shapes forest edges.
+    fn cover_noise(&self, x: f32, z: f32) -> f32 {
         let (mut sum, mut amplitude, mut total, mut wavelength) = (0.0, 1.0, 0.0, 700.0);
         for octave in 0..4 {
             let (sin, cos) = (octave as f32 * 2.3 + 1.1).sin_cos();
@@ -286,14 +422,86 @@ impl Config {
             amplitude *= 0.5;
             wavelength /= 2.3;
         }
-        // About half the land under forest, with edges a few tens of metres wide
-        let t = (sum / total) * 5.0 + 0.5;
-        t.clamp(0.0, 1.0)
+        sum / total
     }
 
     /// Half the side of the square the forest covers, in metres.
     fn half_extent(&self) -> f32 {
+        if self.valley {
+            return VALLEY_PLANTED.1.x.max(-VALLEY_PLANTED.0.x).max(-VALLEY_PLANTED.0.y);
+        }
         (self.trees.max(1) as f32).sqrt().ceil() * self.spacing * 0.5
+    }
+
+    /// The rectangle trees are planted in (min and max corners in x, z), with how many grid
+    /// points `step` apart fill it per row, and how many in all.
+    fn planting_grid(&self, step: f32) -> (Vec2, Vec2, usize, usize) {
+        if self.valley {
+            let (min, max) = (VALLEY_PLANTED.0, VALLEY_PLANTED.1);
+            let size = max - min;
+            let cols = (size.x / step).ceil() as usize;
+            let rows = (size.y / step).ceil() as usize;
+            return (min, max, cols, cols * rows);
+        }
+        let half = self.half_extent();
+        let count = if step == self.spacing {
+            self.trees
+        } else {
+            ((half * 2.0 / step).ceil() as usize).pow(2)
+        };
+        let side = (count as f32).sqrt().ceil() as usize;
+        (Vec2::splat(-half), Vec2::splat(half), side, count)
+    }
+
+    /// Side of the terrain square in metres.
+    fn ground_size(&self) -> f32 {
+        if self.valley {
+            VALLEY_GROUND
+        } else {
+            self.half_extent() * 2.0 + 400.0
+        }
+    }
+
+    /// In the `valley`, height the forest's canopy adds to the terrain where no tree is
+    /// planted: far forest is drawn as bumpy ground the colour of treetops.
+    fn far_canopy(&self, x: f32, z: f32) -> f32 {
+        if !self.valley {
+            return 0.0;
+        }
+        let (min, max) = VALLEY_PLANTED;
+        // Distance outside the planted rectangle, so the fake canopy starts past the trees
+        let outside = Vec2::new(
+            (min.x - x).max(x - max.x).max(0.0),
+            (min.y - z).max(z - max.y).max(0.0),
+        )
+        .length();
+        let ramp = (outside / 40.0).clamp(0.0, 1.0).max(self.valley_interior(x, z));
+        let cover = self.valley_cover(x, z);
+        // Single crowns over rounder bulges of a few trees
+        let bumps = 0.55 + 0.3 * crowns(x, z, 11.0) + 0.25 * crowns(x + 7.0, z - 3.0, 37.0);
+        VALLEY_CANOPY_HEIGHT * ramp * cover * bumps
+    }
+
+    /// In the `valley`, how deep inside a closed forest `x`, `z` is, from 0 (within
+    /// `VALLEY_EDGE_BAND` of an edge, or near the camera) to 1. Trees are planted only along the
+    /// edges; deeper in, the forest is canopy-coloured bumps on the terrain ([`Self::far_canopy`])
+    /// that the edge trees hide all but the top of: a coarse stand-in for the whole stand, so
+    /// the renderer does not walk and overdraw hundreds of hidden crowns.
+    fn valley_interior(&self, x: f32, z: f32) -> f32 {
+        if !self.valley {
+            return 0.0;
+        }
+        let near_camera = Vec2::new(x - 12.0, z).length();
+        if near_camera < 60.0 {
+            return 0.0;
+        }
+        let mut least = self.valley_cover(x, z);
+        for k in 0..8 {
+            let (sin, cos) = (k as f32 * TAU / 8.0).sin_cos();
+            least = least.min(self.valley_cover(x + cos * VALLEY_EDGE_BAND, z + sin * VALLEY_EDGE_BAND));
+        }
+        let t = ((least - 0.9) / 0.09).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t) * ((near_camera - 60.0) / 40.0).clamp(0.0, 1.0)
     }
 
     fn cache_path(&self, part: &str) -> PathBuf {
@@ -323,12 +531,62 @@ impl Config {
     }
 }
 
+/// Rolling ground from 0 to 1: a few octaves of crossed waves, rotated against each other so
+/// no ridge lines up with the planting grid. `wavelength` is the largest one in metres.
+fn rolling(x: f32, z: f32, wavelength: f32) -> f32 {
+    let (mut sum, mut amplitude, mut total, mut wavelength) = (0.0, 1.0, 0.0, wavelength);
+    for octave in 0..4 {
+        let (sin, cos) = (octave as f32 * 1.1 + 0.3).sin_cos();
+        let u = x * cos - z * sin;
+        let v = x * sin + z * cos;
+        sum += amplitude
+            * (u / wavelength * TAU + octave as f32 * 1.7).sin()
+            * (v / (wavelength * 1.3) * TAU + octave as f32 * 0.9).cos();
+        total += amplitude;
+        amplitude *= 0.45;
+        wavelength /= 2.1;
+    }
+    0.5 * (sum / total + 1.0)
+}
+
+/// Angle in degrees between the camera's view in the `valley` shot and the line the right-hand
+/// slope runs along.
+const VALLEY_SLOPE_ANGLE: f32 = 14.0;
+
+/// Corners (x, z) of the rectangle the `valley` plants real trees in; forest beyond it is
+/// drawn as canopy-coloured bumps on the terrain ([`Config::far_canopy`]).
+const VALLEY_PLANTED: (Vec2, Vec2) = (Vec2::new(-300.0, -320.0), Vec2::new(200.0, 30.0));
+
+/// Side in metres of the `valley` terrain, wide enough for the hill 2 km ahead.
+const VALLEY_GROUND: f32 = 4000.0;
+
+/// Depth in metres of the band of real trees along the `valley`'s forest edges.
+const VALLEY_EDGE_BAND: f32 = 30.0;
+
+/// Height in metres of the fake far canopy at its tallest.
+const VALLEY_CANOPY_HEIGHT: f32 = 22.0;
+
 /// The two halves of a tree. Leaves get their own mesh so they can have their own material
 /// and be drawn two-sided.
 #[derive(Resource)]
 struct TreeMeshes {
     /// Bark and leaves of each tree in `TREE`.
     variants: Vec<(Handle<MeshletMesh>, Handle<MeshletMesh>)>,
+    /// The bounding box of each variant's leaves, in tree units: its crown.
+    crowns: Vec<MeshletAabb>,
+}
+
+type TreeVariant = (Handle<MeshletMesh>, Handle<MeshletMesh>, MeshletAabb);
+
+impl TreeMeshes {
+    fn new(done: Vec<Option<TreeVariant>>) -> Self {
+        let (variants, crowns) = done
+            .into_iter()
+            .flatten()
+            .map(|(bark, leaves, crown)| ((bark, leaves), crown))
+            .unzip();
+        Self { variants, crowns }
+    }
 }
 
 #[derive(Resource)]
@@ -336,7 +594,7 @@ enum Phase {
     /// Trees whose glTF is loading to be baked, by index in `TREE`, and the trees ready so far.
     Baking {
         pending: Vec<(usize, Handle<Gltf>)>,
-        done: Vec<Option<(Handle<MeshletMesh>, Handle<MeshletMesh>)>>,
+        done: Vec<Option<TreeVariant>>,
     },
     Ready,
 }
@@ -360,7 +618,10 @@ struct BenchCamera;
 fn main() {
     let config = Config::from_env();
     let wind = config.wind;
-    let slots_log2: u32 = env_or("SLOTS_LOG2", 21).min(25);
+    // More clusters in view than slots makes the culling write outside its buffers, which
+    // corrupts other GPU memory (garbage vertices, black frames, stalls); the valley at 1080p
+    // needs more than 2^22
+    let slots_log2: u32 = env_or("SLOTS_LOG2", if config.valley || config.tahiti.is_some() { 23 } else { 21 }).min(25);
     let resolution = WindowResolution::new(config.height * 16 / 9, config.height)
         .with_scale_factor_override(1.0);
 
@@ -416,8 +677,10 @@ fn main() {
             },
             FreeCameraPlugin,
             MaterialPlugin::<CloudMaterial>::default(),
+            MaterialPlugin::<tahiti::OceanMaterial>::default(),
+            MaterialPlugin::<tahiti::TerrainMaterial>::default(),
         ))
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, cpu_light_clustering))
         .add_systems(
             Update,
             (
@@ -427,10 +690,22 @@ fn main() {
                 churn_cells,
                 stream_grass,
                 follow_clouds,
+                update_hlod,
+                tahiti::stream_terrain,
+                tahiti::stream_trees,
             )
                 .chain(),
         )
         .run();
+}
+
+/// The bench has no point, spot or rect lights, probes or decals to cluster. GPU clustering
+/// read back a garbage index-list size (2^31) and crashed allocating it in the 500,000 instance
+/// valley scene, so it is turned off.
+fn cpu_light_clustering(settings: Option<ResMut<bevy::light::cluster::GlobalClusterSettings>>) {
+    if let Some(mut settings) = settings {
+        settings.gpu_clustering = None;
+    }
 }
 
 fn setup(
@@ -440,8 +715,11 @@ fn setup(
     mut meshlets: ResMut<Assets<MeshletMesh>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     mut scattering_media: ResMut<Assets<ScatteringMedium>>,
     mut cloud_materials: ResMut<Assets<CloudMaterial>>,
+    mut ocean_materials: ResMut<Assets<tahiti::OceanMaterial>>,
+    mut terrain_materials: ResMut<Assets<tahiti::TerrainMaterial>>,
 ) {
     let half = config.half_extent();
     if config.look && config.sky {
@@ -450,25 +728,69 @@ fn setup(
         ));
     }
 
-    let mut camera = commands.spawn((
-        Camera3d::default(),
-        Msaa::Off,
-        Projection::Perspective(PerspectiveProjection {
-            far: 20_000.0,
-            ..default()
-        }),
+    // The valley shot stands in the meadow at eye height, looking up the valley
+    let start = if let Some(dem) = &config.tahiti {
+        // On the coast west of Papeete, among the palms, looking up at the island's peaks.
+        // `VIEW_X=-23000 VIEW_Z=-21400 VIEW_HEIGHT=450 VIEW_YAW=137 FLY_PITCH=-6` looks at
+        // the lagoon and reef from the air
+        let (x, z) = (env_or("VIEW_X", -20_900.0_f32), env_or("VIEW_Z", -19_900.0_f32));
+        let eye = env_or("VIEW_HEIGHT", 6.0_f32);
+        let yaw = env_or("VIEW_YAW", 165.0_f32).to_radians();
+        Transform::from_xyz(x, dem.ground(x, z).max(0.0) + eye, z)
+            .looking_to(Vec3::new(yaw.sin(), 0.0, -yaw.cos()), Vec3::Y)
+            .with_rotation_local_x(env_or("FLY_PITCH", 4.0_f32).to_radians())
+    } else if config.valley {
+        let (x, z) = (env_or("VIEW_X", 12.0_f32), env_or("VIEW_Z", 0.0_f32));
+        let eye = env_or("VIEW_HEIGHT", 2.0_f32);
+        // Positive yaw turns the view right, towards the slope
+        let yaw = env_or("VIEW_YAW", 12.0_f32).to_radians();
+        Transform::from_xyz(x, config.ground_height(x, z) + eye, z)
+            .looking_to(Vec3::new(yaw.sin(), 0.0, -yaw.cos()), Vec3::Y)
+            .with_rotation_local_x(env_or("FLY_PITCH", 3.0_f32).to_radians())
+    } else {
         Transform::from_xyz(
             half * 0.6,
             config.ground_height(half * 0.6, half * 0.6) + config.altitude,
             half * 0.6,
         )
         .looking_at(Vec3::new(0.0, 0.0, 0.0), Vec3::Y)
-        .with_rotation_local_x(env_or("FLY_PITCH", 0.0_f32).to_radians()),
+        .with_rotation_local_x(env_or("FLY_PITCH", 0.0_f32).to_radians())
+    };
+    let default_tonemap = if config.valley || config.tahiti.is_some() { "tony" } else { "agx" };
+    let tonemapping = match env_or("TONEMAP", default_tonemap.to_string()).as_str() {
+        "tony" => Tonemapping::TonyMcMapface,
+        "aces" => Tonemapping::AcesFitted,
+        _ => Tonemapping::AgX,
+    };
+    let mut camera = commands.spawn((
+        Camera3d::default(),
+        Msaa::Off,
+        Projection::Perspective(PerspectiveProjection {
+            fov: config.fov.to_radians(),
+            far: if config.tahiti.is_some() { 120_000.0 } else { 20_000.0 },
+            ..default()
+        }),
+        start,
     ));
+    // The valley's summer haze: the atmosphere alone barely tints a hill 2 km away
+    if config.valley && config.look {
+        camera.insert(DistanceFog {
+            color: Color::srgba(0.62, 0.72, 0.84, 1.0),
+            directional_light_color: Color::srgba(1.0, 0.95, 0.85, 0.4),
+            directional_light_exponent: 16.0,
+            falloff: FogFalloff::from_visibility_colors(
+                env_or("HAZE", 7000.0),
+                Color::srgb(0.30, 0.22, 0.14),
+                Color::srgb(0.45, 0.55, 0.70),
+            ),
+        });
+    }
     if config.look && config.sky {
         camera.insert((
-            Exposure { ev100: 13.5 },
-            Tonemapping::AgX,
+            Exposure {
+                ev100: env_or("EV100", 13.5),
+            },
+            tonemapping,
             Smaa::default(),
             // Lighter than the defaults: these are rebuilt every frame and the sky changes
             // slowly at this scale
@@ -490,7 +812,7 @@ fn setup(
     } else if config.look {
         camera.insert((
             Exposure::SUNLIGHT,
-            Tonemapping::AgX,
+            tonemapping,
             Smaa::default(),
             DistanceFog {
                 color: Color::srgb(0.72, 0.80, 0.88),
@@ -500,10 +822,22 @@ fn setup(
             },
         ));
     }
-    if config.fly {
-        camera.insert(FreeCamera::default());
-    } else {
+    // Ambient occlusion: Bevy's screen-space pass is a visibility bitmask per pixel, the near
+    // field of the design in TRADE_WIND.md. It darkens the sky ambient inside crowns, under
+    // shrubs and between grass blades
+    if env_or("AO", if config.valley { 1u8 } else { 0 }) != 0 {
+        camera.insert(ScreenSpaceAmbientOcclusion {
+            quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Medium,
+            radius: env_or("AO_RADIUS", 2.0),
+            ..default()
+        });
+    }
+    // A still is taken from the scripted view: no controller, so a mouse moving over the
+    // window cannot turn it
+    if !config.fly {
         camera.insert(BenchCamera);
+    } else if config.screenshot.is_none() {
+        camera.insert(FreeCamera::default());
     }
 
     commands.spawn((
@@ -525,11 +859,11 @@ fn setup(
         .build(),
         ShadowCascadeUpdateInterval(config.cascade_every),
         SunDisk::EARTH,
-        Transform::from_rotation(sun_rotation()),
+        Transform::from_rotation(sun_rotation(&config)),
     ));
 
     if config.look && config.clouds > 0.0 {
-        let towards_sun = sun_rotation() * Vec3::Z;
+        let towards_sun = sun_rotation(&config) * Vec3::Z;
         commands.spawn((
             Mesh3d(meshes.add(Plane3d::new(
                 Vec3::NEG_Y,
@@ -537,7 +871,7 @@ fn setup(
             ))),
             MeshMaterial3d(cloud_materials.add(CloudMaterial {
                 params: Vec4::new(config.clouds, 0.12, 6.0, 2.0),
-                sun: towards_sun.extend(1.0),
+                sun: towards_sun.extend(if config.valley { 1.35 } else { 1.0 }),
                 slab: Vec4::new(
                     CLOUD_ALTITUDE,
                     config.cloud_thickness,
@@ -551,9 +885,18 @@ fn setup(
         ));
     }
 
-    let ground = half * 2.0 + 400.0;
+    let ground = config.ground_size();
+    let ground_texture = config
+        .valley
+        .then(|| images.add(valley_ground_texture(&config, ground)));
     let ground_material = MeshMaterial3d(materials.add(StandardMaterial {
-        base_color: if config.look {
+        base_color_texture: ground_texture,
+        base_color: if config.valley {
+            Color::WHITE
+        } else if false {
+            // The colour of the grass seen from afar, so the meadow carries on past the grass
+            Color::srgb(0.20, 0.36, 0.05)
+        } else if config.look {
             Color::srgb(0.12, 0.25, 0.04)
         } else {
             Color::srgb(0.20, 0.26, 0.12)
@@ -561,7 +904,19 @@ fn setup(
         perceptual_roughness: 1.0,
         ..default()
     }));
-    if config.hills <= 0.0 {
+    if let Some(dem) = &config.tahiti {
+        let _ = ground_material;
+        let canopy = images_canopy(&mut images);
+        tahiti::spawn(
+            &mut commands,
+            dem.clone(),
+            &mut meshes,
+            &mut terrain_materials,
+            &mut images,
+            &mut ocean_materials,
+            canopy,
+        );
+    } else if !config.has_terrain() {
         commands.spawn((
             Mesh3d(meshes.add(Plane3d::default().mesh().size(ground, ground))),
             ground_material,
@@ -585,25 +940,44 @@ fn setup(
     }
 
     if config.grass > 0.0 {
+        // Blade colours come from a texture (a column per blade colour, root to tip down the
+        // rows); the materials only tint whole patches a little
+        let blade_colours = images.add(grass_colour_texture());
+        // The valley's meadow is a little more muted than the blade colours
+        let muted = if config.valley { (1.12, 1.08, 0.9) } else { (1.0, 1.0, 1.0) };
+        let shades = [(1.0, 1.0, 1.0), (1.06, 1.04, 0.9), (0.86, 0.9, 0.92)]
+            .map(|(r, g, b)| (r * muted.0, g * muted.1, b * muted.2));
+        let shade_materials = shades
+            .map(|(r, g, b)| {
+                materials.add(StandardMaterial {
+                    base_color: Color::srgb(r, g, b),
+                    base_color_texture: Some(blade_colours.clone()),
+                    perceptual_roughness: 0.85,
+                    reflectance: 0.35,
+                    diffuse_transmission: 0.3,
+                    ..default()
+                })
+            })
+            .to_vec();
         let mut material = |(r, g, b): (f32, f32, f32), roughness: f32| {
             materials.add(StandardMaterial {
                 base_color: Color::srgb(r, g, b),
                 perceptual_roughness: roughness,
                 reflectance: 0.35,
+                diffuse_transmission: 0.3,
                 ..default()
             })
         };
-        let shades = [(0.16, 0.38, 0.04), (0.24, 0.46, 0.06), (0.12, 0.30, 0.04)];
         let (grass_mesh, stems, heads) = grass_meshlet_meshes(&config);
         commands.insert_resource(GrassAssets {
             patch: meshlets.add(grass_mesh),
-            materials: shades.map(|shade| material(shade, 0.9)).to_vec(),
+            materials: shade_materials,
             flower_stems: meshlets.add(stems),
             flower_heads: meshlets.add(heads),
             stem_material: material((0.12, 0.30, 0.04), 0.9),
             head_materials: vec![
-                material((0.95, 0.78, 0.18), 0.6),
-                material((0.92, 0.92, 0.82), 0.6),
+                material((1.0, 0.80, 0.18), 0.6),
+                material((0.94, 0.92, 0.70), 0.6),
             ],
         });
     }
@@ -620,7 +994,8 @@ fn setup(
         if let (Some(bark), Some(leaves)) = (bark, leaves) {
             info!("Loaded the cached meshlet meshes of {tree}.");
             report_tree(&bark, &leaves);
-            done.push(Some((meshlets.add(bark), meshlets.add(leaves))));
+            let crown = leaves.aabb();
+            done.push(Some((meshlets.add(bark), meshlets.add(leaves), crown)));
         } else {
             info!("No meshlet cache yet for {tree}, loading it to bake it.");
             pending.push((index, asset_server.load(tree.clone())));
@@ -628,9 +1003,7 @@ fn setup(
         }
     }
     if pending.is_empty() {
-        commands.insert_resource(TreeMeshes {
-            variants: done.into_iter().flatten().collect(),
-        });
+        commands.insert_resource(TreeMeshes::new(done));
         commands.insert_resource(Phase::Ready);
     } else {
         commands.insert_resource(Phase::Baking { pending, done });
@@ -689,6 +1062,53 @@ impl Soup {
                 self.indices.extend([base + a, base + b, base + c]);
             }
         }
+    }
+
+    /// Shades a tree's leaves as one crown: normals are bent towards the direction out from
+    /// the crown's centre, so the crown lights like a rounded volume (lit top and sides, dark
+    /// underside), and each leaf triangle moves to one of `CROWN_BANDS` darker bands of the
+    /// leaf atlas (along u) by how deep and low it sits in the crown, which bakes the crown's
+    /// occlusion into the texture (cluster meshes carry no vertex colours). Triangles get their
+    /// own vertices so that none spans two bands.
+    fn shade_as_crown(self) -> Self {
+        if self.positions.is_empty() {
+            return self;
+        }
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for p in &self.positions {
+            lo = lo.min(Vec3::from(*p));
+            hi = hi.max(Vec3::from(*p));
+        }
+        let centre = (lo + hi) * 0.5;
+        let radii = ((hi - lo) * 0.5).max(Vec3::splat(0.05));
+        let last_band = (CROWN_BANDS - 1) as f32;
+        let mut out = Soup::default();
+        for triangle in self.indices.chunks_exact(3) {
+            let corners = [triangle[0], triangle[1], triangle[2]].map(|i| Vec3::from(self.positions[i as usize]));
+            let centroid = (corners[0] + corners[1] + corners[2]) / 3.0;
+            let depth = ((centroid - centre) / radii).length();
+            let height = (centroid.y - lo.y) / (hi.y - lo.y).max(0.01);
+            let t = ((depth - 0.25) / 0.7).clamp(0.0, 1.0);
+            let open = (0.3 + 0.7 * t * t * (3.0 - 2.0 * t)) * (0.7 + 0.3 * height);
+            let band = ((1.0 - open) * last_band).round().clamp(0.0, last_band);
+            for &i in triangle {
+                let i = i as usize;
+                // Leaves a little larger than modelled: decimated crowns would show holes
+                let p = centroid + (Vec3::from(self.positions[i]) - centroid) * LEAF_INFLATION;
+                let outward = ((p - centre) / radii).normalize_or(Vec3::Y);
+                let mut normal = Vec3::from(self.normals[i]);
+                if normal.dot(outward) < 0.0 {
+                    normal = -normal;
+                }
+                let bent = normal.lerp(outward, 0.55).normalize_or(outward);
+                let [u, v] = self.uvs[i];
+                out.indices.push(out.positions.len() as u32);
+                out.positions.push(p.to_array());
+                out.normals.push(bent.to_array());
+                out.uvs.push([(u.clamp(0.0, 1.0) + band) / CROWN_BANDS as f32, v]);
+            }
+        }
+        out
     }
 
     fn into_mesh(self) -> Mesh {
@@ -830,18 +1250,17 @@ fn bake_when_loaded(
         meshlet_mesh
     };
     let bark = bake("bark", bark);
-    let leaves = bake("leaves", leaves);
+    let leaves = bake("leaves", leaves.shade_as_crown());
     report_tree(&bark, &leaves);
 
     let Phase::Baking { pending, done } = &mut *phase else {
         unreachable!();
     };
     pending.retain(|(i, _)| *i != index);
-    done[index] = Some((meshlets.add(bark), meshlets.add(leaves)));
+    let crown = leaves.aabb();
+    done[index] = Some((meshlets.add(bark), meshlets.add(leaves), crown));
     if pending.is_empty() {
-        commands.insert_resource(TreeMeshes {
-            variants: core::mem::take(done).into_iter().flatten().collect(),
-        });
+        commands.insert_resource(TreeMeshes::new(core::mem::take(done)));
         *phase = Phase::Ready;
     }
 }
@@ -872,6 +1291,27 @@ fn report_tree(bark: &MeshletMesh, leaves: &MeshletMesh) {
 }
 
 /// Small deterministic hash, so every run plants the same forest.
+/// Tree crowns seen from afar, from 0 (gap between crowns) to 1 (top of a crown): rounded
+/// bumps on jittered points about `size` metres apart, of uneven sizes.
+fn crowns(x: f32, z: f32, size: f32) -> f32 {
+    let (cx, cz) = ((x / size).floor() as i32, (z / size).floor() as i32);
+    let mut best = 0.0_f32;
+    for dj in -1..=1 {
+        for di in -1..=1 {
+            let (i, j) = (cx + di, cz + dj);
+            let seed = (i as u32).wrapping_mul(73_856_093) ^ (j as u32).wrapping_mul(19_349_663);
+            let centre = Vec2::new(
+                (i as f32 + 0.15 + hash(seed) * 0.7) * size,
+                (j as f32 + 0.15 + hash(seed + 1) * 0.7) * size,
+            );
+            let radius = size * (0.55 + hash(seed + 2) * 0.35);
+            let d = Vec2::new(x, z).distance(centre) / radius;
+            best = best.max((1.0 - d * d).max(0.0).sqrt());
+        }
+    }
+    best
+}
+
 fn hash(mut x: u32) -> f32 {
     x ^= x >> 16;
     x = x.wrapping_mul(0x7feb_352d);
@@ -881,52 +1321,676 @@ fn hash(mut x: u32) -> f32 {
     x as f32 / u32::MAX as f32
 }
 
+/// A cell of trees with its voxel canopy proxy (HLOD), see [`update_hlod`].
+struct HlodCell {
+    centre: Vec2,
+    /// The cell's meshlet entities (bark and leaves of each variant).
+    entities: Vec<Entity>,
+    /// None when the cell's canopy came out empty: its instances are drawn instead.
+    proxy: Option<Entity>,
+    /// What is drawn: 0 the instances, 1 this proxy, 2 the block's proxy.
+    state: u8,
+}
+
+/// `HLOD_BLOCK` x `HLOD_BLOCK` cells with one coarser proxy for all of them.
+struct HlodBlock {
+    centre: Vec2,
+    /// None when the block's coarse canopy came out empty: its cells then stay on their own.
+    proxy: Option<Entity>,
+    cells: Vec<HlodCell>,
+    far: bool,
+}
+
+/// Cells per block side.
+const HLOD_BLOCK: i32 = 4;
+
+#[derive(Resource, Default)]
+struct HlodCells(Vec<HlodBlock>);
+
+/// Two levels of forest-patch proxies: past `HLOD` metres a cell of trees is drawn as its own
+/// voxel canopy (4 m voxels), past 4 x `HLOD` its whole block of cells as one coarser canopy
+/// (12 m voxels); inside, as its instances. 10% hysteresis keeps boundary cells from flipping
+/// every frame. Hidden meshlet cells are not extracted, so far forest costs the proxies alone.
+fn update_hlod(
+    config: Res<Config>,
+    hlod: Option<ResMut<HlodCells>>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    mut visibility: Query<&mut Visibility>,
+) {
+    let (Some(mut hlod), Some(camera)) = (hlod, cameras.iter().next()) else {
+        return;
+    };
+    let eye = camera.translation().xz();
+    let mut set = |entity: Entity, shown: bool| {
+        if let Ok(mut v) = visibility.get_mut(entity) {
+            let wanted = if shown { Visibility::Inherited } else { Visibility::Hidden };
+            if *v != wanted {
+                *v = wanted;
+            }
+        }
+    };
+    let beyond = |distance: f32, limit: f32, was: bool| {
+        distance > limit * if was { 0.9 } else { 1.1 }
+    };
+    for block in &mut hlod.0 {
+        block.far = block.proxy.is_some()
+            && std::env::var_os("HLOD_BLOCKS").is_some()
+            && beyond(block.centre.distance(eye), config.hlod * 4.0, block.far);
+        if let Some(proxy) = block.proxy {
+            set(proxy, block.far);
+        }
+        for cell in &mut block.cells {
+            let state = if block.far {
+                2
+            } else if cell.proxy.is_some()
+                && beyond(cell.centre.distance(eye), config.hlod, cell.state == 1)
+            {
+                1
+            } else {
+                0
+            };
+            if state == cell.state {
+                continue;
+            }
+            cell.state = state;
+            if let Some(proxy) = cell.proxy {
+                set(proxy, state == 1);
+            }
+            for &entity in &cell.entities {
+                set(entity, state == 0);
+            }
+        }
+    }
+}
+
+/// The canopy texture, as an image asset.
+fn images_canopy(images: &mut Assets<Image>) -> Handle<Image> {
+    images.add(canopy_texture())
+}
+
+/// Metres covered by one repeat of [`canopy_texture`].
+const CANOPY_TILE: f32 = 32.0;
+
+/// A tiling grey texture of treetops seen from afar (lit crowns, dark gaps between them), which
+/// the canopy proxies multiply by their foliage colour; with mipmaps.
+fn canopy_texture() -> Image {
+    const SIDE: usize = 512;
+    let mut level: Vec<f32> = Vec::with_capacity(SIDE * SIDE);
+    for j in 0..SIDE {
+        for i in 0..SIDE {
+            let (x, z) = (i as f32 / SIDE as f32 * CANOPY_TILE, j as f32 / SIDE as f32 * CANOPY_TILE);
+            // Tiling: average the pattern with its wrapped copies near the edges is costly, so
+            // the crown grid size divides the tile
+            let small = crowns_tiled(x, z, 4.0);
+            let large = crowns_tiled(x + 3.0, z + 5.0, 8.0);
+            level.push(0.62 + 0.3 * small * small + 0.12 * large);
+        }
+    }
+    let mut data = Vec::new();
+    let mut side = SIDE;
+    let mut mips = 0;
+    loop {
+        for v in &level {
+            let b = (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+            data.extend_from_slice(&[b, b, b, 255]);
+        }
+        mips += 1;
+        if side == 1 {
+            break;
+        }
+        let half = side / 2;
+        let mut next = Vec::with_capacity(half * half);
+        for j in 0..half {
+            for i in 0..half {
+                let at = |di: usize, dj: usize| level[(j * 2 + dj) * side + i * 2 + di];
+                next.push((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) * 0.25);
+            }
+        }
+        level = next;
+        side = half;
+    }
+    let mut image = Image::new(
+        Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data[..SIDE * SIDE * 4].to_vec(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = mips;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..default()
+    });
+    image
+}
+
+/// [`crowns`] on a grid that wraps every [`CANOPY_TILE`] metres (`size` must divide it).
+fn crowns_tiled(x: f32, z: f32, size: f32) -> f32 {
+    let cells = (CANOPY_TILE / size).round() as i32;
+    let (cx, cz) = ((x / size).floor() as i32, (z / size).floor() as i32);
+    let mut best = 0.0_f32;
+    for dj in -1..=1 {
+        for di in -1..=1 {
+            let (i, j) = (cx + di, cz + dj);
+            let (wi, wj) = (i.rem_euclid(cells), j.rem_euclid(cells));
+            let seed = (wi as u32).wrapping_mul(73_856_093) ^ (wj as u32).wrapping_mul(19_349_663);
+            let centre = Vec2::new(
+                (i as f32 + 0.15 + hash(seed) * 0.7) * size,
+                (j as f32 + 0.15 + hash(seed + 1) * 0.7) * size,
+            );
+            let radius = size * (0.55 + hash(seed + 2) * 0.35);
+            let d = Vec2::new(x, z).distance(centre) / radius;
+            best = best.max((1.0 - d * d).max(0.0).sqrt());
+        }
+    }
+    best
+}
+
+/// A voxel canopy standing in for the trees of one `size`-metre cell from `min` (x, z): each
+/// tree's crown (`crowns[variant]`, the bounding box of its leaves) adds an ellipsoid of
+/// density to a grid of `voxel_size`, and the faces between filled and empty voxels make the mesh. Normals
+/// follow the density gradient, so each crown shades as a round lump; colours are the
+/// species' foliage colour, darker low in the canopy where it is shaded.
+fn forest_patch_proxy(
+    crowns: &[MeshletAabb],
+    colours: &[Vec3],
+    trees: &[(Transform, usize)],
+    min: Vec2,
+    size: f32,
+    voxel_size: f32,
+) -> Option<Mesh> {
+    const VOXEL_MIN_RADIUS: f32 = 0.5;
+    if trees.is_empty() {
+        return None;
+    }
+    // Each tree's crown ellipsoid in world space, with its colour
+    let ellipsoids: Vec<(Vec3, Vec3, Vec3)> = trees
+        .iter()
+        .map(|(t, v)| {
+            let crown = crowns[*v];
+            let centre = t.transform_point(crown.center);
+            let radii = (crown.half_extent * t.scale).max(Vec3::splat(VOXEL_MIN_RADIUS)) * 1.05;
+            (centre, radii, colours[*v])
+        })
+        .collect();
+    let bottom = ellipsoids.iter().map(|(c, r, _)| c.y - r.y).fold(f32::MAX, f32::min);
+    let top = ellipsoids.iter().map(|(c, r, _)| c.y + r.y).fold(f32::MIN, f32::max);
+    // The grid reaches two voxels past the patch on every side, filled from the neighbours'
+    // trees too, so that the surfaces of neighbouring patches meet; each patch emits only the
+    // quads of grid edges inside its own square
+    const MARGIN: usize = 2;
+    let n = (size / voxel_size).ceil() as usize + 2 * MARGIN + 2;
+    let ny = ((top - bottom) / voxel_size).ceil() as usize + 2;
+    let origin = Vec3::new(
+        min.x - (MARGIN + 1) as f32 * voxel_size,
+        bottom - voxel_size,
+        min.y - (MARGIN + 1) as f32 * voxel_size,
+    );
+    let owned = |x: usize, z: usize| {
+        let p = origin.xz() + (Vec2::new(x as f32, z as f32) + 0.5) * voxel_size;
+        p.cmpge(min).all() && p.cmplt(min + Vec2::splat(size)).all()
+    };
+    let index = |x: usize, y: usize, z: usize| (y * n + z) * n + x;
+    let mut density = vec![0.0f32; n * n * ny];
+    let mut colour = vec![Vec3::ZERO; n * n * ny];
+    // Crowns smaller than a voxel would be missed by sampling voxel centres: each tree also
+    // adds its crown's volume, as a fraction of a voxel, to the voxel holding its centre, so a
+    // stand of small trees still fills a coarse grid
+    let voxel_volume = voxel_size * voxel_size * voxel_size;
+    for &(centre, radii, tint) in &ellipsoids {
+        let cell = ((centre - origin) / voxel_size).floor();
+        if cell.cmpge(Vec3::ZERO).all() {
+            let (x, y, z) = (cell.x as usize, cell.y as usize, cell.z as usize);
+            if x < n && y < ny && z < n {
+                let volume = 4.18879 * radii.x * radii.y * radii.z;
+                density[index(x, y, z)] += volume / voxel_volume;
+                colour[index(x, y, z)] = tint;
+            }
+        }
+    }
+    for &(centre, radii, tint) in &ellipsoids {
+        let lo = ((centre - radii - origin) / voxel_size).floor().max(Vec3::ZERO);
+        let hi = ((centre + radii - origin) / voxel_size).ceil();
+        for y in lo.y as usize..(hi.y as usize).min(ny) {
+            for z in lo.z as usize..(hi.z as usize).min(n) {
+                for x in lo.x as usize..(hi.x as usize).min(n) {
+                    let p = origin + (Vec3::new(x as f32, y as f32, z as f32) + 0.5) * voxel_size;
+                    let d = ((p - centre) / radii).length_squared();
+                    if d < 1.0 && 1.0 - d > density[index(x, y, z)] {
+                        density[index(x, y, z)] = 1.0 - d;
+                        colour[index(x, y, z)] = tint;
+                    }
+                }
+            }
+        }
+    }
+    for d in &mut density {
+        *d = d.min(1.0);
+    }
+    // Surface nets: one vertex per grid cell the iso-surface passes through, at the average of
+    // its edge crossings, and a quad for each grid edge it crosses. Smooth, rounded crowns for
+    // the same cost as cube faces.
+    const ISO: f32 = 0.08;
+    let value = |x: usize, y: usize, z: usize| density[index(x, y, z)];
+    let corners: [UVec3; 8] = core::array::from_fn(|c| {
+        UVec3::new((c & 1) as u32, ((c >> 1) & 1) as u32, ((c >> 2) & 1) as u32)
+    });
+    const EDGES: [(usize, usize); 12] = [
+        (0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7),
+    ];
+    let mut cell_vertex = vec![u32::MAX; n * n * ny];
+    let (mut positions, mut normals, mut colours_out, mut indices) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for y in 0..ny - 1 {
+        for z in 0..n - 1 {
+            for x in 0..n - 1 {
+                let v: [f32; 8] = core::array::from_fn(|c| {
+                    let o = corners[c];
+                    value(x + o.x as usize, y + o.y as usize, z + o.z as usize)
+                });
+                let inside = v.iter().filter(|&&d| d > ISO).count();
+                if inside == 0 || inside == 8 {
+                    continue;
+                }
+                let mut sum = Vec3::ZERO;
+                let mut crossings = 0.0;
+                for (a, b) in EDGES {
+                    if (v[a] > ISO) != (v[b] > ISO) {
+                        let t = (ISO - v[a]) / (v[b] - v[a]);
+                        sum += corners[a].as_vec3().lerp(corners[b].as_vec3(), t);
+                        crossings += 1.0;
+                    }
+                }
+                let local = sum / crossings;
+                // Normal: down the density gradient across the cell
+                let gradient = Vec3::new(
+                    (v[1] + v[3] + v[5] + v[7]) - (v[0] + v[2] + v[4] + v[6]),
+                    (v[2] + v[3] + v[6] + v[7]) - (v[0] + v[1] + v[4] + v[5]),
+                    (v[4] + v[5] + v[6] + v[7]) - (v[0] + v[1] + v[2] + v[3]),
+                );
+                let normal = (-gradient).normalize_or(Vec3::Y);
+                let height = (y as f32 + local.y) / ny as f32;
+                let shade = 0.42 + 0.33 * height.powf(0.7);
+                let base = colour[index(x, y, z)].max(colour[index(x, (y + 1).min(ny - 1), z)]) * shade;
+                cell_vertex[index(x, y, z)] = positions.len() as u32;
+                positions.push((origin + (Vec3::new(x as f32, y as f32, z as f32) + local + 0.5) * voxel_size).to_array());
+                normals.push(normal.to_array());
+                colours_out.push([base.x, base.y, base.z, 1.0]);
+            }
+        }
+    }
+    // A quad around every grid edge the surface crosses, from the four cells sharing it
+    let vertex = |x: usize, y: usize, z: usize| cell_vertex[index(x, y, z)];
+    let mut quad = |a: u32, b: u32, c: u32, d: u32, flip: bool| {
+        if [a, b, c, d].contains(&u32::MAX) {
+            return;
+        }
+        // Counter-clockwise seen from outside the canopy
+        if flip {
+            indices.extend_from_slice(&[a, b, c, a, c, d]);
+        } else {
+            indices.extend_from_slice(&[a, c, b, a, d, c]);
+        }
+    };
+    for y in 1..ny - 1 {
+        for z in 1..n - 1 {
+            for x in 1..n - 1 {
+                if !owned(x, z) {
+                    continue;
+                }
+                let here = value(x, y, z) > ISO;
+                if here != (value(x + 1, y, z) > ISO) && x + 1 < n {
+                    quad(vertex(x, y - 1, z - 1), vertex(x, y, z - 1), vertex(x, y, z), vertex(x, y - 1, z), here);
+                }
+                if y + 1 < ny && here != (value(x, y + 1, z) > ISO) {
+                    quad(vertex(x - 1, y, z - 1), vertex(x - 1, y, z), vertex(x, y, z), vertex(x, y, z - 1), here);
+                }
+                if z + 1 < n && here != (value(x, y, z + 1) > ISO) {
+                    quad(vertex(x - 1, y - 1, z), vertex(x, y - 1, z), vertex(x, y, z), vertex(x - 1, y, z), here);
+                }
+            }
+        }
+    }
+    if indices.is_empty() {
+        return None;
+    }
+    // World-space UVs for the tiling canopy texture, one repeat per `CANOPY_TILE` metres
+    let uvs: Vec<[f32; 2]> = positions
+        .iter()
+        .map(|p| [p[0] / CANOPY_TILE, p[2] / CANOPY_TILE])
+        .collect();
+    // Vertex colours are taken as linear by the shader
+    let colours_linear: Vec<[f32; 4]> = colours_out
+        .iter()
+        .map(|c| Color::srgba(c[0], c[1], c[2], 1.0).to_linear().to_f32_array())
+        .collect();
+    Some(
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours_linear)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+            .with_inserted_indices(Indices::U32(indices)),
+    )
+}
+
+/// Albedo, normal and ARM (occlusion, roughness, metal) maps, for bark and for leaves.
+struct SpeciesTextures {
+    bark: [Handle<Image>; 3],
+    leaf: [Handle<Image>; 3],
+}
+
+/// The PBR maps of a tree species, by the words in its asset path: CC0 bark scans from Poly
+/// Haven and leaf atlases from `docs/trade_wind/leaf_atlas.py`, in `trade_wind/pbr/textures`.
+fn species_textures(species: &str, images: &mut Assets<Image>) -> Option<SpeciesTextures> {
+    let (bark, leaf) = [
+        ("oak", "jolcham_oak_bark_01", "oak_leaf"),
+        ("beech", "japanese_sycamore", "beech_leaf"),
+        ("maple", "trident_maple_bark", "maple_leaf"),
+        ("aspen", "bark_willow", "aspen_leaf"),
+    ]
+    .into_iter()
+    .find(|(word, ..)| species.contains(word) && species.contains("/pbr/"))
+    .map(|(_, bark, leaf)| (bark, leaf))?;
+    let mut load = |name: String, srgb: bool| {
+        images.add(texture_with_mips(&format!("trade_wind/pbr/textures/{name}.png"), srgb))
+    };
+    Some(SpeciesTextures {
+        bark: [
+            load(format!("{bark}_diff_1k"), true),
+            load(format!("{bark}_nor_gl_1k"), false),
+            load(format!("{bark}_arm_1k"), false),
+        ],
+        leaf: [
+            load(format!("{leaf}_albedo"), true),
+            load(format!("{leaf}_normal"), false),
+            load(format!("{leaf}_arm"), false),
+        ],
+    })
+}
+
+/// Loads a PNG from the assets folder with a full mip chain (box filtered) and a repeating,
+/// trilinear, anisotropic sampler, so textures stay calm in the distance.
+fn texture_with_mips(path: &str, srgb: bool) -> Image {
+    let root = std::env::var("BEVY_ASSET_ROOT")
+        .or_else(|_| std::env::var("CARGO_MANIFEST_DIR"))
+        .unwrap_or_else(|_| ".".into());
+    let file = PathBuf::from(root).join("assets").join(path);
+    let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let mut image = Image::from_buffer(
+        &bytes,
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        srgb,
+        ImageSampler::Default,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    image.convert(if srgb {
+        TextureFormat::Rgba8UnormSrgb
+    } else {
+        TextureFormat::Rgba8Unorm
+    })
+    .map(|converted| image = converted);
+    let (mut width, mut height) = (image.width() as usize, image.height() as usize);
+    let mut level = image.data.clone().expect("image data");
+    let mut data = level.clone();
+    let mut mips = 1;
+    while width > 1 || height > 1 {
+        let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+        let mut next = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let at = |dx: usize, dy: usize| {
+                        let (sx, sy) = ((x * 2 + dx).min(width - 1), (y * 2 + dy).min(height - 1));
+                        level[(sy * width + sx) * 4 + c] as u32
+                    };
+                    next[(y * w + x) * 4 + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+                }
+            }
+        }
+        data.extend_from_slice(&next);
+        level = next;
+        (width, height) = (w, h);
+        mips += 1;
+    }
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = mips;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..default()
+    });
+    image
+}
+
 fn plant_forest(
     commands: &mut Commands,
     config: &Config,
     tree: &TreeMeshes,
     materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    meshes: &mut Assets<Mesh>,
+    meshlets: &mut Assets<MeshletMesh>,
 ) {
-    let bark_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.23, 0.17, 0.12),
-        perceptual_roughness: 0.95,
-        ..default()
-    });
-    let leaf_material = materials.add(StandardMaterial {
-        base_color: if config.look {
-            Color::srgb(0.10, 0.28, 0.04)
-        } else {
-            Color::srgb(0.13, 0.33, 0.08)
-        },
-        perceptual_roughness: 0.7,
-        ..default()
-    });
+    // The average sRGB colour of each variant's foliage, for the voxel canopy proxies
+    let leaf_colours: Vec<Vec3> = config
+        .tree_paths
+        .iter()
+        .map(|path| {
+            let species = path.to_lowercase();
+            if species.contains("oak") {
+                Vec3::new(0.17, 0.27, 0.07)
+            } else if species.contains("/pbr/") {
+                Vec3::new(0.25, 0.38, 0.11)
+            } else if config.look {
+                Vec3::new(0.10, 0.28, 0.04)
+            } else {
+                Vec3::new(0.13, 0.33, 0.08)
+            }
+        })
+        .collect();
+    // Bark and leaf materials per variant, tinted by species and a little per variant
+    let variant_materials: Vec<(Handle<StandardMaterial>, Handle<StandardMaterial>)> = config
+        .tree_paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let species = path.to_lowercase();
+            let (leaf, bark) = if species.contains("oak") {
+                ((0.15, 0.31, 0.06), (0.20, 0.17, 0.13))
+            } else if species.contains("beech") {
+                ((0.13, 0.31, 0.05), (0.30, 0.28, 0.24))
+            } else if species.contains("maple") {
+                ((0.17, 0.35, 0.06), (0.25, 0.20, 0.15))
+            } else if species.contains("aspen") {
+                ((0.12, 0.29, 0.07), (0.38, 0.38, 0.32))
+            } else if config.look {
+                ((0.10, 0.28, 0.04), (0.23, 0.17, 0.12))
+            } else {
+                ((0.13, 0.33, 0.08), (0.23, 0.17, 0.12))
+            };
+            let tint = 0.9 + hash(index as u32 * 31 + 7) * 0.2;
+            // Full PBR maps where the species has them (the `valley` trees)
+            if let Some(set) = species_textures(&species, images) {
+                let bark = materials.add(StandardMaterial {
+                    base_color_texture: Some(set.bark[0].clone()),
+                    normal_map_texture: Some(set.bark[1].clone()),
+                    metallic_roughness_texture: Some(set.bark[2].clone()),
+                    occlusion_texture: Some(set.bark[2].clone()),
+                    perceptual_roughness: 1.0,
+                    metallic: 1.0,
+                    ..default()
+                });
+                let leaf = materials.add(StandardMaterial {
+                    base_color: Color::srgb(tint, tint, 1.0),
+                    base_color_texture: Some(set.leaf[0].clone()),
+                    normal_map_texture: Some(set.leaf[1].clone()),
+                    metallic_roughness_texture: Some(set.leaf[2].clone()),
+                    perceptual_roughness: 1.0,
+                    metallic: 1.0,
+                    reflectance: 0.25,
+                    diffuse_transmission: if config.look { 0.2 } else { 0.0 },
+                    ..default()
+                });
+                return (bark, leaf);
+            }
+            let bark = materials.add(StandardMaterial {
+                base_color: Color::srgb(bark.0, bark.1, bark.2),
+                perceptual_roughness: 0.95,
+                ..default()
+            });
+            let leaf = materials.add(StandardMaterial {
+                base_color: Color::srgb(leaf.0 * tint, leaf.1 * tint, leaf.2),
+                perceptual_roughness: 0.85,
+                reflectance: 0.25,
+                diffuse_transmission: if config.look { 0.35 } else { 0.0 },
+                ..default()
+            });
+            (bark, leaf)
+        })
+        .collect();
 
-    let side = (config.trees as f32).sqrt().ceil() as usize;
+    // The island streams its own trees around the camera
+    if config.tahiti.is_some() {
+        let mut kinds: Vec<tahiti::TreeKind> = tree
+            .variants
+            .iter()
+            .zip(&variant_materials)
+            .enumerate()
+            .map(|(index, ((bark, leaves), (bark_material, leaf_material)))| tahiti::TreeKind {
+                bark: bark.clone(),
+                leaves: leaves.clone(),
+                bark_material: bark_material.clone(),
+                leaf_material: leaf_material.clone(),
+                // Canopy trees, then the understory of saplings
+                scale: if index < config.canopy_variants {
+                    (0.9 * config.tree_scale, 1.4 * config.tree_scale)
+                } else {
+                    (1.4 * config.tree_scale, 2.6 * config.tree_scale)
+                },
+                palm: false,
+            })
+            .collect();
+        let trunk_material = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.36, 0.32, 0.27),
+            perceptual_roughness: 0.95,
+            ..default()
+        });
+        let frond_material = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.30, 0.42, 0.10),
+            perceptual_roughness: 0.6,
+            reflectance: 0.35,
+            diffuse_transmission: 0.35,
+            ..default()
+        });
+        for seed in 0..3 {
+            let (trunk, fronds) = tahiti::palm_meshes(seed);
+            let bake = |mesh: &Mesh| {
+                MeshletMesh::from_mesh(mesh, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR)
+                    .expect("palm converts to a meshlet mesh")
+            };
+            kinds.push(tahiti::TreeKind {
+                bark: meshlets.add(bake(&trunk)),
+                leaves: meshlets.add(bake(&fronds)),
+                bark_material: trunk_material.clone(),
+                leaf_material: frond_material.clone(),
+                scale: (0.85, 1.15),
+                palm: true,
+            });
+        }
+        commands.insert_resource(tahiti::Forest::new(kinds));
+        return;
+    }
+
     let half = config.half_extent();
-    let variants = tree.variants.len();
-    let mut cells: HashMap<(i32, i32, usize), Vec<Transform>> = HashMap::default();
-    let mut planted = 0;
-    for i in 0..config.trees {
+    let canopy = config.canopy_variants.min(tree.variants.len()).max(1);
+    let shrubs = tree.variants.len() - canopy;
+    // (x, z, variant, scale)
+    let mut plants: Vec<(f32, f32, usize, f32)> = Vec::new();
+    let (min, _, side, count) = config.planting_grid(config.spacing);
+    for i in 0..count {
         let seed = i as u32 * 4 + 17;
         let (col, row) = ((i % side) as f32, (i / side) as f32);
         let jitter = Vec2::new(hash(seed), hash(seed + 1)) - 0.5;
         let (x, z) = (
-            (col + 0.5 + jitter.x * 0.8) * config.spacing - half,
-            (row + 0.5 + jitter.y * 0.8) * config.spacing - half,
+            (col + 0.5 + jitter.x * 0.8) * config.spacing + min.x,
+            (row + 0.5 + jitter.y * 0.8) * config.spacing + min.y,
         );
-        if hash(seed + 5) >= config.forest_cover(x, z) {
+        if hash(seed + 5) >= config.forest_cover(x, z) || config.valley_interior(x, z) > 0.5 {
             continue;
         }
-        planted += 1;
+        let variant = (hash(seed + 6) * canopy as f32) as usize % canopy;
+        // In the valley, trees near the edge are younger and smaller, so the crowns step down
+        // to the meadow instead of standing as one wall of trunks
+        let size = if config.valley {
+            let edge = 1.0 - config.valley_interior(x, z);
+            let young = (edge * (1.0 - config.forest_cover(x, z) * 0.6)).clamp(0.0, 1.0);
+            (0.75 + hash(seed + 3) * 0.55) * (1.0 - 0.45 * young * hash(seed + 7))
+        } else {
+            0.7 + hash(seed + 3) * 0.6
+        };
+        plants.push((x, z, variant, size * config.tree_scale));
+    }
+    // Shrubs: thick along forest edges, in a few clumps out in the meadow
+    if shrubs > 0 {
+        let step = config.spacing * if config.valley { 0.45 } else { 0.6 };
+        let (min, _, side, count) = config.planting_grid(step);
+        for i in 0..count {
+            let seed = i as u32 * 4 + 90_001;
+            let (col, row) = ((i % side) as f32, (i / side) as f32);
+            let jitter = Vec2::new(hash(seed), hash(seed + 1)) - 0.5;
+            let (x, z) = (
+                (col + 0.5 + jitter.x * 0.9) * step + min.x,
+                (row + 0.5 + jitter.y * 0.9) * step + min.y,
+            );
+            let cover = config.forest_cover(x, z);
+            let chance = if cover > 0.04 && cover < 0.8 {
+                if config.valley { 1.0 } else { 0.75 }
+            } else if cover <= 0.04 {
+                // Clumps: a slow field decides where, most of the meadow stays open
+                let clump = (x / 23.0 + 1.3).sin() * (z / 19.0 + 0.4).cos();
+                // Never right in front of the `valley` camera
+                let clear = !config.valley || Vec2::new(x, z).length() > 40.0;
+                if clump > 0.93 && clear { 0.5 } else { 0.0 }
+            } else {
+                0.0
+            };
+            if hash(seed + 5) >= chance {
+                continue;
+            }
+            let variant = canopy + (hash(seed + 6) * shrubs as f32) as usize % shrubs;
+            // The valley's saplings grow into a bushy wall along the forest edge
+            let size = if config.valley { 1.5 + hash(seed + 3) * 1.3 } else { 0.9 + hash(seed + 3) * 0.9 };
+            plants.push((x, z, variant, size * config.tree_scale));
+        }
+    }
+
+    let mut cells: HashMap<(i32, i32, usize), Vec<Transform>> = HashMap::default();
+    let planted = plants.len();
+    for (index, &(x, z, variant, scale)) in plants.iter().enumerate() {
+        let seed = index as u32 * 3 + 5;
         // Sunk a little so roots stay in the ground on slopes
+        // Canopy trees a little wider than tall-grown forest oaks
+        // Kept round: stretching a crown sideways spreads its leaves apart (and costs a third
+        // more raster work in the valley)
+        let spread = 1.0;
         let transform = Transform::from_xyz(x, config.ground_height(x, z) - 0.3, z)
-            .with_rotation(Quat::from_rotation_y(hash(seed + 2) * TAU))
-            .with_scale(Vec3::splat(
-                (0.8 + hash(seed + 3) * 0.6) * config.tree_scale,
-            ));
-        let variant = (hash(seed + 6) * variants as f32) as usize % variants;
+            .with_rotation(Quat::from_rotation_y(hash(seed) * TAU))
+            .with_scale(Vec3::new(scale * spread, scale, scale * spread));
         let (bark, leaf) = &tree.variants[variant];
+        let (bark_material, leaf_material) = &variant_materials[variant];
 
         if config.cell > 0.0 {
             let key = (
@@ -959,15 +2023,33 @@ fn plant_forest(
     }
 
     let cell_count = cells.len();
-    for ((_, _, variant), instances) in cells {
+    // Per cell position: its meshlet entities, and its trees for the canopy proxy
+    let mut patches: HashMap<(i32, i32), (Vec<Entity>, Vec<(Transform, usize)>)> =
+        HashMap::default();
+    // With proxies, cells start hidden and `update_hlod` shows the near ones: otherwise the
+    // first frame would extract every instance (gigabytes at 10 million trees) and the instance
+    // buffers would stay that large
+    let start_hidden = config.hlod > 0.0 && config.cell > 0.0;
+    let initial = if start_hidden { Visibility::Hidden } else { Visibility::Inherited };
+    for ((cx, cz, variant), instances) in cells {
+        let patch = patches.entry((cx, cz)).or_default();
+        if config.hlod > 0.0 {
+            patch.1.extend(instances.iter().map(|t| (*t, variant)));
+        }
         let cell = MeshletCell::new(instances);
         let (bark, leaf) = &tree.variants[variant];
-        commands.spawn((
-            MeshletMesh3d(bark.clone()),
-            MeshMaterial3d(bark_material.clone()),
-            MeshletWindSway(TREE_SWAY),
-            cell.clone(),
-        ));
+        let (bark_material, leaf_material) = &variant_materials[variant];
+        patch.0.push(
+            commands
+                .spawn((
+                    MeshletMesh3d(bark.clone()),
+                    MeshMaterial3d(bark_material.clone()),
+                    MeshletWindSway(TREE_SWAY),
+                    cell.clone(),
+                    initial,
+                ))
+                .id(),
+        );
         if !config.leaves {
             continue;
         }
@@ -976,15 +2058,104 @@ fn plant_forest(
             MeshMaterial3d(leaf_material.clone()),
             MeshletWindSway(TREE_SWAY),
             cell,
+            initial,
         ));
         if !config.back_faces {
             leaves.insert(MeshletTwoSided);
         }
+        patch.0.push(leaves.id());
+    }
+
+    // Forest-patch proxies (HLOD): one voxel canopy mesh per cell, drawn instead of its
+    // instances past `HLOD` metres
+    if config.hlod > 0.0 && config.cell > 0.0 {
+        let started = Instant::now();
+        let proxy_material = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(images.add(canopy_texture())),
+            perceptual_roughness: 0.85,
+            reflectance: 0.25,
+            ..default()
+        });
+        let mut blocks: HashMap<(i32, i32), (Vec<HlodCell>, Vec<(Transform, usize)>)> =
+            HashMap::default();
+        let mut triangles = 0;
+        let mut proxies = 0;
+        let mut spawn_proxy = |mesh: Mesh, commands: &mut Commands| {
+            triangles += mesh.indices().map_or(0, |i| i.len() / 3);
+            proxies += 1;
+            commands
+                .spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(proxy_material.clone()),
+                    NotShadowCaster,
+                    Visibility::Hidden,
+                ))
+                .id()
+        };
+        // Trees of each patch, to fill proxies' margins from the neighbours
+        let trees_at: HashMap<(i32, i32), Vec<(Transform, usize)>> =
+            patches.iter().map(|(k, (_, t))| (*k, t.clone())).collect();
+        let gather = |x0: i32, z0: i32, x1: i32, z1: i32| {
+            let mut out = Vec::new();
+            for cz in z0..=z1 {
+                for cx in x0..=x1 {
+                    if let Some(t) = trees_at.get(&(cx, cz)) {
+                        out.extend_from_slice(t);
+                    }
+                }
+            }
+            out
+        };
+        for ((cx, cz), (entities, trees)) in patches {
+            let min = Vec2::new(cx as f32, cz as f32) * config.cell;
+            let around = gather(cx - 1, cz - 1, cx + 1, cz + 1);
+            let proxy = forest_patch_proxy(&tree.crowns, &leaf_colours, &around, min, config.cell, 4.0)
+                .map(|mesh| spawn_proxy(mesh, commands));
+            let block = blocks
+                .entry((cx.div_euclid(HLOD_BLOCK), cz.div_euclid(HLOD_BLOCK)))
+                .or_default();
+            block.0.push(HlodCell {
+                centre: min + Vec2::splat(config.cell * 0.5),
+                entities,
+                proxy,
+                // Nothing shown yet: `update_hlod` decides on its first run
+                state: u8::MAX,
+            });
+            block.1.extend(trees);
+        }
+        let mut hlod = HlodCells::default();
+        let block_size = config.cell * HLOD_BLOCK as f32;
+        for ((bx, bz), (cells, trees)) in blocks {
+            let min = Vec2::new(bx as f32, bz as f32) * block_size;
+            let _ = &trees;
+            let around = gather(
+                bx * HLOD_BLOCK - 1,
+                bz * HLOD_BLOCK - 1,
+                bx * HLOD_BLOCK + HLOD_BLOCK,
+                bz * HLOD_BLOCK + HLOD_BLOCK,
+            );
+            let proxy = forest_patch_proxy(&tree.crowns, &leaf_colours, &around, min, block_size, 12.0)
+                .map(|mesh| spawn_proxy(mesh, commands));
+            hlod.0.push(HlodBlock {
+                centre: min + Vec2::splat(block_size * 0.5),
+                proxy,
+                cells,
+                far: false,
+            });
+        }
+        info!(
+            "Built {} forest-patch proxies ({} triangles) in {:.1} s.",
+            proxies,
+            triangles,
+            started.elapsed().as_secs_f32()
+        );
+        commands.insert_resource(hlod);
     }
 
     let parts = if config.leaves { 2 } else { 1 };
     info!(
-        "Planted {} trees ({} meshlet instances, {}) over {:.0} m x {:.0} m.",
+        "Planted {} trees and shrubs ({} meshlet instances, {}) over {:.0} m x {:.0} m.",
         planted,
         planted * parts,
         if cell_count > 0 {
@@ -1010,6 +2181,9 @@ fn run_sweep(
     mut lod_settings: ResMut<MeshletLodSettings>,
     mut lights: Query<&mut DirectionalLight>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut meshlets: ResMut<Assets<MeshletMesh>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let (Some(Phase::Ready), Some(tree)) = (phase.as_deref(), tree) else {
@@ -1020,11 +2194,13 @@ fn run_sweep(
         if !sweep.planted {
             sweep.planted = true;
             sweep.stage_started = Some(Instant::now());
-            plant_forest(&mut commands, &config, &tree, &mut materials);
+            plant_forest(&mut commands, &config, &tree, &mut materials, &mut images, &mut meshes, &mut meshlets);
+            // The valley's budget (720p under 33 ms) takes 2 px of error and coarse shadows
+            let (pixel, shadow) = if config.valley || config.tahiti.is_some() { (2.0, 6.0) } else { (1.0, 2.0) };
             *lod_settings = lod(
-                env_or("PIXEL_ERROR", 1.0),
-                env_or("PIXEL_ERROR", 1.0),
-                env_or("SHADOW_ERROR", 2.0),
+                env_or("PIXEL_ERROR", pixel),
+                env_or("PIXEL_ERROR", pixel),
+                env_or("SHADOW_ERROR", shadow),
             );
             for mut light in &mut lights {
                 light.shadow_maps_enabled = env_or("SHADOWS", 1u8) != 0;
@@ -1038,8 +2214,26 @@ fn run_sweep(
                 commands
                     .spawn(Screenshot::primary_window())
                     .observe(save_to_disk(path.clone()));
+            } else if elapsed > config.warmup_secs {
+                // Frame times after the still, reported on exit
+                sweep.frame_ms.push(time.delta_secs() * 1000.0);
+                // `FRAMES=N`: also save the N frames after the still, as <path>_<k>.png, to
+                // catch flicker
+                let extra = sweep.frame_ms.len() - 1;
+                if extra <= env_or("FRAMES", 0usize) {
+                    let numbered = path.replace(".png", &format!("_{extra:03}.png"));
+                    commands
+                        .spawn(Screenshot::primary_window())
+                        .observe(save_to_disk(numbered));
+                }
             }
             if elapsed > config.warmup_secs + config.settle_secs {
+                let times = &sweep.frame_ms[1..];
+                if !times.is_empty() {
+                    let mean = times.iter().sum::<f32>() / times.len() as f32;
+                    let worst = times.iter().copied().fold(0.0, f32::max);
+                    info!("Still: {mean:.1} ms per frame on average, worst {worst:.1} ms.");
+                }
                 exit.write(AppExit::Success);
             }
         }
@@ -1076,7 +2270,7 @@ fn run_sweep(
         if stage.trees && !sweep.planted {
             sweep.planted = true;
             sweep.first_tree_stage = sweep.stage;
-            plant_forest(&mut commands, &config, &tree, &mut materials);
+            plant_forest(&mut commands, &config, &tree, &mut materials, &mut images, &mut meshes, &mut meshlets);
         }
         sweep.stage_started = Some(Instant::now());
         sweep.frame_ms.clear();
@@ -1130,7 +2324,7 @@ fn print_results(config: &Config, sweep: &Sweep) {
         "{} trees, {} m spacing, {}, {}, camera at {} m, {}x{}, leaves {}",
         config.trees,
         config.spacing,
-        match (config.hills > 0.0, config.terrain_clusters) {
+        match (config.has_terrain(), config.terrain_clusters) {
             _ if config.grass > 0.0 => format!(
                 "{} blades/m2 grass to {} m, {} m hills{}",
                 config.grass,
@@ -1253,6 +2447,9 @@ fn churn_cells(
 /// A square heightfield of side `size` centred on the origin, following
 /// [`Config::ground_height`], with about one vertex every 4 m.
 fn terrain_mesh(config: &Config, size: f32) -> Mesh {
+    if config.valley {
+        return valley_terrain_mesh(config, size);
+    }
     let quads = ((size / 4.0).ceil() as u32).clamp(16, 1024);
     let step = size / quads as f32;
     let row = quads + 1;
@@ -1263,9 +2460,10 @@ fn terrain_mesh(config: &Config, size: f32) -> Mesh {
         for i in 0..row {
             let x = i as f32 * step - size * 0.5;
             let z = j as f32 * step - size * 0.5;
-            positions.push([x, config.ground_height(x, z), z]);
-            let dx = config.ground_height(x + step, z) - config.ground_height(x - step, z);
-            let dz = config.ground_height(x, z + step) - config.ground_height(x, z - step);
+            let height = |x: f32, z: f32| config.ground_height(x, z) + config.far_canopy(x, z);
+            positions.push([x, height(x, z), z]);
+            let dx = height(x + step, z) - height(x - step, z);
+            let dz = height(x, z + step) - height(x, z - step);
             normals.push(Vec3::new(-dx, 2.0 * step, -dz).normalize().to_array());
             uvs.push([i as f32 / quads as f32, j as f32 / quads as f32]);
         }
@@ -1285,9 +2483,129 @@ fn terrain_mesh(config: &Config, size: f32) -> Mesh {
         .with_inserted_indices(Indices::U32(indices))
 }
 
+/// Colour of the `valley` terrain, `size` metres across: the meadow's green, and darker,
+/// lumpy treetop colours where there is forest, so far forest (drawn as terrain) and the
+/// floor between planted trees read as canopy. With its mipmaps.
+fn valley_ground_texture(config: &Config, size: f32) -> Image {
+    const SIDE: usize = 2048;
+    // The colour between grass blades near by, which far away is the grass seen edge on
+    let meadow = Vec3::new(0.19, 0.31, 0.05);
+    let canopy = Vec3::new(0.075, 0.16, 0.04);
+    let mut level: Vec<Vec3> = Vec::with_capacity(SIDE * SIDE);
+    for j in 0..SIDE {
+        for i in 0..SIDE {
+            let x = (i as f32 + 0.5) / SIDE as f32 * size - size * 0.5;
+            let z = (j as f32 + 0.5) / SIDE as f32 * size - size * 0.5;
+            let cover = config.valley_cover(x, z);
+            // Lit crowns and shaded gaps, a few metres to a few tens of metres across
+            let lit = crowns(x, z, 11.0);
+            let crowns = 0.25 + 1.1 * lit * lit + 0.25 * crowns(x + 7.0, z - 3.0, 37.0);
+            // The meadow paler on the slope, richer in the hollows
+            let lush = 0.9 + 0.2 * rolling(x * 2.0 - 40.0, z * 2.0 + 11.0, 140.0);
+            level.push(meadow * lush * (1.0 - cover) + canopy * crowns * cover);
+        }
+    }
+    // The colours are already sRGB
+    let to_srgb = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut data = Vec::new();
+    let mut side = SIDE;
+    let mut mips = 0;
+    loop {
+        for c in &level {
+            data.extend_from_slice(&[to_srgb(c.x), to_srgb(c.y), to_srgb(c.z), 255]);
+        }
+        mips += 1;
+        if side == 1 {
+            break;
+        }
+        let half = side / 2;
+        let mut next = Vec::with_capacity(half * half);
+        for j in 0..half {
+            for i in 0..half {
+                let at = |di: usize, dj: usize| level[(j * 2 + dj) * side + i * 2 + di];
+                next.push((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) * 0.25);
+            }
+        }
+        level = next;
+        side = half;
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: SIDE as u32,
+            height: SIDE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data[..SIDE * SIDE * 4].to_vec(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = mips;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..default()
+    });
+    image
+}
+
+/// The `valley` terrain, `size` metres across, on a grid that is dense around the camera's
+/// start and stretches towards the edges: quads about a metre wide at the camera, 3 to 4 m at
+/// 100 m, 16 m on the far hills. UVs span the square, for [`valley_ground_texture`].
+fn valley_terrain_mesh(config: &Config, size: f32) -> Mesh {
+    const QUADS: u32 = 640;
+    let centre = Vec2::new(env_or("VIEW_X", 12.0_f32), env_or("VIEW_Z", 0.0_f32));
+    let half = size * 0.5;
+    // Grid coordinate -1..1 to metres from the centre: mostly quadratic, a little linear
+    let warp = |g: f32| g.signum() * half * (0.06 * g.abs() + 0.94 * g * g);
+    let row = QUADS + 1;
+    let mut positions = Vec::with_capacity((row * row) as usize);
+    let mut normals = Vec::with_capacity((row * row) as usize);
+    let mut uvs = Vec::with_capacity((row * row) as usize);
+    let height = |x: f32, z: f32| config.ground_height(x, z) + config.far_canopy(x, z);
+    for j in 0..row {
+        for i in 0..row {
+            let gx = i as f32 / QUADS as f32 * 2.0 - 1.0;
+            let gz = j as f32 / QUADS as f32 * 2.0 - 1.0;
+            // Clamped to the square the ground texture covers
+            let x = (centre.x + warp(gx)).clamp(-half, half);
+            let z = (centre.y + warp(gz)).clamp(-half, half);
+            let step = (warp(gx.abs() + 1.0 / QUADS as f32) - warp(gx.abs()))
+                .max(warp(gz.abs() + 1.0 / QUADS as f32) - warp(gz.abs()))
+                .max(0.5);
+            positions.push([x, height(x, z), z]);
+            let dx = height(x + step, z) - height(x - step, z);
+            let dz = height(x, z + step) - height(x, z - step);
+            normals.push(Vec3::new(-dx, 2.0 * step, -dz).normalize().to_array());
+            uvs.push([(x + half) / size, (z + half) / size]);
+        }
+    }
+    let mut indices = Vec::with_capacity((QUADS * QUADS * 6) as usize);
+    for j in 0..QUADS {
+        for i in 0..QUADS {
+            let a = j * row + i;
+            let (b, c, d) = (a + 1, a + row, a + row + 1);
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(indices))
+}
+
 /// [`terrain_mesh`] as a meshlet mesh, baked once and cached next to the tree.
 fn terrain_meshlet_mesh(config: &Config, size: f32) -> MeshletMesh {
-    let path = config.cache_path(&format!("terrain_{size:.0}m_{:.0}m", config.hills));
+    let shape = if config.valley {
+        "valley12".to_string()
+    } else {
+        format!("{:.0}m", config.hills)
+    };
+    let path = config.cache_path(&format!("terrain_{size:.0}m_{shape}"));
     if let Some(mesh) = File::open(&path)
         .ok()
         .and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok())
@@ -1325,7 +2643,7 @@ const GRASS_CELL: f32 = 16.0;
 /// Fraction of `GRASS_RADIUS` from which grass thins out towards the edge.
 const GRASS_FADE_START: f32 = 0.55;
 /// Flowers per grass patch where flowers are densest.
-const FLOWERS_PER_PATCH: u32 = 90;
+const FLOWERS_PER_PATCH: u32 = 160;
 
 #[derive(Resource)]
 struct GrassAssets {
@@ -1380,6 +2698,21 @@ impl MeshBuilder {
         bend: f32,
         rows: &[(f32, f32)],
     ) {
+        self.blade_coloured(base, height, half_width, facing, bend, rows, None);
+    }
+
+    /// [`Self::blade`], with every vertex at `column` across the texture if given (one colour
+    /// per blade), the rows running from the root (v = 1) to the tip (v = 0).
+    fn blade_coloured(
+        &mut self,
+        base: Vec3,
+        height: f32,
+        half_width: f32,
+        facing: f32,
+        bend: f32,
+        rows: &[(f32, f32)],
+        column: Option<f32>,
+    ) {
         let across = Vec3::new(facing.cos(), 0.0, facing.sin());
         let lean = Vec3::new(-facing.sin(), 0.0, facing.cos());
         let point = |t: f32| base + Vec3::Y * (height * t) + lean * (bend * height * t * t);
@@ -1389,14 +2722,70 @@ impl MeshBuilder {
         for &(t, width) in rows {
             let centre = point(t);
             for side in [-1.0, 1.0] {
-                self.vertex(
-                    centre + across * (side * half_width * width),
-                    normal,
-                    [(side + 1.0) * 0.5, t],
-                );
+                let uv = match column {
+                    Some(u) => [u, 1.0 - t],
+                    None => [(side + 1.0) * 0.5, t],
+                };
+                self.vertex(centre + across * (side * half_width * width), normal, uv);
             }
         }
-        self.vertex(point(1.0), normal, [0.5, 1.0]);
+        let tip = match column {
+            Some(u) => [u, 0.0],
+            None => [0.5, 1.0],
+        };
+        self.vertex(point(1.0), normal, tip);
+        let rows = rows.len() as u32;
+        for row in 0..rows - 1 {
+            let a = first + row * 2;
+            self.indices
+                .extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+        }
+        let last = first + (rows - 1) * 2;
+        self.indices.extend_from_slice(&[last, last + 1, last + 2]);
+    }
+
+    /// A blade `length` long that arches over: it leaves the ground `tilt` radians from upright
+    /// towards `facing`'s lean side and curls a further `curl` radians by the tip, so long
+    /// blades droop. Each row has its own normal along the curve, bent part way up so the
+    /// blade's lighting rolls over the arch without going dark underneath.
+    #[expect(clippy::too_many_arguments, reason = "one blade's shape")]
+    fn arched_blade(
+        &mut self,
+        base: Vec3,
+        length: f32,
+        half_width: f32,
+        facing: f32,
+        tilt: f32,
+        curl: f32,
+        rows: &[(f32, f32)],
+        column: f32,
+    ) {
+        let across = Vec3::new(facing.cos(), 0.0, facing.sin());
+        let lean = Vec3::new(-facing.sin(), 0.0, facing.cos());
+        let direction = |t: f32| {
+            let angle = tilt + curl * t * t;
+            Vec3::Y * angle.cos() + lean * angle.sin()
+        };
+        // Integrate the curve in small steps
+        let point = |t: f32| {
+            const STEPS: u32 = 12;
+            let mut p = base;
+            let step = t / STEPS as f32;
+            for k in 0..STEPS {
+                p += direction((k as f32 + 0.5) * step) * (length * step);
+            }
+            p
+        };
+        let first = self.positions.len() as u32;
+        for &(t, width) in rows {
+            let centre = point(t);
+            let normal = (direction(t).cross(across).normalize() * -0.6 + Vec3::Y * 0.4).normalize();
+            for side in [-1.0, 1.0] {
+                self.vertex(centre + across * (side * half_width * width), normal, [column, 1.0 - t]);
+            }
+        }
+        let tip_normal = (direction(1.0).cross(across).normalize() * -0.6 + Vec3::Y * 0.4).normalize();
+        self.vertex(point(1.0), tip_normal, [column, 0.0]);
         let rows = rows.len() as u32;
         for row in 0..rows - 1 {
             let a = first + row * 2;
@@ -1413,6 +2802,9 @@ impl MeshBuilder {
 fn grass_patch_mesh(config: &Config) -> Mesh {
     let blades = (config.grass * GRASS_PATCH * GRASS_PATCH).round() as u32;
     let mut mesh = MeshBuilder::default();
+    // Blades lean mostly downwind, as long meadow grass combed by the wind does
+    let downwind = Vec2::new(1.0, 0.3).normalize();
+    let downwind_facing = (-downwind.x).atan2(downwind.y);
     for blade in 0..blades {
         let seed = blade * 8 + 1001;
         let base = Vec3::new(
@@ -1422,33 +2814,132 @@ fn grass_patch_mesh(config: &Config) -> Mesh {
         );
         // Taller in clumps a few tens of centimetres across
         let clump = 0.5 + 0.5 * (base.x * 4.1 + 0.7).sin() * (base.z * 3.7 + 1.9).cos();
-        let facing = hash(seed + 4) * TAU;
-        let bend = 0.1 + hash(seed + 5) * 0.4;
-        if hash(seed + 6) < 0.08 {
-            // A seed stem
-            let height = 0.7 + hash(seed + 2) * 0.5;
-            mesh.blade(
+        let facing = if hash(seed + 7) < 0.7 {
+            downwind_facing + (hash(seed + 4) - 0.5) * 1.6
+        } else {
+            hash(seed + 4) * TAU
+        };
+        let column = grass_colour_column(hash(seed + 3));
+        let kind = hash(seed + 6);
+        if kind < 0.05 {
+            // A seed stem, standing above the rest
+            let length = 0.7 + hash(seed + 2) * 0.35;
+            mesh.arched_blade(
                 base,
-                height,
-                0.006,
+                length,
+                0.0025,
                 facing,
-                bend * 0.5,
-                &[(0.0, 1.0), (0.6, 0.8), (0.85, 1.6)],
+                0.1 + hash(seed + 5) * 0.2,
+                0.3,
+                &[(0.0, 1.0), (0.5, 0.9), (0.8, 0.9), (0.9, 2.2)],
+                column,
+            );
+        } else if kind < 0.11 {
+            // A broad leaf of a meadow weed, spread low
+            let length = 0.12 + hash(seed + 2) * 0.14;
+            mesh.arched_blade(
+                base,
+                length,
+                0.014 + hash(seed + 7) * 0.012,
+                hash(seed + 4) * TAU,
+                0.9 + hash(seed + 5) * 0.4,
+                0.4,
+                &[(0.0, 0.25), (0.25, 0.9), (0.55, 1.0), (0.8, 0.7)],
+                grass_colour_column(0.6),
+            );
+        } else if kind < 0.55 {
+            // The low mat of short curled leaves that hides the ground
+            let length = 0.08 + hash(seed + 2) * 0.14;
+            mesh.arched_blade(
+                base,
+                length,
+                0.004 + hash(seed + 7) * 0.006,
+                hash(seed + 4) * TAU,
+                0.4 + hash(seed + 5) * 0.6,
+                1.2,
+                &[(0.0, 1.0), (0.4, 0.9), (0.75, 0.6)],
+                grass_colour_column(hash(seed + 3) * 0.75),
             );
         } else {
-            let height = (0.2 + hash(seed + 2).powf(1.5) * 0.4) * (0.6 + clump * 0.9);
-            let half_width = 0.012 + hash(seed + 3) * 0.012;
-            mesh.blade(
+            // Long fine blades in clumps, arching over under their own weight
+            let length = (0.35 + hash(seed + 2).powf(1.2) * 0.5) * (0.65 + clump * 0.7);
+            let half_width = 0.0035 + hash(seed + 7) * 0.0045;
+            let tilt = 0.12 + hash(seed + 5) * 0.45;
+            let curl = (0.4 + hash(seed + 5).powf(0.7) * 1.6) * (length / 0.6).min(1.4);
+            mesh.arched_blade(
                 base,
-                height,
+                length,
                 half_width,
                 facing,
-                bend,
-                &[(0.0, 1.0), (0.45, 0.8), (0.8, 0.45)],
+                tilt,
+                curl,
+                &[(0.0, 1.0), (0.2, 0.95), (0.4, 0.88), (0.6, 0.72), (0.8, 0.48), (0.93, 0.22)],
+                column,
             );
         }
     }
     mesh.into_mesh()
+}
+
+/// Blade colours of [`grass_colour_texture`]: (share of blades, colour half way up, colour at
+/// the tip), in sRGB. Lush lime and mid greens with a few darker, yellower and dry blades.
+const GRASS_COLOURS: [(f32, [f32; 3], [f32; 3]); 6] = [
+    (0.30, [0.33, 0.55, 0.10], [0.60, 0.74, 0.22]),
+    (0.28, [0.24, 0.47, 0.07], [0.46, 0.66, 0.15]),
+    (0.16, [0.16, 0.36, 0.06], [0.30, 0.52, 0.10]),
+    (0.12, [0.40, 0.56, 0.12], [0.74, 0.76, 0.32]),
+    (0.09, [0.20, 0.42, 0.10], [0.36, 0.60, 0.22]),
+    (0.05, [0.50, 0.50, 0.24], [0.78, 0.72, 0.46]),
+];
+
+/// The texture column, from 0 to 1, of the blade colour picked by `pick` (0 to 1).
+fn grass_colour_column(pick: f32) -> f32 {
+    let mut total = 0.0;
+    for (index, (share, _, _)) in GRASS_COLOURS.iter().enumerate() {
+        total += share;
+        if pick < total {
+            return (index as f32 + 0.5) / GRASS_COLOURS.len() as f32;
+        }
+    }
+    (GRASS_COLOURS.len() as f32 - 0.5) / GRASS_COLOURS.len() as f32
+}
+
+/// Grass blade colours: one column per [`GRASS_COLOURS`] entry, from the tip (top row) down to
+/// a dark root (bottom row), sampled without filtering across columns.
+fn grass_colour_texture() -> Image {
+    const ROWS: usize = 64;
+    let columns = GRASS_COLOURS.len();
+    let mut data = Vec::with_capacity(columns * ROWS * 4);
+    for row in 0..ROWS {
+        // 1 at the tip, 0 at the root
+        let up = 1.0 - row as f32 / (ROWS - 1) as f32;
+        for (_, mid, tip) in GRASS_COLOURS {
+            let colour: [f32; 3] = core::array::from_fn(|c| {
+                if up < 0.45 {
+                    let t = up / 0.45;
+                    mid[c] * (0.32 + 0.68 * t * t)
+                } else {
+                    let t = (up - 0.45) / 0.55;
+                    mid[c] + (tip[c] - mid[c]) * t
+                }
+            });
+            data.extend(colour.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
+            data.push(255);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: columns as u32,
+            height: ROWS as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::nearest();
+    image
 }
 
 /// Flowers for one patch: green stems, and heads as small upward-facing discs, in two meshes so
@@ -1463,14 +2954,15 @@ fn flower_patch_meshes() -> (Mesh, Mesh) {
             0.0,
             (hash(seed + 1) - 0.5) * GRASS_PATCH,
         );
-        let height = 0.55 + hash(seed + 2) * 0.5;
+        // Heads at the height of the grass tips, where they show
+        let height = 0.45 + hash(seed + 2) * 0.4;
         let facing = hash(seed + 3) * TAU;
         let bend = hash(seed + 4) * 0.15;
         stems.blade(base, height, 0.004, facing, bend, &[(0.0, 1.0), (0.9, 1.0)]);
 
         let lean = Vec3::new(-facing.sin(), 0.0, facing.cos());
         let top = base + Vec3::Y * height + lean * (bend * height);
-        let radius = 0.035 + hash(seed + 5) * 0.025;
+        let radius = 0.014 + hash(seed + 5) * 0.008;
         let normal = (Vec3::Y + lean * 0.4).normalize();
         let tangent = normal.any_orthonormal_vector();
         let bitangent = normal.cross(tangent);
@@ -1521,11 +3013,11 @@ fn bake_cached(config: &Config, name: &str, mesh: impl FnOnce() -> Mesh) -> Mesh
 
 /// The grass patch, flower stems and flower heads as meshlet meshes.
 fn grass_meshlet_meshes(config: &Config) -> (MeshletMesh, MeshletMesh, MeshletMesh) {
-    let grass = bake_cached(config, &format!("grass2_{:.0}", config.grass), || {
+    let grass = bake_cached(config, &format!("grass6_{:.0}", config.grass), || {
         grass_patch_mesh(config)
     });
-    let stems = bake_cached(config, "flower_stems2", || flower_patch_meshes().0);
-    let heads = bake_cached(config, "flower_heads2", || flower_patch_meshes().1);
+    let stems = bake_cached(config, "flower_stems5", || flower_patch_meshes().0);
+    let heads = bake_cached(config, "flower_heads5", || flower_patch_meshes().1);
     (grass, stems, heads)
 }
 
@@ -1534,7 +3026,9 @@ fn flower_density(config: &Config, x: f32, z: f32) -> f32 {
     let drift =
         (x / 37.0 + 0.4).sin() * (z / 29.0 + 1.3).cos() + 0.5 * (x / 13.0 - z / 17.0 + 2.1).sin();
     let open = 1.0 - config.forest_cover(x, z);
-    ((drift + 0.1) * 1.5).clamp(0.0, 1.0) * open
+    // The valley's meadow is speckled with buttercups nearly everywhere, thicker in drifts
+    let floor = if config.valley { 0.55 } else { 0.0 };
+    ((drift + 0.1) * 1.5).clamp(floor, 1.0) * open
 }
 
 /// Keeps grass cells spawned within `GRASS_RADIUS` of the camera and despawns the rest, a few
@@ -1618,6 +3112,12 @@ fn stream_grass(
                 if config.meadow && hash(seed + 6) < config.forest_cover(x, z) * 1.2 - 0.3 {
                     continue;
                 }
+                // None at sea or on the beach
+                if let Some(dem) = &config.tahiti {
+                    if dem.model(x, z) <= 0.5 || dem.inland_distance(x, z) < 35.0 {
+                        continue;
+                    }
+                }
                 // Tilt the patch onto the ground
                 let step = 0.5;
                 let normal = Vec3::new(
@@ -1627,10 +3127,15 @@ fn stream_grass(
                 )
                 .normalize();
                 // Taller grass in hollows and open meadow
-                let lush = 1.0 - config.ground_height(x, z) / config.hills.max(1.0);
-                let tall = (0.75 + 0.5 * lush.clamp(0.0, 1.0) + hash(seed + 3) * 0.3) * keep;
+                let lush = if config.valley {
+                    1.0 - config.valley_slope(x, z) / 60.0
+                } else {
+                    1.0 - config.ground_height(x, z) / config.hills.max(1.0)
+                };
+                let tall = (0.8 + 0.3 * lush.clamp(0.0, 1.0) + hash(seed + 3) * 0.2) * keep;
+                // Turned only a little, so the blades keep leaning downwind
                 let rotation = Quat::from_rotation_arc(Vec3::Y, normal)
-                    * Quat::from_rotation_y(hash(seed + 2) * TAU);
+                    * Quat::from_rotation_y((hash(seed + 2) - 0.5) * 0.8);
                 let origin = Vec3::new(x, config.ground_height(x, z) - 0.03, z);
                 patches[(hash(seed + 4) * shades as f32) as usize % shades].push(
                     Transform::from_translation(origin)
@@ -1638,7 +3143,7 @@ fn stream_grass(
                         .with_scale(Vec3::new(1.0, tall, 1.0)),
                 );
                 if hash(seed + 8) < flower_density(&config, x, z) {
-                    let colour = if hash(seed + 9) < 0.8 { 0 } else { 1 };
+                    let colour = if hash(seed + 9) < 0.92 { 0 } else { 1 };
                     flowers[colour % colours].push(
                         Transform::from_translation(origin)
                             .with_rotation(rotation)
@@ -1679,9 +3184,17 @@ fn stream_grass(
     }
 }
 
-/// The sun's orientation: light travels along its -Z.
-fn sun_rotation() -> Quat {
-    Quat::from_euler(EulerRot::ZYX, 0.0, PI * -0.2, PI * -0.22)
+/// The sun's orientation: light travels along its -Z. `SUN_YAW` turns it from the camera's
+/// starting view direction (-Z), clockwise seen from above; `SUN_PITCH` is its elevation.
+fn sun_rotation(config: &Config) -> Quat {
+    if config.sun_yaw.is_nan() || config.sun_pitch.is_nan() {
+        return Quat::from_euler(EulerRot::ZYX, 0.0, PI * -0.2, PI * -0.22);
+    }
+    let (yaw, pitch) = (config.sun_yaw.to_radians(), config.sun_pitch.to_radians());
+    let towards_sun = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos());
+    Transform::default()
+        .looking_to(-towards_sun, Vec3::Y)
+        .rotation
 }
 
 /// Height in metres of the cloud layer.

@@ -153,7 +153,7 @@ pub fn init_meshlet_pipelines(
         first_cell_cull: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_first_cell_cull_pipeline".into()),
             layout: vec![first_instance_cull_bind_group_layout.clone()],
-            immediate_size: 8,
+            immediate_size: 12,
             shader: cull_instances.clone(),
             shader_defs: vec![
                 "MESHLET_INSTANCE_CULLING_PASS".into(),
@@ -166,7 +166,7 @@ pub fn init_meshlet_pipelines(
         first_instance_cull: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_first_instance_cull_pipeline".into()),
             layout: vec![first_instance_cull_bind_group_layout.clone()],
-            immediate_size: 8,
+            immediate_size: 12,
             shader: cull_instances.clone(),
             shader_defs: vec![
                 "MESHLET_INSTANCE_CULLING_PASS".into(),
@@ -179,7 +179,7 @@ pub fn init_meshlet_pipelines(
         second_cell_cull: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_second_cell_cull_pipeline".into()),
             layout: vec![second_instance_cull_bind_group_layout.clone()],
-            immediate_size: 8,
+            immediate_size: 12,
             shader: cull_instances.clone(),
             shader_defs: vec![
                 "MESHLET_INSTANCE_CULLING_PASS".into(),
@@ -192,7 +192,7 @@ pub fn init_meshlet_pipelines(
         second_instance_cull: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_second_instance_cull_pipeline".into()),
             layout: vec![second_instance_cull_bind_group_layout.clone()],
-            immediate_size: 8,
+            immediate_size: 12,
             shader: cull_instances.clone(),
             shader_defs: vec![
                 "MESHLET_INSTANCE_CULLING_PASS".into(),
@@ -206,7 +206,7 @@ pub fn init_meshlet_pipelines(
             ComputePipelineDescriptor {
                 label: Some("meshlet_second_instance_candidate_cull_pipeline".into()),
                 layout: vec![second_instance_cull_bind_group_layout.clone()],
-                immediate_size: 8,
+                immediate_size: 12,
                 shader: cull_instances.clone(),
                 shader_defs: vec![
                     "MESHLET_INSTANCE_CULLING_PASS".into(),

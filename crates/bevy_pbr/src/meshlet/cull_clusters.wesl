@@ -50,6 +50,11 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     if should_occlusion_cull_aabb(aabb, instance_id) {
 @if(MESHLET_FIRST_CULLING_PASS) {
         let id = atomicAdd(&meshlet_meshlet_cull_count_write, 1u);
+        // Out of slots: drop the cluster rather than write below the start of the queue
+        if id > constants.rightmost_slot {
+            atomicSub(&meshlet_meshlet_cull_count_write, 1u);
+            return;
+        }
         let value = InstancedOffset(instance_id, instanced_offset.offset);
         meshlet_meshlet_cull_queue[constants.rightmost_slot - id] = value;
         if ((id & 127u) == 0) {
@@ -74,18 +79,28 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     var sw_raster = project_aabb(clip_from_local, near, aabb, &screen_aabb);
     if sw_raster {
         let aabb_size = (screen_aabb.max.xy - screen_aabb.min.xy) * view.viewport.zw;
-        sw_raster = all(aabb_size <= vec2<f32>(64.0));
+        sw_raster = all(aabb_size <= vec2<f32>(128.0));
     }
 
+    // Software clusters fill the raster cluster buffer from the left, hardware ones from the
+    // right; past the end a cluster is dropped and its count taken back
     var buffer_slot: u32;
     if sw_raster {
         // Append this cluster to the list for software rasterization
         buffer_slot = atomicAdd(&meshlet_software_raster_indirect_args.x, 1u);
         buffer_slot += meshlet_previous_raster_counts[0];
+        if buffer_slot > constants.rightmost_slot {
+            atomicSub(&meshlet_software_raster_indirect_args.x, 1u);
+            return;
+        }
     } else {
         // Append this cluster to the list for hardware rasterization
         buffer_slot = atomicAdd(&meshlet_hardware_raster_indirect_args.instance_count, 1u);
         buffer_slot += meshlet_previous_raster_counts[1];
+        if buffer_slot > constants.rightmost_slot {
+            atomicSub(&meshlet_hardware_raster_indirect_args.instance_count, 1u);
+            return;
+        }
         buffer_slot = constants.rightmost_slot - buffer_slot;
     }
     meshlet_raster_clusters[buffer_slot] = InstancedOffset(instance_id, instanced_offset.offset);
