@@ -9,14 +9,16 @@
 ## Trade Wind fork
 
 This branch (`trade-wind-0.20`) is a fork of Bevy 0.20.1 built for Trade Wind, a flight game
-over huge forested islands. It targets one machine, an Apple M2 Pro at 1080p and 30 fps, and
-pushes Bevy's virtual geometry (meshlet) renderer towards lush forests at a giant scale.
-Working notes, design and benchmark history are in [`TRADE_WIND.md`](TRADE_WIND.md).
+over the island of Tahiti at 1:1 scale: you fly a white-tailed tropicbird over forests, valleys,
+reefs and lagoons at sunset. It targets an Apple M2 Pro, rendering at 720p, upscaled by MetalFX
+to 1440p, at 30 fps, and pushes Bevy's virtual geometry (meshlet) renderer towards lush forests
+at a giant scale. Working notes, design and benchmark history are in
+[`TRADE_WIND.md`](TRADE_WIND.md).
 
 What the fork adds to Bevy:
 
-- **Virtual geometry on Apple M1/M2.** The meshlet visibility buffer works without 64-bit
-  texture atomics (a storage-buffer path), and an upstream depth-pyramid bug is fixed.
+- **Virtual geometry without 64-bit texture atomics.** The meshlet visibility buffer has a
+  storage-buffer path, and an upstream depth-pyramid bug is fixed.
 - **Voxel levels of detail.** Foliage that triangle simplification cannot reduce turns into
   area-preserving voxel proxies, so whole trees stay cheap at any distance.
 - **`MeshletLodSettings`**: detail error in pixels for cameras and shadow maps, with shadows
@@ -28,21 +30,48 @@ What the fork adds to Bevy:
   (12.2 ms to 6.9 ms on the forest scene).
 - **`MeshletWind` / `MeshletWindSway`**: gusting wind on trees, grass and flowers, identical in
   both rasterizers, with correct motion vectors and culling.
-- **Atmosphere with meshlets**: Bevy's procedural atmosphere now works on meshlet views.
-- Fixes to the cluster builder's bounding spheres, and hidden-entity extraction.
+- **Atmosphere with meshlets**: Bevy's procedural atmosphere works on meshlet views; its sky
+  pass is a public system set (`RenderSkySystems`) to order passes against, and the sun disk
+  gets an aureole, the glow haze scatters around a low sun.
+- **Meshlet materials**: contact shadows on meshlet views, and the instance's origin and axes
+  in the meshlet vertex output (per-tree shading such as crown domes).
+- **Regular meshes in front of meshlets keep their motion vectors.** The meshlet prepass ran
+  after the regular prepass and overwrote the normals and motion vectors of anything in front
+  of meshlets, so moving objects took the ground's velocity and TAA and motion blur smeared
+  them see-through. It now runs first.
+- Robustness: TAA drops non-finite colours instead of letting them spread over the frame,
+  prepass pipelines name their entry points, fixes to the cluster builder's bounding spheres
+  and hidden-entity extraction.
 
-The `meshlet_forest` example is the benchmark and showcase: rolling hills, a closed forest of
-four tree variants, streamed grass with flower meadows out to 200 m, Bevy's physical sky,
-raymarched volumetric cumulus lit through the atmosphere, and wind. It runs in about 23 ms per
-frame on the M2 Pro with shadows.
+The `meshlet_forest` example is the benchmark, showcase and game:
+
+- **`LAYOUT=tahiti`**: Tahiti from its elevation model, streamed terrain with procedural detail,
+  rainforest and coconut palms streamed around the camera, rivers and waterfalls, an FFT ocean
+  with a made-up reef and lagoon (`bevy_fft`, patched), raymarched clouds, a moist Pacific
+  atmosphere at sunset. Lighting is baked where real-time shadows do not reach: mountain and
+  canopy shadows, sky occlusion and bounce light, blended into the shadow maps, screen-space
+  bounce light and reflections near the camera.
+- **`GAME=1`**: the flight game. A rigged tropicbird at real size with procedural flapping,
+  gamepad controls (bank to turn, trigger barrel rolls, right-stick camera), free flight and a
+  time attack over three tracks (the Papenoo valley, the north coast, a summit climb),
+  synthesised wind, bird call and music, a foam and spray trail when skimming the sea, motion
+  blur, and a menu with display and audio settings.
+
+```sh
+BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1 \
+  cargo run --release --example meshlet_forest --features "meshlet meshlet_processor free_camera"
+```
+
+The forest benchmark of the earlier history still runs:
 
 ```sh
 FLY=1 FLY_PITCH=10 LAYOUT=meadow TREES=50000 SPACING=9 TREE_SCALE=3 CELL=64 HILLS=60 GRASS=100 ALTITUDE=15 \
   cargo run --release --example meshlet_forest --features "meshlet meshlet_processor free_camera"
 ```
 
-The tree assets are licensed and not in the repository (`assets/trade_wind/` is git-ignored);
-see `TRADE_WIND.md` for how they are converted.
+The tree, bird and elevation assets are licensed or generated and not in the repository
+(`assets/trade_wind/` is git-ignored); see `TRADE_WIND.md` for how they are made. The water
+needs `bevy_fft` checked out next to this repository, on its `trade-wind` branch.
 
 ## What is Bevy?
 
