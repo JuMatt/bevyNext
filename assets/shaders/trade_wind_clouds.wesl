@@ -446,14 +446,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Cirrus behind the cumulus
     let t_cirrus = (CIRRUS_ALTITUDE - eye.y) / max(cirrus_ray.y, 1e-3);
+    // (behind any mountain in the way: the high layers were painted over peaks that rise above
+    // the eye, pale streaks across them)
     let cirrus_alpha = cirrus(eye.xz + cirrus_ray.xz * t_cirrus)
-        * (1.0 - smoothstep(20000.0, 60000.0, t_cirrus));
+        * (1.0 - smoothstep(20000.0, 60000.0, t_cirrus)) * select(1.0, 0.0, t_scene < t_cirrus);
     let cirrus_colour = sunlight * vec3<f32>(0.92, 0.95, 1.0) * 0.95;
 
     // The high deck, behind everything else: lit pink and gold from below at sunset
     let t_deck = (DECK_ALTITUDE - eye.y) / max(cirrus_ray.y, 1e-3);
     let deck_a = deck_alpha(eye.xz + cirrus_ray.xz * t_deck, globals.time)
-        * (1.0 - smoothstep(60000.0, 160000.0, t_deck)) * select(0.0, 1.0, cirrus_ray.y > 0.0);
+        * (1.0 - smoothstep(60000.0, 160000.0, t_deck)) * select(0.0, 1.0, cirrus_ray.y > 0.0)
+        * select(1.0, 0.0, t_scene < t_deck);
     let deck_c = deck_colour(cirrus_ray, towards_sun, sunlight * 3.14159, deck_a);
     if alpha <= 0.003 && cirrus_alpha <= 0.003 && deck_a <= 0.003 {
         discard;
