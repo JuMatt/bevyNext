@@ -397,7 +397,10 @@ impl Dem {
             let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         };
-        let inland = smooth(80.0, 400.0, self.inland_distance(x, z));
+        // (Tahiti's coastal plain is wooded, gardens and palms, to within a few tens of metres of
+        // the beach: a 400 m ramp left it open grass, which the low sun lit tan, a pale glow
+        // along every distant coast)
+        let inland = smooth(30.0, 160.0, self.inland_distance(x, z));
         let slope = self.slope(x, z);
         // Tahiti's cliffs are green nearly to the top: only the sheerest faces go bare
         let cliffs = 1.0 - smooth(2.2, 3.6, slope);
@@ -453,7 +456,7 @@ impl Dem {
         // The mean of the shader's sand texture, so the far beach matches the near one
         let sand = Vec3::new(0.70, 0.62, 0.50);
         // (an olive tropical grass, not lawn green)
-        let grass = Vec3::new(0.2, 0.32, 0.08) * (0.9 + 0.2 * fbm(x / 60.0, z / 60.0, 2));
+        let grass = Vec3::new(0.16, 0.27, 0.07) * (0.9 + 0.2 * fbm(x / 60.0, z / 60.0, 2));
         // Rainforest canopy: a bright, yellowish green in the sun (the shader adds the crowns)
         let forest = Vec3::new(0.06, 0.2, 0.03) * (0.85 + 0.3 * fbm(x / 300.0 + 3.0, z / 300.0, 3));
         let cover = self.forest_cover(x, z);
@@ -1830,7 +1833,7 @@ fn canopy_sun(dem: &Dem, towards_sun: Vec3, terrain_sun: &[u8]) -> Vec<u8> {
                         continue;
                     }
                     let mut lit_sum = 0.0;
-                    for share in [0.55f32, 0.8, 1.0] {
+                    for share in [0.3f32, 0.55, 0.8, 1.0] {
                         let h0 = ground[cell] + crown * share;
                         let mut lit = 1.0f32;
                         let mut d = step;
@@ -1848,7 +1851,7 @@ fn canopy_sun(dem: &Dem, towards_sun: Vec3, terrain_sun: &[u8]) -> Vec<u8> {
                         }
                         lit_sum += lit;
                     }
-                    *o = ((lit_sum / 3.0) * terrain * 255.0) as u8;
+                    *o = ((lit_sum / 4.0) * terrain * 255.0) as u8;
                 }
             });
         }

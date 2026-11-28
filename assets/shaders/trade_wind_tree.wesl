@@ -101,12 +101,15 @@ fn fragment(
     let uv = (vertex_output.world_position.xz - bake_grid.xy) / (bake_grid.zw * vec2<f32>(textureDimensions(bake)));
     let baked = textureSampleLevel(bake, bake_sampler, uv, 0.0);
     // (the bake's 30 m cells: a soft edge rather than a stepped one where the shadow ends)
-    // Past the shadow maps (450 m), the bake that counts the neighbouring crowns too (the
-    // bounce bake's alpha): there the low sun reaches only the crowns' tops, as the shadow maps
-    // show nearer; within them, the terrain's alone (the maps add the crowns)
     let bounce_sample = textureSampleLevel(bounce_map, bake_sampler, uv, 0.0);
-    let past_maps = smoothstep(300.0, 450.0, length(vertex_output.world_position.xz - view.world_position.xz));
-    let sun_seen = smoothstep(0.15, 0.85, mix(baked.b, bounce_sample.a, past_maps));
+    // The crowns' shade on each other (the bounce bake's alpha over the terrain's sun): the
+    // nearest shadow maps resolve it crown by crown, the coarser ones beyond about 100 m cannot,
+    // and the forest there looked sunlit, a shadow front following the camera. From 30 to 140 m
+    // the bake's share takes over, so the forest has the same shade near and far, and the near
+    // maps add only the detail
+    let crown_shade = saturate(bounce_sample.a / max(baked.b, 0.02));
+    let self_shade = mix(1.0, crown_shade, smoothstep(30.0, 140.0, length(vertex_output.world_position.xz - view.world_position.xz)));
+    let sun_seen = smoothstep(0.15, 0.85, baked.b) * self_shade;
     // Crowns stand 20 to 30 m above the ground the bake measured: they see more of the sky
     let sky_seen = mix(baked.a, 1.0, 0.35);
     let bounce = bounce_sample.rgb * BOUNCE_LIGHT;

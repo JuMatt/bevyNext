@@ -152,8 +152,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.N = pbr_input.world_normal;
     // Past the shadow maps (450 m), where the forest is drawn, the bake that counts the
     // neighbouring crowns too (the bounce bake's alpha), as the shadow maps do nearer
+    // (and from 30 to 140 m, as the trees do: see `trade_wind_tree.wesl`)
     let crowns_sun = textureSample(bounce_map, bake_sampler, bake_uv).a;
-    let sun_seen = mix(baked.z, crowns_sun, smoothstep(300.0, 450.0, distance) * smoothstep(1.0, 6.0, canopy));
+    let crown_shade = saturate(crowns_sun / max(baked.z, 0.02));
+    // (the bake knows where the forest is: on bare ground its share is 1)
+    let sun_seen = baked.z * mix(1.0, crown_shade, smoothstep(30.0, 140.0, distance));
     let sky_seen = mix(1.0, baked.w, 0.85);
     // How much forest there is here, from the canopy's height above the ground (cover times
     // `CANOPY_HEIGHT`, 24 m, times its bumps, about 0.78): the stand-in for crowns only as
