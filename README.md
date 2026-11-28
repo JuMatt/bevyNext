@@ -15,6 +15,8 @@ to 1440p, at 30 fps, and pushes Bevy's virtual geometry (meshlet) renderer towar
 at a giant scale. Working notes, design and benchmark history are in
 [`TRADE_WIND.md`](TRADE_WIND.md).
 
+**Minimum requirement: a Mac with an Apple M2 Pro** (macOS, Metal).
+
 What the fork adds to Bevy:
 
 - **Virtual geometry without 64-bit texture atomics.** The meshlet visibility buffer has a
