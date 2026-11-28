@@ -123,8 +123,15 @@ AgX, with an added contrast control and preservation of the input colour ratios.
 
 ### Upscaling
 
-Spatial only. `bevy_metalfx` 0.5 targets Bevy 0.20 and wgpu 30 and has a spatial mode; it
-is untested with this fork.
+Anti-aliasing runs before the upscale: `AA=smaa` (default, cheapest, no ghosting), `AA=taa`
+(about 1 ms more on the island: depth and motion-vector prepass plus Bevy's TAA; smoother
+foliage, meshlet motion vectors include the wind), or `AA=off`.
+
+Spatial only. `UPSCALE=metalfx` (`examples/3d/meshlet_forest/metalfx.rs`): the 3D camera
+renders at `HEIGHT` into an `Rgba16Float` image, Apple's `MTLFXSpatialScaler` (linear mode,
+reached through the Metal objects under wgpu, in its own command buffer) upscales it to a
+window `OUT_HEIGHT` (1080) high, and a 2D camera shows the result. 720p to 1080p on the
+Tahiti view costs about 1.6 ms (19.8 to 21.4 ms, including the larger window).
 
 ### Where the fork stands against that design
 
@@ -274,6 +281,14 @@ is untested with this fork.
     the walk. Images are identical (diff 0). `MESHLET_NO_SHORTCUT=1` turns it off.
 20. **`MeshletMesh::aabb()`** and `MeshletAabb` are public, for proxies built from a mesh's
     bounds.
+21. **Screen-space transmission with meshlets** (`material_pipeline_prepare.rs`). The meshlet
+    main-pass view key left out `ScreenSpaceTransmission`, while the view bind group carried
+    its texture, so any transmissive material in a meshlet scene broke every meshlet pipeline
+    (bind group layout mismatch). Needed by the island sea's screen-space reflections.
+22. **Prepass entry points named** (`prepass/mod.rs`, outside `meshlet/`). The prepass pipeline
+    left wgpu to infer the `vertex` and `fragment` entry points; with the island terrain's
+    extended material wgpu found more than one fragment entry point and refused the pipeline,
+    so no depth prepass (AO, TAA, reflections) worked on the island.
 
 ### Forest-patch proxies (HLOD), in the bench
 
@@ -299,23 +314,268 @@ is near trees at full detail (the hardware raster path): proxies nearer than 100
   the two coarsest built for every chunk at start (0.1 s), finer ones on background threads.
   Skirts hide level seams. Only near chunks could cast shadows, and none do (10 ms for little
   visible gain).
-- Forest: past about 450 m it is the terrain: canopy bumps in the mesh and crowns drawn per
-  pixel by `assets/shaders/trade_wind_terrain_fragment.wesl` (cellular domes at 9 m and 27 m,
-  chosen by pixel footprint). Nearer, `trade_wind_terrain.wesl` sinks the canopy into the
-  forest floor and real trees stand, streamed in 64 m cells (the PBR oaks and saplings; the
+- Forest: past about 450 m it is the terrain: canopy bumps in the mesh (24 m high) and crowns
+  drawn per pixel by `assets/shaders/trade_wind_terrain_fragment.wesl` (cellular domes at 9 m
+  and 27 m, chosen by pixel footprint). Nearer, `trade_wind_terrain.wesl` lowers the canopy to
+  60 % of its height, a closed lower canopy the real trees' crowns rise out of (no ground shows
+  between them, and the far canopy meets the trees at their height), and sinks it to the
+  forest floor within 60 to 150 m, where the camera walks. Real trees stand there, streamed in
+  64 m cells; broadleaf crowns are widened 1.5 to 2x horizontally, as open-grown tropical
+  trees are, and canopy trees outnumber saplings about 9 to 1 (the PBR oaks and saplings; the
   medlars' 1.4 million-triangle bark cost 15 ms in shadows). Coconut palms are procedural
   (`tahiti::palm_meshes`), in groves along the shore and on the coastal plain.
 - Sea: no bathymetry in the model, so depth is made up from the distance to the coast: a
   lagoon to a fringing reef 400 to 1,200 m out, passes where a noise field says, then the
-  outer slope. `assets/shaders/trade_wind_ocean.wesl` colours by depth, breaks foam on the
-  reef crest and the shore, moves the surface with four wave trains and noise, lit by Bevy's
-  PBR with a Fresnel sky reflection.
-- Grass near the camera on open ground (not sand); flat cheap clouds (`CLOUD_STEPS=0`).
-- 720p: 12.8 ms on the coast among palms, 2.7 ms from the air over the lagoon.
+  outer slope. `assets/shaders/trade_wind_ocean.wesl`, no extra pass but the reflections':
+  a radial grid that follows the camera (5 cm apart at its centre, 6 % more per ring) lifted
+  into five Gerstner trains, damped in the lagoon and the shallows, each fading out of the
+  geometry where the grid is too coarse for it; clear water drawn as what it shows: the view
+  ray refracts down to a made-up floor (the beach sand texture, lumpy coral patches, animated
+  caustics), Beer-Lambert absorption (red first) down and back up, single scattering from
+  the water column, sun through the wave crests; foam on the reef crest and in the shore
+  break; Fresnel between that and the reflection: screen-space (the reflected ray marched in
+  growing steps through the depth prepass and refined by bisection, reading the opaque
+  scene's colour from Bevy's transmission copy; `REFLECTIONS=0` turns it off; about 0.4 ms),
+  falling back to a sky gradient. Its own prepass shader (flat sea level) gives TAA its
+  motion vectors.
+- Lighting bake (`tahiti::lighting_bake`, 0.2 s at load on all cores): per model cell, the
+  normal of the ground as drawn, a soft sun shadow (a march towards the sun over the
+  heightfield, until the ray clears the highest peak), and the sky the ground sees (horizon
+  angles in eight directions out to 1.4 km). The terrain shader takes the far terrain's normal
+  from it (its meshes are coarser than the model past 1 to 2 km, which smoothed ridges into
+  facets) and darkens shadowed slopes and ravines through the albedo. The sun is fixed, so
+  this costs nothing per frame; moving the sun would mean baking again (0.2 s).
+- Look: the default sun is a morning sun in the east (`SUN_YAW` 105, `SUN_PITCH` 38), which
+  lights the default view's peaks from the side; from the south it backlit them, flat and
+  dark. Clearer air (`AIR=0.6`, the Earth atmosphere's density). Cliffs keep their forest up
+  to near-vertical faces, bare ones are mossy basalt. A colour grade (saturation 1.18,
+  midtone contrast 1.08). Canopy crowns each get their own green, in larger patches too.
+- Below the model's 30 m (`Dem::ground`): gullies down every slope at 150, 55 and 19 m
+  spacing (an erosion filter: Gabor kernels aligned with the flow, sharp crests and rounded
+  floors, scaled by steepness); on beaches a berm where the waves stop, scalloped into cusps,
+  a steeper swash zone and low dunes behind; on land hummocks and hollows down to about a
+  metre. Near the camera a 320 m patch at 1 m spacing (rebuilt in the background as the
+  camera moves, hidden above 220 m) carries that detail; its border blends into the chunks'
+  exact triangles, and the chunks bury their vertices under it (`fine_patch` uniform), so no
+  seam and no discard. Costs nothing measurable.
+- Rivers, waterfalls and lakes (`meshlet_forest/rivers.rs`), found in the model at load
+  (0.2 s): priority-flood fill, steepest-neighbour drainage, catchment areas; every course
+  draining over 1 km2 is traced to the sea, smoothed, its level never rising downstream,
+  width and depth from the catchment. Checked against the map: the largest are the Papenoo
+  (90.7 km2 at the mouth, ORSTOM measured 79.7 km2 at a station near the coast), Punaruu,
+  Taharuu, Tuauru, Vaitepiha, Fautaua, Orofero and Vaihiria; a 283 m cascade lands where
+  the Faarumai falls are. Beds are carved into the ground; streams run under the closed
+  canopy (only rivers from about 6 km2 open a gap), so from the air they barely show, as
+  in reality. Ribbons drawn by `trade_wind_river.wesl`: clear water over a stony bed, mostly
+  transparent, ripples moving downstream, white water on rapids and falls, fading out from
+  350 m to 1.5 km (falls keep a faint thread); drawn a little towards the camera in
+  proportion to distance, since the far terrain's triangles bridge over their beds. Lakes:
+  the model flattens water to one height; the only flat land it has is Faa'a airport, so
+  none are drawn (Lake Vaihiria is not flattened in it).
+- `VIEW=teahupoo`: the aerial shot of the Teahupo'o break at sunset, under 1 km out from
+  the Hava'e pass (a real pass cut through the made-up reef, `KNOWN_PASSES`, position
+  approximate), sun 8 degrees up in the west-north-west, exposure 12.4. The swell breaks in
+  a line on the outer reef edge in sets and rolls across the flat as whitewater.
+- Lake Vaihiria (`KnownLake`, `Rivers::add_lake`): found in the model itself, a closed
+  hollow floored at 464 m whose rim overflows at about 479 m, near 17.6759 S 149.4166 W,
+  broad at its north end and narrowing south where its stream comes in. Sources give about
+  470 m; one gives 0.8 km2 and 20 m deep, which does not fit the photographs (cars on the
+  far shore put it at about 230 m across there), so it is 420 x 200 m at 472 m. `VIEW=vaihiria`
+  looks north down it from above the inlet, as the photographs do. Delta at the inlet: the
+  ground flattened into the water (a few cm per metre), bare mud with an organic outline,
+  drawn up close by `trade_wind_terrain_fragment.wesl` (braided wet channels, gravel bars,
+  cracked dried mud, tufts), no trees or grass on it; a grassy flat at the outlet with clumps
+  of trees; dark tannin water. Still procedural and too regular up close (photographic mud
+  and gravel textures next), and the close-up view costs 38 ms.
+- River sediment, island-wide (`rivers::Fan`, `Rivers::sediment`): what the lake taught,
+  applied wherever it makes sense. A fan of mud and gravel where every river of 3 km2 or more
+  reaches the sea and where every river enters a lake (its outline lobed by noise, its
+  surface graded to the water a few cm per metre and shoaling under it), and gravel bars on
+  the slow stretches of rivers of 4 km2 or more. No trees or grass on it. Drawn with Poly
+  Haven's CC0 `brown_mud_03` and `ganges_river_pebbles` (2k, darkened to basalt grey), two
+  scales each, pebbles on the bars, mud in the hollows, braided wet channels and a wet band
+  above the water line (height carried in the vertex colour's alpha). The terrain material
+  shares one sampler between all sediment textures and one between the sand's: Metal allows
+  16 per stage. The pebble PNGs come 16-bit and are re-saved 8-bit (the loader does not
+  convert them).
+- Peaks: the model is sharpened at load (`sharpen`: unsharp mask, Gaussian of 4 cells,
+  stronger with altitude, at most 80 m either way); a cell-sized mask amplified the model's
+  noise into rows of spikes and was dropped.
+- Canopy (far forest, terrain shader): crowns at 4.6, 10 and 28 m, brighter lime to dark
+  green per crown and in patches, a few pale silvery crowns, dark gaps; grey rock scars,
+  streaked down the fall line, in patches on faces steeper than about 60 degrees.
+- NaN heights: the gully shaping could raise a slightly negative number to a fractional
+  power; the NaN vertices blacked out whole frames whenever such a point was in view. Fixed
+  (clamped), and every bench shader now drops NaN and clamps to a finite colour.
+- Teahupo'o, matched to a photograph (`VIEW=teahupoo`, portrait 0.8, 44 degree lens): the
+  camera was found by fitting the model's skyline and shoreline to the photograph's (10 px
+  RMS): 1.9 km out to sea from the Hava'e pass, 440 m up, bearing 21 degrees, which puts the
+  pass (-17.85983, -149.25263, from satellite imagery) dead centre, as in the photograph. The
+  model was then edited so the silhouette matches (14 to 2 px RMS; `docs/trade_wind/fit_skyline.py`,
+  original kept as `height_orig.r32`, edited cells are excluded from sharpening and crests).
+  The reef there meets the pass about 330 m out and runs seaward from it on both sides (the
+  V of breakers). The sea: Bevy's ambient specular put a warm grey veil over the water, so
+  the water shaders take no specular from Bevy's lighting and do the sky's reflection and the
+  sun's glint themselves, calibrated to the photograph's deep navy. Sunset light: sun at 248
+  degrees, 11 up, ambient 2600, clear air (0.35), EV 12.
+- Trees out to 6,000 m (`TREE_RADIUS`), in distance bands: full forest to 2 km, then one
+  planting point in three (2 to 4 km) and one in eight (past 4 km), saplings dropped and the
+  rest grown 1.45x and 2.1x broader so the canopy stays closed; a cell is replanted when it
+  moves into another band (100 m hysteresis). About 3.7 GB resident.
+- Canopy trees: Poly Haven's CC0 `island_tree_01`/`02` (photographed bark and leaf textures,
+  modelled leaves), converted by `docs/trade_wind/island_tree.py` (trunk and branches packed
+  into one bark atlas, scaled to 19 and 15 m) with banded leaf atlases from the photographed
+  leaves by `docs/trade_wind/photo_leaf_atlas.py` (background filled with the leaves' mean
+  colour, so distant levels stay green). Planted every 8 m (their crowns are 15 to 25 m):
+  every 4.6 m stacked crowns for 13 ms more. Distance bands 800 / 2,000 / 4,000 m keep 1/2,
+  1/5, 1/12 of the points. 27 ms over the forest, 28 ms flying at 60 m/s (`FLY_SPEED`).
+- Rivers: narrower (half width 0.8 + 1.1 sqrt(km2), at most 13 m), only from 3 km2, dark
+  water over dark basalt.
+- Sunset (island default: sun 4 degrees up, bearing 258): a high cloud deck at 6.5 km
+  (altocumulus masses and cloudlets) lit gold beside the sun, pink and purple away from it;
+  mid-Pacific marine air (`MOIST`, sea-salt Mie about three times the continental, 1.5 km
+  scale height); white sunlight (the atmosphere reddens it; a hand tint doubled it into a
+  yellow cast); bloom, auto-exposure, AO, 3 shadow cascades to 450 m on by default; the sea
+  reaches about 196 km (`WaterQuadtree` 17 levels, far plane 250 km). The sea reflects the
+  sky through the FFT water's environment light; a hand-drawn cloud reflection over part of
+  the sea showed as patches along the 30 m sea grid and was dropped.
+- Sky in the sea: the surf layer over the FFT water (`SurfLayer`) adds the sunset sky's
+  glow by Fresnel, by direction only (water at sunset mirrors a blurred sky, not cloud
+  shapes); it rides 0.12 to 3.5 m above sea level with the camera's height (at sea level the
+  FFT swell rose through it and hid it in patches, the "polygon" blotches).
+- Ground close up: parallax occlusion mapping (`parallax` in the terrain shader: up to 16
+  steps, mip-correct gradients, depth fading out by 30 m so it never switches) on beach sand
+  (3 cm of relief), river mud (4 cm), river pebbles (6 cm) and a new rainforest floor of leaf
+  litter (Poly Haven's CC0 `brown_mud_leaves_01`, 5 cm, blended in over 40 to 120 m where the
+  canopy is sunk). Heights are packed into the colour maps' alpha (no extra bindings).
+- Rivers: the surface's edges never stand above the bank there (a level sheet hung in the air
+  where the ground fell away across the river); the pull towards the camera cut to a few cm.
+- The sea: the FFT water alone, plus this bench's surf foam over it; the hand-coloured sky glow
+  laid a film with a hard edge over the lagoon and is off.
+- Trees take the lighting bake (`TreeMaterial`, `trade_wind_tree.wesl`, made lazily as cells
+  stream): the mountains' shadows (long at sunset, far past the cascades) and the sky a
+  valley loses now darken the canopy as they darken the ground.
+- Baked bounce light (`bounce_bake`, linear RGB per 30 m cell): sunlit surfaces around a
+  point, each by its own albedo (canopy, sand, mud, water), sampled at 30/90/250 m in eight
+  directions with the cosine at both ends (a plane does not light itself, a flat plain sees
+  nothing), added to the sky term in the terrain and tree shaders. `BAKE_DUMP=dir` writes
+  both bakes raw for inspection.
+- Contact shadows on the island camera (`CONTACT=0` off); the meshlet material pipeline now
+  keys contact shadows (binding 16 mismatch crashed the frame otherwise).
+- Inland cells at or below sea level are land (`fill_inland_sea`): the Papenoo had ended in
+  one 2 km up its valley, drawn as a little sea with a beach. Big rivers keep a gravel bed
+  1.7 times the water's width; their water shows to 5 km (streams still fade by 1.5 km).
+- The FFT water's waves are scaled by a calm map (`bevy_fft` patched: `calm_map`,
+  `calm_rect`): none in the last few metres of depth, a third inside the reef.
+- Streams under the canopy mirror its dark undersides, not the sky (pale-blue specks).
+- The flight game (`GAME=1`, `meshlet_forest/game.rs`): a white-tailed tropicbird modelled in
+  code (white body, black eye bar, black wing bars and outer primaries, yellow-orange bill,
+  two tail streamers; wings in two panels that flap, glide and flex), an arcade glide model
+  (bank to turn, flap for speed, dives gain speed, stall drops the nose, barrel rolls on
+  L1/R1, canopy and sea brushed not crashed into, ceiling 2000 m), chase camera, menu (free
+  flight, time attack, settings: motion blur, invert pitch, music), and a time attack of 22
+  rings up the Papenoo valley built from the traced river (4.9 km, about three minutes),
+  3 s per missed ring, best time. Starts 130 m up at sea. Sounds synthesised as they play
+  (`sounds.rs`): wind louder and brighter with speed, the bird's call at take-off, and three
+  tracks chosen in the settings: Island strum (Karplus-Strong ukulele), Lagoon (pad chords
+  and bells) and Drift (drone, swell, marimba), the ambient two through a small Freeverb-style
+  reverb. `GAME_START=free|time` skips the menu; `MUSIC_DUMP=dir` writes them all as WAV.
+- The bird: modelled in Blender (`docs/trade_wind/tropicbird.py`, writes
+  `assets/trade_wind/bird/tropicbird.bin`): one subdivision surface from a low-poly cage, the
+  wings extruded out of the body's flanks so they fair into it, species proportions, a deep
+  decurved bill, UVs laid out per part, ambient occlusion baked in Cycles. `bird.rs` skins it
+  to a 10-joint skeleton (shoulders, wrists, tail, streamers) with blended weights and paints
+  it from a generated feather atlas (colour and normal map: flight feathers, coverts, contour
+  feathers, the bar, comma and primaries). `BIRD_CAM=side|front|top|close` frames it;
+  `GAME_BLUR=0` starts with motion blur off.
+- Engine fix (`bevy_pbr/src/meshlet/mod.rs`): the meshlet prepass now runs before the regular
+  prepass. It wrote normals and motion vectors over any regular mesh in front of meshlets, so
+  a moving one took the ground's velocity and TAA/motion blur smeared it see-through.
+- Controls: the stick banks (to 70 degrees, levelling when released) and pitches (no loops),
+  L2/R2 barrel roll, Cross/R1 flap, Circle/L1 brake, the right stick swings the camera round
+  the bird (eases back behind when released). A loading screen (`LOADING_SECS`, 10)
+  holds the menu until the forest has streamed in. Settings > Display switches to borderless
+  fullscreen (`GAME_FULLSCREEN=1` at start): the MetalFX output is stretched to the screen,
+  the render resolution is unchanged.
+- The bird is now the rigged, textured CharForge model (`assets/trade_wind/bird/tropicbird_rigged.glb`)
+  at the real size (0.95 m span); the game drives its humerus, hand, tail and streamer bones
+  (`rig_bird`, `BoneRest`); `BIRD_MODEL=blender` falls back to the generated one. The chase
+  camera's distances scale with the bird.
+- Skimming the sea (to 0.6 m over it): a soft foam wake that spreads and fades, and spray
+  drops glinting in the sun (`water_trail`); `GAME_SKIM=1` starts a flight skimming out to sea.
+- Time attack tracks (menu > Time attack): Papenoo valley (up the river), North coast (180 m
+  off the shore, each step turning as far towards the land as it can), Summit climb (the
+  steepest way down from the highest point within 6 km of the coast, flown upwards); best time
+  per track. `GAME_START=time GAME_TRACK=n` flies one directly. Settings > Audio: music track,
+  music and effects levels (left/right). Loading screen 15 s (`LOADING_SECS`).
+- Lighting fixes: the forest's crowns shade each other past the shadow maps (`canopy_sun`,
+  the bounce bake's alpha); the island's baked shadow reaches the water (calm map green
+  channel, `water_sun` in `bevy_fft`); the sun's path wider (capillary slope variance); a faint
+  aureole round the sun (`sample_sun_radiance`); no lone cumulus over the island (it formed
+  as smooth eggs). The green glow off beaches: submerged sand was glossy and mirrored the low
+  sun (now matte under the sea), refraction traces could land on the dry shore (rejected above
+  the surface), and the underwater bed light now follows its slope (`underwater_lighting_on`).
+- Palms: dense fronds (22 to 28, 64 leaflet pairs each, a V near the base, drooping to the tip,
+  per-leaflet tones and dry tips from `palm_frond_texture`), dead fronds and coconuts.
+- Forest edge: the canopy's ground darkening and its stand-in crowns scale with the real
+  cover (they were full wherever cover passed 3 %, a dark band along every forest edge).
+- Clouds: the march stops at the terrain (depth prepass), fading over 250 m; the high deck
+  mostly grey-lavender, peach and gold towards the sun, thick parts darker. Sun disc 0.8
+  degrees, dimmer so its colour shows; bloom 0.2.
+- Shoreline from a signed distance to the coast with noise (the model's cells drew low
+  islands with stair-stepped edges); sediment fans only at lake inlets (`SEA_FANS=1` for the
+  river-mouth fans, which laid brown plates across the lagoon).
+- Frame budget at 6 km (720p, TAA, MetalFX to 1440p): forest views 32.5 ms, coast 16 to 27 ms,
+  Teahupo'o 19 ms. Savings: the sky's environment light filtered once instead of every frame
+  (`sky_light.rs`, from bevy_fft's beach; 3 ms), thinner far bands (3 ms), the foam overlay
+  leaving early away from the reef, an error floor of 2.5 cm in the meshlet LOD selection
+  (`cull_shared.wesl`, `MESHLET_ERROR_FLOOR`: no level finer than that is drawn however close).
+  Still slow: the camera inside or just above a crown (51 to 73 ms): the few trees against
+  the lens are rasterised in hardware at full detail (the vertex stage of `raster_hardware`).
+- Black frames, the last causes: `pow` of a negative base and `smoothstep` with reversed
+  edges in the surf code (both NaN on Metal), blended in through the foam's alpha. TAA
+  (`taa.wesl`) now drops non-finite colours from its history and input, so one NaN pixel can
+  no longer spread over the whole frame.
+- Geometry: five straight-down shots over the island found no holes or cracks (skirts on
+  every chunk, the fine patch blends into the chunks' exact triangles).
+- Far canopy (terrain shader): domain-warped crowns (no fish-scale pattern), stands of 80 m,
+  sky light cut to 55 % where crowns are below a pixel (a canopy is a volume, lit on top),
+  matte leaves (a sheen turned mountainsides sky-grey).
+- Wind: whole trees lean and rock slowly; the per-vertex flutter read as writhing branches.
+- Water: `bevy_fft` (FFT ocean, 4 cascades incl. a 1 km swell cascade, quadtree surface,
+  transmissive optics showing the seabed) plus this bench's breakers as a blended layer.
+- Earlier trees out to 3,400 m; the far canopy's crowns, colour and speckle were
+  measured against the trees across the hand-over and matched, so the edge does not show.
+- Peaks: knife-edge crests from ridged noise where the ground is convex and high.
+- Rendering budget: island at 720p, TAA, MetalFX to 1440p by default; tree error 3 px (same
+  look, half the raster time). About 15 to 28 ms; the Vaihiria view is at 34 ms.
+- Half-float overflow: the sun's glint on calm water exceeded the HDR target's range; the
+  infinity turned whole frames black (the "random" black screenshots). Water output is now
+  clamped.
+- Beach: Poly Haven's CC0 `coast_sand_01` (2k, in `assets/trade_wind/pbr/textures`, not in
+  git) on the shore band (the terrain's second UV set carries the sand share), at two scales
+  so it does not tile, brightened to pale coral sand; its edge with the grass broken by noise;
+  wind ripples that fade before they turn to moire; a dark, glossy wet band at the waterline
+  whose edge laps with the swash.
+- Grass near the camera on open ground (not sand).
+- Sky and light, all cheap: Bevy's atmosphere (its aerial-perspective volume is a froxel
+  grid); trade-wind cumulus with bases at 1,300 m that cap the peaks, as height fields:
+  each cloud is a flat base curling up at the edges under a billowed top, found along the
+  view ray by a short march (12 to 36 steps, more for grazing rays) refined by bisection, so
+  neither grain (a jittered volume march without temporal accumulation) nor banding (one
+  without jitter) shows; lit from the top's normal, a self-shadow sample towards the sun, grey
+  mottled bases, wispy thin edges with a silver lining. No measurable cost. Sun shafts and
+  humid haze: Bevy's volumetric fog in a 700 x 400 m box that follows the camera, cut by the
+  sun's shadow cascades, scattering without absorbing (about 0.5 to 1 ms; `SHAFTS=0` turns it
+  off). The sky's own environment light (`SKY_ENV_SIZE=64`) cost 2.2 ms for no visible change
+  and stays off.
+- 720p: about 21 ms on the coast and from 70 m over the forest (12.8 ms before the closed
+  canopy and the sky work), 9 to 10 ms on the beach looking out to sea.
 
-Still to do on the island: reef and lagoon from real data if a bathymetry source turns up,
-rivers, rock and cliff detail meshes, villages, cloud caps on the peaks, wave geometry near
-the camera, and the far-terrain proxies for the 10 million tree test on the island itself.
+Still to do on the island (nature only: no villages or towns): reef and lagoon from real data
+if a bathymetry source turns up, rivers, rock and cliff detail meshes, wave geometry near the
+camera, a more varied far forest (several species, not one crown pattern), and the
+far-terrain proxies for the 10 million tree test on the island itself.
 
 ### Open bugs (found 2026-11-26)
 

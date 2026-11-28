@@ -797,6 +797,16 @@ indexmap = "2"
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 ureq = { version = "3.0.8", features = ["json"] }
 
+# The water of the `meshlet_forest` bench's island: GPU FFT ocean, surface and optics
+# (mate-h/bevy_fft, MIT, checked out next to this repository)
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies.bevy_fft]
+path = "../bevy_fft"
+
+# MetalFX spatial upscaling in the `meshlet_forest` bench, through the Metal objects under wgpu
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+wgpu = { version = "30", default-features = false, features = ["metal"] }
+
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 getrandom = { version = "0.4", default-features = false, features = [
   "wasm_js",
@@ -5824,3 +5834,7 @@ bevy_pbr = { path = "crates/bevy_pbr" }
 bevy_core_pipeline = { path = "crates/bevy_core_pipeline" }
 bevy_sprite_render = { path = "crates/bevy_sprite_render" }
 bevy_ui_render = { path = "crates/bevy_ui_render" }
+
+# bevy_fft depends on `bevy` from crates.io: build it against this fork instead
+[patch.crates-io]
+bevy = { path = "." }

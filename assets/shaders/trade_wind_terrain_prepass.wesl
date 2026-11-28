@@ -7,10 +7,19 @@ import bevy_pbr::{
         view_transformations::position_world_to_clip,
         mesh_view_bindings::view,
     },
-    prepass::io::{Vertex, VertexOutput, decompress_vertex},
+    prepass::{
+        bindings as prepass_bindings,
+        io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    },
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fade: vec4<f32>;
+/// The fine patch's inner rectangle (min x, min z, max x, max z).
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var<uniform> fine_patch: vec4<f32>;
+/// Added to the sand share of the fine patch's vertices.
+const PATCH_MARK: f32 = 4.0;
+
+const UNDER: f32 = 0.6;
 
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
@@ -23,7 +32,13 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // the camera-centred cascades)
     let canopy = vertex.uv_b.x;
     let distance = length(world.xz - view.world_position.xz);
-    world.y -= canopy * (1.0 - smoothstep(fade.x, fade.y, distance));
+    let rise = mix(smoothstep(fade.z, fade.w, distance) * UNDER, 1.0, smoothstep(fade.x, fade.y, distance));
+    world.y -= canopy * (1.0 - rise);
+    // Chunk vertices under the fine patch go well below it, out of sight
+    let in_patch = all(world.xz > fine_patch.xy) && all(world.xz < fine_patch.zw);
+    if in_patch && vertex.uv_b.y < PATCH_MARK * 0.5 + 0.5 {
+        world.y -= 60.0;
+    }
     out.world_position = world;
     out.position = position_world_to_clip(world.xyz);
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
@@ -38,7 +53,30 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
     @if(VERTEX_COLORS)
     out.color = vertex.color;
+    // The terrain does not move: last frame's position is this frame's (the canopy's sinking
+    // follows the camera slowly enough to ignore)
+    @if(MOTION_VECTOR_PREPASS)
+    out.previous_world_position = world;
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_in.instance_index;
+    return out;
+}
+
+/// The terrain's own prepass fragment: normals and motion vectors, as Bevy's default prepass
+/// shader writes them. (Bevy's StandardMaterial prepass fragment, which the extended material
+/// would otherwise use, failed to build with this vertex shader.)
+@if(PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput) -> FragmentOutput {
+    var out: FragmentOutput;
+@if(NORMAL_PREPASS)
+    out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);
+@if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    out.frag_depth = in.unclipped_depth;
+@if(MOTION_VECTOR_PREPASS) {
+    let clip_t = view.unjittered_clip_from_world * in.world_position;
+    let previous_t = prepass_bindings::previous_view_uniforms.unjittered_clip_from_world * in.previous_world_position;
+    out.motion_vector = (clip_t.xy / clip_t.w - previous_t.xy / previous_t.w) * vec2(0.5, -0.5);
+}
     return out;
 }

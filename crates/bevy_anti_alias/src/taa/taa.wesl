@@ -28,9 +28,17 @@ struct Output {
 // https://advances.realtimerendering.com/s2014/index.html#_HIGH-QUALITY_TEMPORAL_SUPERSAMPLING, slide 20
 // https://gpuopen.com/learn/optimized-reversible-tonemapper-for-resolve
 fn rcp(x: f32) -> f32 { return 1.0 / x; }
+// Non-finite colours (a NaN or an infinity from any earlier pass) would enter the history and
+// spread over the whole frame within a few frames, turning it black for good: drop them to 0
+fn finite3(c: vec3<f32>) -> vec3<f32> {
+    let bad = (c != c) | (abs(c) > vec3(65000.0));
+    return select(c, vec3(0.0), bad);
+}
 fn max3(x: vec3<f32>) -> f32 { return max(x.r, max(x.g, x.b)); }
 fn tonemap(color: vec3<f32>) -> vec3<f32> { return color * rcp(max3(color) + 1.0); }
-fn reverse_tonemap(color: vec3<f32>) -> vec3<f32> { return color * rcp(1.0 - max3(color)); }
+// (never divides by zero: a colour at 1 after the filtering, possible after the clamps, gave
+// an infinity there)
+fn reverse_tonemap(color: vec3<f32>) -> vec3<f32> { return color * rcp(max(1.0 - max3(color), 1.0 / 4096.0)); }
 
 // The following 3 functions are from Playdead (MIT-licensed)
 // https://github.com/playdeadgames/temporal/blob/master/Assets/Shaders/TemporalReprojection.shader
@@ -63,11 +71,11 @@ fn clip_towards_aabb_center(history_color: vec3<f32>, current_color: vec3<f32>, 
 }
 
 fn sample_history(u: f32, v: f32) -> vec3<f32> {
-    return textureSample(history, linear_sampler, vec2(u, v)).rgb;
+    return finite3(textureSample(history, linear_sampler, vec2(u, v)).rgb);
 }
 
 fn sample_view_target(uv: vec2<f32>) -> vec3<f32> {
-    var sample = textureSample(view_target, nearest_sampler, uv).rgb;
+    var sample = finite3(textureSample(view_target, nearest_sampler, uv).rgb);
 @if(TONEMAP)
     sample = tonemap(sample);
     return RGB_to_YCoCg(sample);
@@ -80,7 +88,7 @@ fn taa(@location(0) uv: vec2<f32>) -> Output {
 
     // Fetch the current sample
     let original_color = textureSample(view_target, nearest_sampler, uv);
-    var current_color = original_color.rgb;
+    var current_color = finite3(original_color.rgb);
 @if(TONEMAP)
     current_color = tonemap(current_color);
 
@@ -190,9 +198,10 @@ fn taa(@location(0) uv: vec2<f32>) -> Output {
     var out: Output;
 @if(RESET)
     history_confidence = 1.0 / MIN_HISTORY_BLEND_RATE;
-    out.history = vec4(current_color, history_confidence);
+    current_color = finite3(current_color);
+    out.history = vec4(current_color, select(history_confidence, 1.0, history_confidence != history_confidence));
 @if(TONEMAP)
     current_color = reverse_tonemap(current_color);
-    out.view_target = vec4(current_color, original_color.a);
+    out.view_target = vec4(finite3(current_color), original_color.a);
     return out;
 }

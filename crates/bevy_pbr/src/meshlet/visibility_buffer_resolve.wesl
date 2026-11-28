@@ -100,6 +100,12 @@ struct VertexOutput {
     mesh_flags: u32,
     cluster_id: u32,
     material_bind_group_slot: u32,
+    /// The instance's origin in world space (xyz) and its vertical scale (w), for materials
+    /// that shade a whole instance (a tree's crown) as one shape (Trade Wind fork).
+    instance_origin: vec4<f32>,
+    /// The instance's local x and z axes in world space (with its scale).
+    instance_axis_x: vec3<f32>,
+    instance_axis_z: vec3<f32>,
     @if(PREPASS_FRAGMENT && MOTION_VECTOR_PREPASS)
     motion_vector: vec2<f32>,
 }
@@ -195,6 +201,9 @@ fn resolve_vertex_output(frag_coord: vec4<f32>) -> VertexOutput {
     out.ddy_uv = ddy_uv;
     out.world_tangent = world_tangent;
     out.mesh_flags = instance_uniform.flags;
+    out.instance_origin = vec4<f32>(world_from_local[3].xyz, length(world_from_local[1].xyz));
+    out.instance_axis_x = world_from_local[0].xyz;
+    out.instance_axis_z = world_from_local[2].xyz;
     out.cluster_id = instance_id ^ meshlet_id;
     out.material_bind_group_slot = instance_uniform.material_and_lightmap_bind_group_slot & 0xffffu;
     @if(PREPASS_FRAGMENT && MOTION_VECTOR_PREPASS)

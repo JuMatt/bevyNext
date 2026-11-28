@@ -365,7 +365,9 @@ fn meshlet_wind_offset(instance: Mesh, world_position: vec3<f32>, time: f32) -> 
     let along = normalize(wind);
     let gust = 0.65 + 0.35 * sin(time * 0.6 - dot(origin.xz, along) * 0.025);
     let phase = fract(sin(dot(origin.xz, vec2<f32>(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-    let sway = 0.35 * sin(time * 1.7 + phase);
-    let flutter = 0.06 * sin(time * 7.0 + dot(world_position, vec3<f32>(3.1, 2.3, 2.7)));
-    return vec3<f32>(wind.x, 0.0, wind.y) * (height * height * (gust + sway + flutter));
+    // The whole plant leans with the gusts and rocks slowly about that, bending more towards its
+    // top (a cantilever, height squared). No ripple travelling along the branches: it read as
+    // branches writhing, not as wind
+    let sway = 0.2 * sin(time * 1.1 + phase) + 0.08 * sin(time * 2.3 + phase * 1.7);
+    return vec3<f32>(wind.x, 0.0, wind.y) * (height * height * (gust + sway));
 }

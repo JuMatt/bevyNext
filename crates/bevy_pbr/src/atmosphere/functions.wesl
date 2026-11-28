@@ -240,6 +240,14 @@ fn sample_sun_radiance(ray_dir_ws: vec3<f32>) -> vec3<f32> {
             let factor = 1 - smoothstep(sun_angular_size * 0.5 - w, sun_angular_size * 0.5 + w, angle_to_sun);
             let sun_solid_angle = (sun_angular_size * sun_angular_size) * 0.25 * PI;
             sun_radiance += ((*light).color.rgb / sun_solid_angle) * sun_intensity * factor * shadow_factor;
+            // The aureole: haze scatters a little of the sun's light just off its line, a glow a
+            // few degrees wide that bloom cannot draw from a disk this small (it damps small,
+            // very bright spots as fireflies). Two exponential lobes, 0.6 and 3 degrees, each
+            // normalised to its share of the sun's light, the shares scaled with the disk's
+            // intensity (about 1 % and 2.5 % at 0.35)
+            let lobe = (0.03 * exp(-angle_to_sun / 0.0105) / (2.0 * PI * 0.0105 * 0.0105)
+                + 0.07 * exp(-angle_to_sun / 0.052) / (2.0 * PI * 0.052 * 0.052)) * sun_intensity;
+            sun_radiance += (*light).color.rgb * lobe * shadow_factor;
         }
     }
     return sun_radiance;

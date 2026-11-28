@@ -232,13 +232,21 @@ impl Plugin for MeshletPlugin {
                     meshlet_visibility_buffer_raster
                         .before(per_view_shadow_pass::<EARLY_SHADOW_PASS>)
                         .before(Core3dSystems::Prepass),
+                    // Before the regular meshes' prepass: it writes the normals and motion
+                    // vectors wherever meshlets are, tested only against the meshlets' own
+                    // material depth, so run after, it overwrote those of any regular mesh in
+                    // front of them (a moving one then took the velocity of the ground behind
+                    // it and TAA and motion blur smeared it see-through). Run first, the
+                    // regular meshes, depth-tested against the meshlets' depth, write over it
+                    // wherever they are in front.
                     meshlet_prepass
                         .after(per_view_shadow_pass::<EARLY_SHADOW_PASS>)
-                        .after(early_prepass)
-                        .after(late_prepass)
+                        .before(early_prepass)
+                        .before(late_prepass)
                         .in_set(Core3dSystems::Prepass),
                     meshlet_deferred_gbuffer_prepass
                         .after(meshlet_prepass)
+                        .before(early_prepass)
                         .in_set(Core3dSystems::Prepass),
                     meshlet_main_opaque_pass
                         .after(Core3dSystems::Prepass)

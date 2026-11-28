@@ -58,6 +58,8 @@ pub fn prepare_material_meshlet_meshes_main_opaque_pass(
                 Has<ScreenSpaceAmbientOcclusion>,
                 Has<DistanceFog>,
                 Has<ExtractedAtmosphere>,
+                Option<&ScreenSpaceTransmission>,
+                Has<crate::contact_shadows::ContactShadows>,
             ),
             (
                 Has<NormalPrepass>,
@@ -82,7 +84,7 @@ pub fn prepare_material_meshlet_meshes_main_opaque_pass(
         tonemapping,
         dither,
         shadow_filter_method,
-        (ssao, distance_fog, has_atmosphere),
+        (ssao, distance_fog, has_atmosphere, transmission, has_contact_shadows),
         (normal_prepass, depth_prepass, motion_vector_prepass, deferred_prepass),
         temporal_jitter,
         projection,
@@ -159,6 +161,16 @@ pub fn prepare_material_meshlet_meshes_main_opaque_pass(
         // the material pipelines must expect them too
         if has_atmosphere {
             view_key |= MeshPipelineKey::ATMOSPHERE;
+        }
+        // Likewise the screen-space transmission texture, when the view copies its opaque colour
+        // for transmissive materials
+        if let Some(transmission) = transmission {
+            view_key |= MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE;
+            view_key |= transmission.quality.pipeline_key();
+        }
+        // And contact shadows' settings (binding 16)
+        if has_contact_shadows {
+            view_key |= MeshPipelineKey::CONTACT_SHADOWS;
         }
 
         view_key |= MeshPipelineKey::from_primitive_topology_and_strip_index(

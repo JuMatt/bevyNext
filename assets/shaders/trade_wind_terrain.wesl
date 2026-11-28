@@ -11,8 +11,17 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 
-/// x: distance where the canopy starts to rise, y: where it is full, in metres.
+/// x, y: distances where the canopy rises from the under-canopy to full height; z, w: where it
+/// rises from the ground to the under-canopy, in metres.
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fade: vec4<f32>;
+/// The fine patch's inner rectangle (min x, min z, max x, max z).
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var<uniform> fine_patch: vec4<f32>;
+/// Added to the sand share of the fine patch's vertices.
+const PATCH_MARK: f32 = 4.0;
+
+/// Height share of the canopy kept among the real trees: a closed lower canopy the trees' crowns
+/// stand out of, so no ground shows between them.
+const UNDER: f32 = 0.6;
 
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
@@ -22,18 +31,26 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     let canopy = vertex.uv_b.x;
     let distance = length(world.xz - view.world_position.xz);
-    let rise = smoothstep(fade.x, fade.y, distance);
+    let under_canopy = smoothstep(fade.z, fade.w, distance);
+    let rise = mix(under_canopy * UNDER, 1.0, smoothstep(fade.x, fade.y, distance));
     world.y -= canopy * (1.0 - rise);
+    // Chunk vertices under the fine patch go well below it, out of sight
+    let in_patch = all(world.xz > fine_patch.xy) && all(world.xz < fine_patch.zw);
+    if in_patch && vertex.uv_b.y < PATCH_MARK * 0.5 + 0.5 {
+        world.y -= 60.0;
+    }
     out.world_position = world;
     out.position = position_world_to_clip(world.xyz);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
     out.uv = vertex.uv;
     out.uv_b = vertex.uv_b;
-    // Under the trees: the forest floor, undergrowth a little darker and yellower than the
-    // canopy it replaces
-    let under = select(0.0, 1.0 - rise, canopy > 0.0);
+    // Near by: the forest floor, undergrowth a little darker and yellower than the canopy it
+    // replaces; among the trees, the lower canopy, in the crowns' shade
     let floor = vertex.color.rgb * vec3<f32>(1.05, 1.0, 0.8);
-    out.color = vec4<f32>(mix(vertex.color.rgb, floor, under), vertex.color.a);
+    let shaded = vertex.color.rgb * 0.75;
+    var colour = mix(floor, shaded, under_canopy);
+    colour = mix(colour, vertex.color.rgb, smoothstep(fade.x, fade.y, distance));
+    out.color = vec4<f32>(select(vertex.color.rgb, colour, canopy > 0.0), vertex.color.a);
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_in.instance_index;
     return out;

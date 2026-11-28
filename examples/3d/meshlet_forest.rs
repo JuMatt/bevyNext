@@ -24,7 +24,9 @@
 //! | `SKY`         | 1       | With `LOOK`: Bevy's physical atmosphere for the sky and aerial perspective, instead of a flat colour and distance fog. |
 //! | `SKY_ENV_SIZE`| 0       | With `SKY`: side of the environment map the atmosphere lights the scene with. `0` = a constant sky-coloured ambient instead, 2.6 ms cheaper. |
 //! | `CLOUDS`      | 0.42    | With `LOOK`: coverage threshold of volumetric cumulus 1.8 km up (lower = more cloud). `0` = no clouds. |
-//! | `CLOUD_STEPS` | 16 (`valley`: 0) | View-ray samples through the cloud slab. `0` = a cheap flat layer of soft clouds instead of the volume. |
+//! | `CLOUD_STEPS` | 16 (`valley`: 0, `tahiti`: -12) | View-ray samples through the cloud slab. `0` = a cheap flat layer of soft clouds instead of the volume; negative = height-field cumulus found with that many steps and bisection (no grain, no banding). |
+//! | `CLOUD_BASE`  | 1800 (`tahiti`: 1300) | Altitude of the cloud base in metres. |
+//! | `SHAFTS`      | 0 (`tahiti`: 1) | Sun shafts: Bevy's volumetric fog in a box around the camera, cut by the sun's shadows. `SHAFT_DENSITY` (0.001), `SHAFT_STEPS` (12). |
 //! | `CLOUD_THICKNESS` | 1000 | Depth of the cloud slab in metres. |
 //! | `WIND`        | 1       | Wind strength (`MeshletWind`); trees, grass and flowers sway (`MeshletWindSway`). `0` = still. |
 //! | `FOG`         | 9000    | With `LOOK`: distance in metres at which haze hides most of the view. |
@@ -34,7 +36,19 @@
 //! | `SHRUB`       | none (`valley`: the beech, maple and aspen saplings) | Comma-separated asset paths of shrubs planted along forest edges and in a few meadow clumps. |
 //! | `FOV`         | 45 (`valley`: 55) | Vertical field of view in degrees. |
 //! | `SUN_YAW`, `SUN_PITCH` | per layout | Sun direction in degrees: yaw from the camera's starting view direction (`valley`), elevation above the horizon. |
-//! | `AO`          | 0 (`valley`: 1) | Screen-space ambient occlusion (visibility bitmask) on the sky ambient. `AO_RADIUS` (2) is its reach in metres. |
+//! | `AO`          | 0 (`valley`: 1; off on the island: about 15 ms there, the normal prepass of every tree) | Screen-space ambient occlusion (visibility bitmask) on the sky ambient. `AO_RADIUS` (2) is its reach in metres. |
+//! | `UPSCALE`     | off (`tahiti`: `metalfx`, to 1440p) | `metalfx`: render at `HEIGHT` and upscale with MetalFX's spatial scaler to a window `OUT_HEIGHT` (1080) pixels high (macOS only). |
+//! | `AA`          | smaa (`tahiti`: taa) | Anti-aliasing: `smaa`, `taa` (temporal; adds a depth and motion-vector prepass), `fxaa` (cheapest) or `off`. Runs before `UPSCALE=metalfx`. |
+//! | `REFLECTIONS` | 1 (`tahiti`) | Screen-space reflections on the sea (adds a depth prepass). |
+//! | `AIR`         | 1 (`tahiti`: 0.6) | Density of the atmosphere (haze) relative to Bevy's Earth. |
+//! | `SATURATION`, `CONTRAST` | 1.18, 1.08 (`tahiti`) | Colour grade on the island: saturation after tonemapping, midtone contrast. |
+//! | `ASPECT`      | 16/9 (`VIEW=teahupoo`: 0.8) | Width over height of the window. |
+//! | (gamepad)     | -       | With `FLY=1`: a gamepad flies the camera (a DualSense works natively on macOS): left stick moves, right stick looks, R2/L2 climb and descend, R1 held 10x faster, L1 held 5x slower, D-pad up/down double or halve the cruising speed; speed grows with height above the ground. |
+//! | `FLY_SPEED`   | 0       | With `FLY=1 SCREENSHOT=...`: after the warm-up the camera flies straight ahead at this many m/s, so the reported frame times measure flight. |
+//! | `VIEW_Y`      | -       | With `LAYOUT=tahiti`: the camera's absolute altitude, instead of `VIEW_HEIGHT` above the ground. |
+//! | `VIEW`        | -       | With `LAYOUT=tahiti`: `teahupoo`, the aerial shot of the Teahupo'o break at sunset; `vaihiria`, Lake Vaihiria from above its inlet. |
+//! | `BLOOM`       | 0 (`tahiti`: 1) | Bevy's `Bloom::NATURAL`. |
+//! | `AUTO_EXPOSURE` | 0     | Bevy's histogram auto-exposure on top of the fixed exposure. |
 //! | `TONEMAP`     | agx     | `agx`, `tony` (TonyMcMapface) or `aces`. |
 //! | `EV100`       | 13.5    | With `SKY`: camera exposure. |
 //! | `STAGES`      | all     | Comma-separated stage numbers to measure, e.g. `1,3`. The empty scene (0) always runs. |
@@ -66,23 +80,39 @@
 
 #[path = "meshlet_forest/tahiti.rs"]
 mod tahiti;
+#[cfg(target_os = "macos")]
+#[path = "meshlet_forest/metalfx.rs"]
+mod metalfx;
+#[path = "meshlet_forest/sky_light.rs"]
+mod sky_light;
+#[path = "meshlet_forest/ssgi.rs"]
+mod ssgi;
+#[path = "meshlet_forest/sounds.rs"]
+mod sounds;
+#[path = "meshlet_forest/game.rs"]
+mod game;
+#[path = "meshlet_forest/bird.rs"]
+mod bird;
+#[cfg(target_os = "macos")]
+#[path = "meshlet_forest/mac_gamepad.rs"]
+mod mac_gamepad;
 
 use bevy::platform::collections::HashMap;
 use bevy::{
-    anti_alias::smaa::Smaa,
+    anti_alias::{smaa::Smaa, taa::TemporalAntiAliasing},
     asset::RenderAssetUsages,
     image::{
         CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler,
         ImageSamplerDescriptor, ImageType,
     },
     camera::Exposure,
-    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
+    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin, FreeCameraState},
     core_pipeline::tonemapping::Tonemapping,
     gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
     light::{
         atmosphere::ScatteringMedium, Atmosphere, AtmosphereEnvironmentMapLight,
         CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster,
-        ShadowCascadeUpdateInterval, SunDisk,
+        FogVolume, ShadowCascadeUpdateInterval, SunDisk, VolumetricFog, VolumetricLight,
     },
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
@@ -193,7 +223,9 @@ struct Config {
     look: bool,
     sky: bool,
     clouds: f32,
-    cloud_steps: u32,
+    cloud_steps: i32,
+    /// Altitude of the cloud base in metres.
+    cloud_base: f32,
     cloud_thickness: f32,
     wind: f32,
     stages: Option<Vec<usize>>,
@@ -211,6 +243,10 @@ struct Config {
     churn: usize,
     altitude: f32,
     height: u32,
+    /// Width over height of the frame (`ASPECT`; 16/9, the Teahupo'o view 0.8 like its photograph).
+    aspect: f32,
+    /// MetalFX spatial upscaling to a window this many pixels high, if set.
+    upscale_to: Option<u32>,
     stage_secs: f32,
     settle_secs: f32,
     warmup_secs: f32,
@@ -239,6 +275,7 @@ impl Config {
         let layout = env_or("LAYOUT", "grid".to_string());
         let valley = layout == "valley";
         let island = layout == "tahiti";
+        let teahupoo = island && env_or("VIEW", String::new()) == "teahupoo";
         let list = |name: &str, default: String| -> Vec<String> {
             env_or(name, default)
                 .split(',')
@@ -254,13 +291,15 @@ impl Config {
                 .map(|v| format!("{folder}/{stem}_{v}.glb"))
                 .join(",")
         };
+        // The island's canopy: two broad tropical trees (Poly Haven's CC0 island trees,
+        // converted by `docs/trade_wind/island_tree.py`) instead of the valley's oaks
         let mut tree_paths = list(
             "TREE",
-            variants(if valley || island {
-                "Tree_English_Oak_Forest_01"
+            if island {
+                format!("{folder}/Tree_Island_01.glb,{folder}/Tree_Island_02.glb")
             } else {
-                "Tree_Japanese_Medlar_01"
-            }),
+                variants(if valley { "Tree_English_Oak_Forest_01" } else { "Tree_Japanese_Medlar_01" })
+            },
         );
         let canopy_variants = tree_paths.len();
         tree_paths.extend(list(
@@ -284,8 +323,14 @@ impl Config {
             grass: env_or("GRASS", if valley { 320.0 } else if island { 200.0 } else { 0.0 }),
             look: env_or("LOOK", 1u8) != 0,
             sky: env_or("SKY", 1u8) != 0,
-            clouds: env_or("CLOUDS", if valley { 0.56 } else { 0.42 }),
-            cloud_steps: env_or("CLOUD_STEPS", if valley || island { 0 } else { 16 }),
+            // (the sunset shot has a blue sky with a few clouds: a higher coverage threshold;
+            // on the island, above the noise's maximum: its cumulus only formed at rare peaks,
+            // each a lone, smooth egg of a cloud, and the deck and cirrus make its sky)
+            clouds: env_or("CLOUDS", if valley { 0.56 } else if teahupoo { 0.82 } else if island { 1.05 } else { 0.42 }),
+            // The island's trade-wind cumulus: height-field clouds (12 steps and bisection), bases
+            // low enough to cap the peaks
+            cloud_steps: env_or("CLOUD_STEPS", if valley { 0 } else if island { -12 } else { 16 }),
+            cloud_base: env_or("CLOUD_BASE", if island { 1300.0 } else { 1800.0 }),
             cloud_thickness: env_or("CLOUD_THICKNESS", if valley { 1500.0 } else { 1000.0 }),
             wind: env_or("WIND", 1.0),
             stages: std::env::var("STAGES").ok().map(|list| {
@@ -293,8 +338,8 @@ impl Config {
                     .filter_map(|stage| stage.trim().parse().ok())
                     .collect()
             }),
-            cascades: env_or("CASCADES", if valley || island { 2 } else { 4 }),
-            shadow_distance: env_or("SHADOW_DIST", if valley { 200.0 } else if island { 300.0 } else { 600.0 }),
+            cascades: env_or("CASCADES", if valley { 2 } else if island { 3 } else { 4 }),
+            shadow_distance: env_or("SHADOW_DIST", if valley { 200.0 } else if island { 450.0 } else { 600.0 }),
             shadow_map: env_or("SHADOW_MAP", 2048),
             terrain_shadows: env_or("TERRAIN_SHADOWS", 1u8) != 0,
             cascade_every: env_or("CASCADE_EVERY", 2),
@@ -310,6 +355,11 @@ impl Config {
             altitude: env_or("ALTITUDE", 60.0),
             // The valley and the island are budgeted at 720p, for a spatial upscale to 1080p
             height: env_or("HEIGHT", if valley || island { 720 } else { 1080 }),
+            aspect: env_or("ASPECT", if teahupoo { 0.8 } else { 16.0 / 9.0 }),
+            // The island renders at 720p and MetalFX upscales it to 1440p by default (macOS)
+            upscale_to: (env_or("UPSCALE", if island && cfg!(target_os = "macos") { "metalfx" } else { "" }.to_string())
+                == "metalfx")
+                .then(|| env_or("OUT_HEIGHT", if island { 1440u32 } else { 1080 })),
             stage_secs: env_or("STAGE_SECS", 8.0),
             settle_secs: env_or("SETTLE_SECS", 3.0),
             warmup_secs: env_or("WARMUP_SECS", 6.0),
@@ -319,9 +369,15 @@ impl Config {
             tree_paths,
             canopy_variants,
             tree_scale: env_or("TREE_SCALE", if valley { 1.45 } else { 1.0 }),
-            fov: env_or("FOV", if valley { 46.0 } else { 45.0 }),
-            sun_yaw: env_or("SUN_YAW", if valley { 150.0 } else if island { 200.0 } else { f32::NAN }),
-            sun_pitch: env_or("SUN_PITCH", if valley { 52.0 } else if island { 48.0 } else { f32::NAN }),
+            // (the Teahupo'o photograph: 44 degrees tall, fitted)
+            fov: env_or("FOV", if valley { 46.0 } else if teahupoo { 44.0 } else { 45.0 }),
+            // The island's default view looks south at the peaks: a morning sun in the east
+            // lights them from the side (from the south it backlit them, flat and dark)
+            // `VIEW=teahupoo`: the classic aerial shot of the break at sunset, the sun low in
+            // the west-north-west lighting the peaks' western faces
+            // (the island: sunset, the sun 4 degrees up in the west)
+            sun_yaw: env_or("SUN_YAW", if valley { 150.0 } else if teahupoo { 248.0 } else if island { 258.0 } else { f32::NAN }),
+            sun_pitch: env_or("SUN_PITCH", if valley { 52.0 } else if teahupoo { 11.0 } else if island { 4.0 } else { f32::NAN }),
             max_parts: env_or("MAX_PARTS", usize::MAX),
             screenshot: std::env::var("SCREENSHOT").ok(),
             hlod: env_or("HLOD", 0.0),
@@ -622,7 +678,9 @@ fn main() {
     // corrupts other GPU memory (garbage vertices, black frames, stalls); the valley at 1080p
     // needs more than 2^22
     let slots_log2: u32 = env_or("SLOTS_LOG2", if config.valley || config.tahiti.is_some() { 23 } else { 21 }).min(25);
-    let resolution = WindowResolution::new(config.height * 16 / 9, config.height)
+    let window_height = config.upscale_to.unwrap_or(config.height);
+    let width_of = |h: u32| ((h as f32 * config.aspect) as u32 / 2 * 2).max(2);
+    let resolution = WindowResolution::new(width_of(window_height), window_height)
         .with_scale_factor_override(1.0);
 
     App::new()
@@ -630,7 +688,12 @@ fn main() {
             size: config.shadow_map,
         })
         .insert_resource(
-            if config.look && config.sky && env_or("SKY_ENV_SIZE", 0u32) > 0 {
+            // (also with the FFT ocean, which adds any ambient light to the water as a flat veil:
+            // the sky's environment map lights the scene instead)
+            if config.look
+                && config.sky
+                && (env_or("SKY_ENV_SIZE", 0u32) > 0 || (config.tahiti.is_some() && tahiti::fft_ocean()))
+            {
                 // The atmosphere lights the scene
                 GlobalAmbientLight::NONE
             } else if config.look {
@@ -638,7 +701,14 @@ fn main() {
                 // exposure is lower
                 GlobalAmbientLight {
                     color: Color::srgb(0.85, 0.92, 1.0),
-                    brightness: if config.sky { 12000.0 } else { 6000.0 },
+                    // (at sunset the sky gives far less light: deep, shadowed valleys)
+                    brightness: if env_or("VIEW", String::new()) == "teahupoo" {
+                        2600.0
+                    } else if config.sky {
+                        12000.0
+                    } else {
+                        6000.0
+                    },
                     ..default()
                 }
             } else {
@@ -649,6 +719,26 @@ fn main() {
             },
         )
         .insert_resource(ClearColor(Color::srgb(0.55, 0.72, 0.9)))
+        // The water's LOD data reaching 2 km and more (the aerial shots), and its medium the
+        // clear tropical water of the extinction the surface uses
+        .insert_resource(bevy_fft::prelude::WaterLodSettings {
+            slice_count: 12,
+            // (12.5 cm finest texels, still below a pixel at 720p: the twelve slices then reach
+            // 32 km around the camera, not 8, which from high up ended the waves in a hard line)
+            base_texel_size: 1.0 / 8.0,
+            ..default()
+        })
+        // Fewer whitecaps than the library's Monahan-Woolf calibration at this wind: the
+        // photographs show a nearly clean sea outside the reef (coverage falls about tenfold
+        // per 0.01 of the cutoff)
+        .insert_resource(bevy_fft::prelude::OceanSurfaceSettings {
+            foam_cutoff: bevy_fft::prelude::OceanSurfaceSettings::default().foam_cutoff - 0.04,
+            far_foam_cutoff: bevy_fft::prelude::OceanSurfaceSettings::default().far_foam_cutoff - 0.04,
+            ..default()
+        })
+        .insert_resource(bevy_fft::prelude::WaterMedium(bevy_fft::prelude::WaterMediumUniform::jerlov(
+            bevy_fft::prelude::JerlovWaterType::OceanI,
+        )))
         .insert_resource(config)
         .init_resource::<Sweep>()
         // Bevy's default updates an unfocused window at 60 Hz, which turned every bench run
@@ -676,11 +766,27 @@ fn main() {
                 cluster_buffer_slots: 1 << slots_log2,
             },
             FreeCameraPlugin,
+            #[cfg(target_os = "macos")]
+            metalfx::MetalFxPlugin,
             MaterialPlugin::<CloudMaterial>::default(),
             MaterialPlugin::<tahiti::OceanMaterial>::default(),
             MaterialPlugin::<tahiti::TerrainMaterial>::default(),
+            MaterialPlugin::<tahiti::TreeMaterial>::default(),
+            ssgi::SsgiPlugin,
+            MaterialPlugin::<tahiti::RiverMaterial>::default(),
+            // The sun never moves: the sky's environment light is filtered once, not every frame
+            sky_light::StaticSkyLightPlugin,
+            bevy_fft::prelude::FftPlugin,
+            bevy_fft::prelude::OceanPlugin,
         ))
         .add_systems(Startup, (setup, cpu_light_clustering))
+        .add_systems(
+            Update,
+            gamepad_flight.after(bevy::camera_controller::free_camera::run_freecamera_controller),
+        )
+        .add_systems(Update, scripted_flight)
+        // The flight game (`GAME=1`; the plugin does nothing otherwise)
+        .add_plugins(game::GamePlugin)
         .add_systems(
             Update,
             (
@@ -693,6 +799,8 @@ fn main() {
                 update_hlod,
                 tahiti::stream_terrain,
                 tahiti::stream_trees,
+                tahiti::follow_ocean,
+                tahiti::spawn_fft_surface,
             )
                 .chain(),
         )
@@ -720,12 +828,55 @@ fn setup(
     mut cloud_materials: ResMut<Assets<CloudMaterial>>,
     mut ocean_materials: ResMut<Assets<tahiti::OceanMaterial>>,
     mut terrain_materials: ResMut<Assets<tahiti::TerrainMaterial>>,
+    mut river_materials: ResMut<Assets<tahiti::RiverMaterial>>,
 ) {
     let half = config.half_extent();
     if config.look && config.sky {
-        commands.spawn(Atmosphere::earth(
-            scattering_media.add(ScatteringMedium::earth(256, 256)),
-        ));
+        // The air: over the island, mid-Pacific marine air (`MOIST=0` for the earlier clear air)
+        let medium = if config.tahiti.is_some() && env_or("MOIST", 1u8) != 0 {
+            // Sea-salt aerosol, humid and low (a 1.5 km marine layer): about three times the
+            // continental Mie scattering and little of its absorption, for a soft glow around
+            // the low sun and a milky distance. `MIE`, `MIE_ABSORB` tune it
+            use bevy::light::atmosphere::{Falloff, PhaseFunction, ScatteringTerm};
+            ScatteringMedium::new(
+                256,
+                256,
+                [
+                    ScatteringTerm {
+                        absorption: Vec3::ZERO,
+                        scattering: Vec3::new(5.802e-6, 13.558e-6, 33.100e-6),
+                        falloff: Falloff::Exponential { scale: 8.0 / 60.0 },
+                        phase: PhaseFunction::Rayleigh,
+                    },
+                    ScatteringTerm {
+                        absorption: Vec3::splat(env_or("MIE_ABSORB", 0.6e-6)),
+                        scattering: Vec3::splat(env_or("MIE", 4.0e-6)),
+                        falloff: Falloff::Exponential { scale: 1.5 / 60.0 },
+                        phase: PhaseFunction::Mie { asymmetry: 0.78 },
+                    },
+                    ScatteringTerm {
+                        absorption: Vec3::new(0.650e-6, 1.881e-6, 0.085e-6),
+                        scattering: Vec3::ZERO,
+                        falloff: Falloff::Tent { center: 0.75, width: 0.3 },
+                        phase: PhaseFunction::Isotropic,
+                    },
+                ],
+            )
+            .with_label("pacific_atmosphere")
+        } else {
+            ScatteringMedium::earth(256, 256).with_density_multiplier(env_or(
+                "AIR",
+                if env_or("VIEW", String::new()) == "teahupoo" {
+                    // (the photograph's evening air is crisp)
+                    0.35
+                } else if config.tahiti.is_some() {
+                    0.6
+                } else {
+                    1.0
+                },
+            ))
+        };
+        commands.spawn(Atmosphere::earth(scattering_media.add(medium)));
     }
 
     // The valley shot stands in the meadow at eye height, looking up the valley
@@ -733,12 +884,35 @@ fn setup(
         // On the coast west of Papeete, among the palms, looking up at the island's peaks.
         // `VIEW_X=-23000 VIEW_Z=-21400 VIEW_HEIGHT=450 VIEW_YAW=137 FLY_PITCH=-6` looks at
         // the lagoon and reef from the air
-        let (x, z) = (env_or("VIEW_X", -20_900.0_f32), env_or("VIEW_Z", -19_900.0_f32));
-        let eye = env_or("VIEW_HEIGHT", 6.0_f32);
-        let yaw = env_or("VIEW_YAW", 165.0_f32).to_radians();
-        Transform::from_xyz(x, dem.ground(x, z).max(0.0) + eye, z)
+        // `VIEW=teahupoo`, as the photograph: found by fitting the elevation model's skyline and
+        // shoreline to the photograph's (10 px RMS): 1.9 km out to sea south-south-west of the
+        // Hava'e pass, 440 m up, looking at it on a bearing of 21 degrees, 44 degrees tall
+        let teahupoo = env_or("VIEW", String::new()) == "teahupoo";
+        let (x0, z0, eye0, yaw0, pitch0) = if teahupoo {
+            (11_700.0_f32, 18_450.0_f32, 440.0_f32, 21.0_f32, -10.5_f32)
+        } else {
+            (-20_900.0, -19_900.0, 6.0, 165.0, 4.0)
+        };
+        let (x, z) = (env_or("VIEW_X", x0), env_or("VIEW_Z", z0));
+        let eye = env_or("VIEW_HEIGHT", eye0);
+        let yaw = env_or("VIEW_YAW", yaw0).to_radians();
+        // `VIEW_Y`: an absolute altitude instead of a height above the ground
+        let y = env_or("VIEW_Y", dem.ground(x, z).max(0.0) + eye);
+        let view = Transform::from_xyz(x, y, z)
             .looking_to(Vec3::new(yaw.sin(), 0.0, -yaw.cos()), Vec3::Y)
-            .with_rotation_local_x(env_or("FLY_PITCH", 4.0_f32).to_radians())
+            .with_rotation_local_x(env_or("FLY_PITCH", pitch0).to_radians());
+        // `VIEW=vaihiria`: above the lake's inlet, 170 m over the water, looking down the lake
+        match (env_or("VIEW", String::new()).as_str(), dem.rivers.known_lakes.first()) {
+            ("vaihiria", Some(lake)) => {
+                let eye = Vec3::new(lake.upstream.x, lake.level + env_or("VIEW_HEIGHT", 170.0_f32), lake.upstream.y);
+                let target = Vec3::new(lake.centre.x, lake.level, lake.centre.y);
+                let flat = (target - eye).with_y(0.0).normalize_or(Vec3::X);
+                Transform::from_translation(eye)
+                    .looking_to(flat, Vec3::Y)
+                    .with_rotation_local_x(env_or("FLY_PITCH", -26.0_f32).to_radians())
+            }
+            _ => view,
+        }
     } else if config.valley {
         let (x, z) = (env_or("VIEW_X", 12.0_f32), env_or("VIEW_Z", 0.0_f32));
         let eye = env_or("VIEW_HEIGHT", 2.0_f32);
@@ -762,16 +936,106 @@ fn setup(
         "aces" => Tonemapping::AcesFitted,
         _ => Tonemapping::AgX,
     };
+    // With MetalFX, the camera renders into an image the scaler reads
+    let upscale_target = config.upscale_to.and_then(|out_height| {
+        #[cfg(target_os = "macos")]
+        return Some(metalfx::setup(
+            &mut commands,
+            &mut images,
+            UVec2::new(((config.height as f32 * config.aspect) as u32 / 2 * 2).max(2), config.height),
+            UVec2::new(((out_height as f32 * config.aspect) as u32 / 2 * 2).max(2), out_height),
+        ));
+        #[cfg(not(target_os = "macos"))]
+        {
+            warn!("UPSCALE=metalfx needs macOS; rendering at {out_height}p without upscaling.");
+            None
+        }
+    });
     let mut camera = commands.spawn((
         Camera3d::default(),
         Msaa::Off,
         Projection::Perspective(PerspectiveProjection {
             fov: config.fov.to_radians(),
-            far: if config.tahiti.is_some() { 120_000.0 } else { 20_000.0 },
+            far: if config.tahiti.is_some() { 250_000.0 } else { 20_000.0 },
             ..default()
         }),
         start,
     ));
+    if let Some(target) = upscale_target {
+        camera.insert(target);
+    }
+    // The sea's screen-space reflections march through a depth prepass
+    if config.tahiti.is_some() && env_or("REFLECTIONS", 1u8) != 0 {
+        // and read the opaque scene's colour, copied before the transmissive pass
+        camera.insert((
+            bevy::core_pipeline::prepass::DepthPrepass,
+            bevy::pbr::ScreenSpaceTransmission::default(),
+        ));
+        if tahiti::fft_ocean() {
+            camera.insert(bevy_fft::prelude::WaterTransmission);
+        }
+    }
+    // The island's grade: a little more saturation and midtone contrast, as a photograph of
+    // the tropics has (free: it runs inside the tonemapping pass)
+    if config.tahiti.is_some() && config.look {
+        let mut grading = bevy::render::view::ColorGrading::default();
+        grading.global.post_saturation = env_or("SATURATION", 1.18);
+        grading.midtones.contrast = env_or("CONTRAST", 1.08);
+        camera.insert(grading);
+    }
+    // Bloom: bright highlights (the sun's glint on water, sunlit cloud edges) roll off into a
+    // soft glow instead of clipping. `BLOOM=0` turns it off
+    if config.look && env_or("BLOOM", if config.tahiti.is_some() { 1u8 } else { 0 }) != 0 {
+        camera.insert(bevy::post_process::bloom::Bloom {
+            // (a little more than `NATURAL`'s 0.15: a glow around the low sun)
+            intensity: env_or("BLOOM_INTENSITY", 0.2),
+            ..bevy::post_process::bloom::Bloom::NATURAL
+        });
+    }
+    // Screen-space bounce light near the camera (`SSGI=0` off, `SSGI_GAIN` its strength),
+    // fading by 120 m into the baked bounce. Needs the depth and normal prepasses
+    if config.look && config.tahiti.is_some() && env_or("SSGI", 1u8) != 0 {
+        camera.insert((
+            bevy::core_pipeline::prepass::NormalPrepass,
+            ssgi::Ssgi { intensity: env_or("SSGI_GAIN", 1.0), ..default() },
+        ));
+    }
+    // Contact shadows (`CONTACT=0` off): a short screen-space ray towards the sun per pixel,
+    // the leaves and branches shadowing each other and the trunks the ground where the shadow
+    // maps are too coarse (all of the crown's detail at 50 m and beyond)
+    if config.look && config.tahiti.is_some() && env_or("CONTACT", 1u8) != 0 {
+        camera.insert(bevy::pbr::ContactShadows { linear_steps: 12, thickness: 0.4, length: 2.5 });
+    }
+    // Auto-exposure (`AUTO_EXPOSURE=1`): the eye adapting between the dark forest floor and the
+    // bright sea, on top of the fixed exposure
+    if config.look && env_or("AUTO_EXPOSURE", if config.tahiti.is_some() { 1u8 } else { 0 }) != 0 {
+        camera.insert(bevy::post_process::auto_exposure::AutoExposure::default());
+    }
+    // Anti-aliasing, before any MetalFX upscale (which expects an anti-aliased image)
+    if config.look {
+        // TAA on the island: its foliage shimmers under SMAA, and with the upscale it costs
+        // the same within a millisecond
+        match env_or("AA", if config.tahiti.is_some() { "taa" } else { "smaa" }.to_string()).as_str() {
+            "taa" => {
+                camera.insert(TemporalAntiAliasing::default());
+            }
+            "fxaa" => {
+                camera.insert(bevy::anti_alias::fxaa::Fxaa::default());
+            }
+            "off" => {}
+            _ => {
+                camera.insert(Smaa::default());
+            }
+        }
+    }
+    if config.look && env_or("SHAFTS", if config.tahiti.is_some() { 1u8 } else { 0 }) != 0 {
+        camera.insert(VolumetricFog {
+            ambient_intensity: 0.0,
+            step_count: env_or("SHAFT_STEPS", 12),
+            jitter: 0.0,
+            ..default()
+        });
+    }
     // The valley's summer haze: the atmosphere alone barely tints a hill 2 km away
     if config.valley && config.look {
         camera.insert(DistanceFog {
@@ -788,10 +1052,13 @@ fn setup(
     if config.look && config.sky {
         camera.insert((
             Exposure {
-                ev100: env_or("EV100", 13.5),
+                // The sunset shot is exposed for its sunlit slopes, as the photograph is
+                ev100: env_or(
+                    "EV100",
+                    if env_or("VIEW", String::new()) == "teahupoo" { 12.0 } else { 13.5 },
+                ),
             },
             tonemapping,
-            Smaa::default(),
             // Lighter than the defaults: these are rebuilt every frame and the sky changes
             // slowly at this scale
             AtmosphereSettings {
@@ -802,10 +1069,14 @@ fn setup(
                 ..default()
             },
         ));
-        let env_size: u32 = env_or("SKY_ENV_SIZE", 0);
+        // (the FFT ocean reflects the sky through the environment map)
+        let env_size: u32 = env_or("SKY_ENV_SIZE", if config.tahiti.is_some() && tahiti::fft_ocean() { 64 } else { 0 });
         if env_size > 0 {
             camera.insert(AtmosphereEnvironmentMapLight {
                 size: UVec2::splat(env_size),
+                // (the sunset shot: the sky's light weaker against the low sun, for the
+                // photographs' contrast between lit faces and shaded valleys)
+                intensity: if env_or("VIEW", String::new()) == "teahupoo" { 0.45 } else { 1.0 },
                 ..default()
             });
         }
@@ -813,7 +1084,6 @@ fn setup(
         camera.insert((
             Exposure::SUNLIGHT,
             tonemapping,
-            Smaa::default(),
             DistanceFog {
                 color: Color::srgb(0.72, 0.80, 0.88),
                 directional_light_color: Color::srgb(1.0, 0.92, 0.78),
@@ -825,7 +1095,7 @@ fn setup(
     // Ambient occlusion: Bevy's screen-space pass is a visibility bitmask per pixel, the near
     // field of the design in TRADE_WIND.md. It darkens the sky ambient inside crowns, under
     // shrubs and between grass blades
-    if env_or("AO", if config.valley { 1u8 } else { 0 }) != 0 {
+    if env_or("AO", if config.valley || config.tahiti.is_some() { 1u8 } else { 0 }) != 0 {
         camera.insert(ScreenSpaceAmbientOcclusion {
             quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Medium,
             radius: env_or("AO_RADIUS", 2.0),
@@ -836,17 +1106,25 @@ fn setup(
     // window cannot turn it
     if !config.fly {
         camera.insert(BenchCamera);
-    } else if config.screenshot.is_none() {
+    } else if config.screenshot.is_none() && !game::enabled() {
         camera.insert(FreeCamera::default());
     }
 
-    commands.spawn((
+    // Sun shafts: Bevy's volumetric fog, a short march through the shadow maps per pixel
+    let sun_shafts = (config.look && env_or("SHAFTS", if config.tahiti.is_some() { 1u8 } else { 0 }) != 0)
+        .then(|| env_or("SHAFT_DENSITY", 0.001_f32));
+    let sun_entity = commands.spawn((
         DirectionalLight {
             illuminance: if config.look {
                 light_consts::lux::RAW_SUNLIGHT
             } else {
                 light_consts::lux::FULL_DAYLIGHT
             },
+            // Golden near the horizon, on top of what the atmosphere takes out (our clear air
+            // alone barely warms it)
+            // (white: the atmosphere reddens the low sun itself; tinting it too doubled it into
+            // a yellow cast over everything)
+            color: Color::WHITE,
             shadow_maps_enabled: true,
             ..default()
         },
@@ -858,9 +1136,32 @@ fn setup(
         }
         .build(),
         ShadowCascadeUpdateInterval(config.cascade_every),
-        SunDisk::EARTH,
+        // A little larger than the true 0.53 degrees, as the eye and a camera's glare make it
+        // look at sunset (`SUN_SIZE` in degrees)
+        // Dimmer than physical (`SUN_DISK`): at full strength it clipped to a flat white dot;
+        // here its core keeps the low sun's yellow-orange and the bloom draws its glow
+        SunDisk { angular_size: env_or("SUN_SIZE", 0.8_f32).to_radians(), intensity: env_or("SUN_DISK", 0.15) },
         Transform::from_rotation(sun_rotation(&config)),
-    ));
+    )).id();
+    if let Some(sun) = sun_shafts {
+        commands.entity(sun_entity).insert(VolumetricLight);
+        // The air around the camera, where the sun's shadows cut shafts: a box that follows
+        // the camera (the shafts only exist inside the shadow cascades anyway)
+        commands.spawn((
+            FogVolume {
+                fog_color: Color::srgb(0.85, 0.92, 1.0),
+                density_factor: sun,
+                // Humid air: scatters without absorbing, and not only forward, so it glows
+                // in every direction instead of darkening the view away from the sun
+                absorption: 0.0,
+                scattering: 0.5,
+                scattering_asymmetry: 0.35,
+                ..default()
+            },
+            Transform::from_scale(Vec3::new(SHAFT_VOLUME.x, SHAFT_VOLUME.y, SHAFT_VOLUME.x)),
+            AroundCamera,
+        ));
+    }
 
     if config.look && config.clouds > 0.0 {
         let towards_sun = sun_rotation(&config) * Vec3::Z;
@@ -871,15 +1172,15 @@ fn setup(
             ))),
             MeshMaterial3d(cloud_materials.add(CloudMaterial {
                 params: Vec4::new(config.clouds, 0.12, 6.0, 2.0),
-                sun: towards_sun.extend(if config.valley { 1.35 } else { 1.0 }),
+                sun: towards_sun.extend(if config.valley || config.tahiti.is_some() { 1.35 } else { 1.0 }),
                 slab: Vec4::new(
-                    CLOUD_ALTITUDE,
+                    config.cloud_base,
                     config.cloud_thickness,
                     config.cloud_steps as f32,
                     CLOUD_LONGEST_MARCH,
                 ),
             })),
-            Transform::from_xyz(0.0, CLOUD_ALTITUDE, 0.0),
+            Transform::from_xyz(0.0, config.cloud_base, 0.0),
             NotShadowCaster,
             CloudLayer,
         ));
@@ -907,6 +1208,24 @@ fn setup(
     if let Some(dem) = &config.tahiti {
         let _ = ground_material;
         let canopy = images_canopy(&mut images);
+        // (the colour maps carry the surface's height in alpha, for parallax occlusion mapping)
+        let sand = ["diffh", "nor_gl", "arm"].map(|map| {
+            images.add(texture_with_mips(
+                &format!("trade_wind/pbr/textures/coast_sand_01_{map}_2k.png"),
+                map == "diffh",
+            ))
+        });
+        let sediment = [
+            ("brown_mud_03_diffh_2k", true),
+            ("brown_mud_03_nor_gl_2k", false),
+            ("ganges_river_pebbles_diffh_2k", true),
+            ("ganges_river_pebbles_nor_gl_2k", false),
+            ("ganges_river_pebbles_arm_2k", false),
+            // Rainforest floor: leaf litter over mud (Poly Haven's CC0 `brown_mud_leaves_01`)
+            ("forest_floor_diffh_2k", true),
+            ("forest_floor_nor_gl_2k", false),
+        ]
+        .map(|(name, srgb)| images.add(texture_with_mips(&format!("trade_wind/pbr/textures/{name}.png"), srgb)));
         tahiti::spawn(
             &mut commands,
             dem.clone(),
@@ -915,6 +1234,10 @@ fn setup(
             &mut images,
             &mut ocean_materials,
             canopy,
+            sand,
+            sediment,
+            sun_rotation(&config) * Vec3::Z,
+            &mut river_materials,
         );
     } else if !config.has_terrain() {
         commands.spawn((
@@ -1694,6 +2017,8 @@ fn species_textures(species: &str, images: &mut Assets<Image>) -> Option<Species
         ("beech", "japanese_sycamore", "beech_leaf"),
         ("maple", "trident_maple_bark", "maple_leaf"),
         ("aspen", "bark_willow", "aspen_leaf"),
+        ("island_01", "Tree_Island_01_bark", "Tree_Island_01_leaf"),
+        ("island_02", "Tree_Island_02_bark", "Tree_Island_02_leaf"),
     ]
     .into_iter()
     .find(|(word, ..)| species.contains(word) && species.contains("/pbr/"))
@@ -1834,7 +2159,18 @@ fn plant_forest(
                     ..default()
                 });
                 let leaf = materials.add(StandardMaterial {
-                    base_color: Color::srgb(tint, tint, 1.0),
+                    // The island's rainforest is a lusher, yellower green than the oak leaves
+                    base_color: if species.contains("island") {
+                        // (the island trees' photographed leaves are already a tropical green,
+                        // a little darker for the rainforest's shade)
+                        Color::srgb(0.72 * tint, 0.8 * tint, 0.66)
+                    } else if config.tahiti.is_some() {
+                        // (darker and less saturated: the photographs' rainforest is a deep green,
+                        // the texture's oak leaves read flashy under the tropical sun)
+                        Color::srgb(0.6 * tint, 0.72 * tint, 0.42)
+                    } else {
+                        Color::srgb(tint, tint, 1.0)
+                    },
                     base_color_texture: Some(set.leaf[0].clone()),
                     normal_map_texture: Some(set.leaf[1].clone()),
                     metallic_roughness_texture: Some(set.leaf[2].clone()),
@@ -1874,12 +2210,21 @@ fn plant_forest(
                 leaves: leaves.clone(),
                 bark_material: bark_material.clone(),
                 leaf_material: leaf_material.clone(),
+                crown: tahiti::crown_of(&format!(
+                    "{}/assets/{}",
+                    std::env::var("BEVY_ASSET_ROOT").unwrap_or_else(|_| ".".into()),
+                    config.tree_paths.get(index).map(String::as_str).unwrap_or("")
+                )),
                 // Canopy trees, then the understory of saplings
                 scale: if index < config.canopy_variants {
                     (0.9 * config.tree_scale, 1.4 * config.tree_scale)
                 } else {
                     (1.4 * config.tree_scale, 2.6 * config.tree_scale)
                 },
+                // (the island trees are broad already)
+                widen: if index < config.canopy_variants { (1.0, 1.3) } else { (1.2, 1.5) },
+                // Mostly canopy trees, saplings as the understory between them
+                weight: if index < config.canopy_variants { 3.0 } else { 0.35 },
                 palm: false,
             })
             .collect();
@@ -1889,7 +2234,9 @@ fn plant_forest(
             ..default()
         });
         let frond_material = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.30, 0.42, 0.10),
+            // (tones per leaflet and dry tips from the texture)
+            base_color: Color::WHITE,
+            base_color_texture: Some(images.add(tahiti::palm_frond_texture())),
             perceptual_roughness: 0.6,
             reflectance: 0.35,
             diffuse_transmission: 0.35,
@@ -1906,7 +2253,11 @@ fn plant_forest(
                 leaves: meshlets.add(bake(&fronds)),
                 bark_material: trunk_material.clone(),
                 leaf_material: frond_material.clone(),
+                // (the fronds' head, about 9 to 14 m up)
+                crown: Vec4::new(0.0, 11.5, 0.0, 4.0),
                 scale: (0.85, 1.15),
+                widen: (1.0, 1.0),
+                weight: 1.0,
                 palm: true,
             });
         }
@@ -2196,7 +2547,15 @@ fn run_sweep(
             sweep.stage_started = Some(Instant::now());
             plant_forest(&mut commands, &config, &tree, &mut materials, &mut images, &mut meshes, &mut meshlets);
             // The valley's budget (720p under 33 ms) takes 2 px of error and coarse shadows
-            let (pixel, shadow) = if config.valley || config.tahiti.is_some() { (2.0, 6.0) } else { (1.0, 2.0) };
+            // (the island 3 px: the same look, its forest seen from the air rasterised in about
+            // half the time)
+            let (pixel, shadow) = if config.tahiti.is_some() {
+                (3.0, 6.0)
+            } else if config.valley {
+                (2.0, 6.0)
+            } else {
+                (1.0, 2.0)
+            };
             *lod_settings = lod(
                 env_or("PIXEL_ERROR", pixel),
                 env_or("PIXEL_ERROR", pixel),
@@ -2349,7 +2708,7 @@ fn print_results(config: &Config, sweep: &Sweep) {
             "one entity per tree".to_string()
         },
         config.altitude,
-        config.height * 16 / 9,
+        (config.height as f32 * config.aspect) as u32,
         config.height,
         match (config.leaves, config.back_faces) {
             (false, _) => "off",
@@ -2633,7 +2992,8 @@ fn terrain_meshlet_mesh(config: &Config, size: f32) -> MeshletMesh {
 }
 
 /// Wind sway of trees and of grass and flowers (`MeshletWindSway`).
-const TREE_SWAY: f32 = 0.002;
+// (about 25 cm at the top of a 20 m tree in a gust)
+const TREE_SWAY: f32 = 0.0007;
 const GRASS_SWAY: f32 = 0.3;
 
 /// Side in metres of one grass patch mesh.
@@ -3112,9 +3472,13 @@ fn stream_grass(
                 if config.meadow && hash(seed + 6) < config.forest_cover(x, z) * 1.2 - 0.3 {
                     continue;
                 }
-                // None at sea or on the beach
+                // None at sea, on the beach, in rivers and lakes or on bare mud
                 if let Some(dem) = &config.tahiti {
-                    if dem.model(x, z) <= 0.5 || dem.inland_distance(x, z) < 35.0 {
+                    if dem.model(x, z) <= 0.5
+                        || dem.inland_distance(x, z) < 35.0
+                        || dem.mud(x, z) > 0.35
+                        || dem.rivers.clearance(x, z) < 0.3
+                    {
                         continue;
                     }
                 }
@@ -3197,12 +3561,11 @@ fn sun_rotation(config: &Config) -> Quat {
         .rotation
 }
 
-/// Height in metres of the cloud layer.
-const CLOUD_ALTITUDE: f32 = 1800.0;
 /// Longest stretch of a view ray marched through the cloud slab, in metres.
 const CLOUD_LONGEST_MARCH: f32 = 3500.0;
 /// Half the side in metres of the cloud plane, which follows the camera.
-const CLOUD_LAYER_HALF_SIDE: f32 = 18_000.0;
+// (wide: the high deck reaches down to a degree above the horizon through it)
+const CLOUD_LAYER_HALF_SIDE: f32 = 90_000.0;
 
 /// Volumetric cumulus marched from a plane at the cloud base (`assets/shaders/trade_wind_clouds.wesl`).
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -3233,17 +3596,34 @@ struct CloudLayer;
 
 /// Keeps the cloud plane above the camera; the clouds themselves are fixed in the world.
 fn follow_clouds(
+    config: Res<Config>,
     camera: Query<&GlobalTransform, With<Camera3d>>,
-    mut clouds: Query<&mut Transform, With<CloudLayer>>,
+    mut clouds: Query<&mut Transform, (With<CloudLayer>, Without<AroundCamera>)>,
+    mut around: Query<(&mut Transform, &mut FogVolume), With<AroundCamera>>,
 ) {
     let Ok(camera) = camera.single() else {
         return;
     };
     for mut transform in &mut clouds {
         let eye = camera.translation();
-        transform.translation = Vec3::new(eye.x, CLOUD_ALTITUDE, eye.z);
+        transform.translation = Vec3::new(eye.x, config.cloud_base, eye.z);
+    }
+    for (mut transform, mut fog) in &mut around {
+        transform.translation = camera.translation();
+        // Humid air near the ground: from high up the box would lay a milky veil over the view
+        // (the atmosphere's own haze is enough there)
+        let above = camera.translation().y - config.ground_height(camera.translation().x, camera.translation().z).max(0.0);
+        let full = env_or("SHAFT_DENSITY", 0.001_f32);
+        fog.density_factor = full * (1.0 - ((above - 25.0) / 80.0).clamp(0.0, 1.0));
     }
 }
+
+/// Follows the camera (the sun shafts' fog volume).
+#[derive(Component)]
+struct AroundCamera;
+
+/// Size in metres of the sun shafts' fog volume around the camera: side, height.
+const SHAFT_VOLUME: Vec2 = Vec2::new(700.0, 400.0);
 
 trait RotateLocalX {
     fn with_rotation_local_x(self, angle: f32) -> Self;
@@ -3254,4 +3634,152 @@ impl RotateLocalX for Transform {
         self.rotate_local_x(angle);
         self
     }
+}
+
+/// Flying with a gamepad (a DualSense works natively on macOS): left stick moves, right stick
+/// looks, R2 climbs and L2 descends, R1 held is ten times faster and L1 held five times slower,
+/// the D-pad up and down change the cruising speed. Speed grows with the height above the
+/// ground, so the same stick crosses a beach at walking pace and the island in a minute.
+fn gamepad_flight(
+    time: Res<Time<Real>>,
+    config: Res<Config>,
+    gamepads: Query<&Gamepad>,
+    mut cameras: Query<(&mut Transform, &mut FreeCameraState), With<FreeCamera>>,
+    mut cruise: Local<Option<f32>>,
+    mut previous: Local<(bool, bool)>,
+    mut announced: Local<(bool, bool)>,
+    mut frames: Local<u32>,
+    // GameController is read on the main thread
+    _main_thread: bevy::ecs::system::NonSendMarker,
+) {
+    let Ok((mut transform, mut state)) = cameras.single_mut() else {
+        return;
+    };
+    // The controller's state: Apple's GameController first (macOS), else Bevy's gamepads
+    let mut pad_state = None;
+    #[cfg(target_os = "macos")]
+    if let Some((s, name)) = mac_gamepad::poll() {
+        if !announced.0 {
+            info!("Gamepad: {name} (Apple GameController).");
+            announced.0 = true;
+        }
+        pad_state = Some(s);
+    }
+    if pad_state.is_none()
+        && let Some(pad) = gamepads.iter().next()
+    {
+        if !announced.1 {
+            info!("Gamepad: through Bevy's gamepad input (gilrs).");
+            announced.1 = true;
+        }
+        let axis = |a: GamepadAxis| pad.get(a).unwrap_or(0.0);
+        pad_state = Some(PadInput {
+            left: [axis(GamepadAxis::LeftStickX), axis(GamepadAxis::LeftStickY)],
+            right: [axis(GamepadAxis::RightStickX), axis(GamepadAxis::RightStickY)],
+            l2: pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
+            r2: pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
+            l1: pad.pressed(GamepadButton::LeftTrigger),
+            r1: pad.pressed(GamepadButton::RightTrigger),
+            up: pad.pressed(GamepadButton::DPadUp),
+            down: pad.pressed(GamepadButton::DPadDown),
+            ..default()
+        });
+    }
+    let Some(pad) = pad_state else {
+        return;
+    };
+    // `PAD_DEBUG=1`: the state twice a second
+    *frames += 1;
+    if *frames % 30 == 0 && std::env::var("PAD_DEBUG").is_ok() {
+        info!("Gamepad state: {:?}", (pad.left, pad.right, pad.l2, pad.r2, pad.l1, pad.r1));
+    }
+    let dt = time.delta_secs();
+    let cruise = cruise.get_or_insert(1.0);
+    if pad.up && !previous.0 {
+        *cruise *= 2.0;
+    }
+    if pad.down && !previous.1 {
+        *cruise *= 0.5;
+    }
+    *previous = (pad.up, pad.down);
+    let dead = |v: f32| if v.abs() < 0.12 { 0.0 } else { (v - 0.12 * v.signum()) / 0.88 };
+    let left = Vec2::new(dead(pad.left[0]), dead(pad.left[1]));
+    let right = Vec2::new(dead(pad.right[0]), dead(pad.right[1]));
+    let climb = pad.r2 - pad.l2;
+    // Look: up to 120 degrees a second, a little curve for fine aim
+    let look = right * right.length();
+    if look != Vec2::ZERO {
+        state.yaw -= look.x * 2.1 * dt;
+        state.pitch = (state.pitch + look.y * 1.6 * dt).clamp(-1.54, 1.54);
+        transform.rotation = Quat::from_euler(EulerRot::ZYX, 0.0, state.yaw, state.pitch);
+    }
+    if left == Vec2::ZERO && climb == 0.0 {
+        return;
+    }
+    let ground = config.ground_height(transform.translation.x, transform.translation.z).max(0.0);
+    let above = (transform.translation.y - ground).max(1.0);
+    let mut speed = (above * 0.8).clamp(6.0, 600.0) * *cruise;
+    if pad.r1 {
+        speed *= 10.0;
+    }
+    if pad.l1 {
+        speed *= 0.2;
+    }
+    // Forward along the view, levelled, so looking down does not dive into the ground
+    let forward = (transform.forward().as_vec3() * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
+    let right_dir = transform.right().as_vec3();
+    let movement = (forward * left.y + right_dir * left.x) * speed + Vec3::Y * climb * speed * 0.7;
+    transform.translation += movement * dt;
+    // Never below the ground
+    let floor = config.ground_height(transform.translation.x, transform.translation.z).max(0.0) + 1.5;
+    transform.translation.y = transform.translation.y.max(floor);
+}
+
+/// A gamepad's state, from either source.
+#[cfg(not(target_os = "macos"))]
+#[derive(Default, Clone, Copy, Debug)]
+struct PadInput {
+    left: [f32; 2],
+    right: [f32; 2],
+    l2: f32,
+    r2: f32,
+    l1: bool,
+    r1: bool,
+    up: bool,
+    down: bool,
+}
+#[cfg(target_os = "macos")]
+use mac_gamepad::PadState as PadInput;
+
+/// `FLY_SPEED=m/s` (with `FLY=1 SCREENSHOT=...`): after the warm-up, the still's camera flies
+/// straight ahead at that speed, its height above the ground kept, so the frame times measure
+/// flight (streaming trees and terrain), not a parked camera.
+fn scripted_flight(
+    time: Res<Time<Real>>,
+    config: Res<Config>,
+    sweep: Res<Sweep>,
+    mut cameras: Query<&mut Transform, With<Camera3d>>,
+    mut height: Local<Option<f32>>,
+) {
+    let speed: f32 = env_or("FLY_SPEED", 0.0);
+    if speed <= 0.0 || config.screenshot.is_none() {
+        return;
+    }
+    let Some(started) = sweep.stage_started else { return };
+    if started.elapsed().as_secs_f32() < config.warmup_secs {
+        return;
+    }
+    let Some(mut transform) = cameras.iter_mut().next() else { return };
+    let ground = |t: &Transform| config.ground_height(t.translation.x, t.translation.z).max(0.0);
+    let above = *height.get_or_insert_with(|| transform.translation.y - ground(&transform));
+    let forward = (transform.forward().as_vec3() * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
+    transform.translation += forward * speed * time.delta_secs();
+    let floor = ground(&transform);
+    // Follow the ground smoothly (the height kept above the highest of here and 200 m ahead)
+    let ahead = config.ground_height(
+        transform.translation.x + forward.x * 200.0,
+        transform.translation.z + forward.z * 200.0,
+    );
+    let target = floor.max(ahead) + above;
+    transform.translation.y += (target - transform.translation.y) * (time.delta_secs() * 1.5).min(1.0);
 }

@@ -642,6 +642,10 @@ impl PrepassPipeline {
             FragmentState {
                 shader: frag_shader_handle,
                 shader_defs: shader_defs.clone(),
+                // Named, not inferred: a material module may define more than one fragment
+                // entry point once its imports are composed in (it did for the `tahiti` terrain
+                // of `meshlet_forest`), and wgpu then refuses to pick one
+                entry_point: Some("fragment".into()),
                 targets,
                 ..default()
             }
@@ -663,6 +667,7 @@ impl PrepassPipeline {
             vertex: VertexState {
                 shader: vert_shader_handle,
                 shader_defs,
+                entry_point: Some("vertex".into()),
                 buffers: vec![vertex_buffer_layout],
                 ..default()
             },

@@ -48,3 +48,9 @@ assets/textures/GroundSand005/**
 
 # Trade Wind: licensed source assets and baked caches stay out of git
 assets/trade_wind/
+# Shaders of ../bevy_fft (the island's water), linked in, not part of this repository
+assets/fft.wesl
+assets/ifft.wesl
+assets/ocean
+assets/dispersive
+assets/ewave

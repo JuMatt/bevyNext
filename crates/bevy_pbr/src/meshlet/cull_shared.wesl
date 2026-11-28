@@ -9,6 +9,9 @@ import package::meshlet::bindings::{
 };
 import bevy_render::maths::affine3_to_square;
 
+/// Metres of simplification error treated as none (see `lod_error_is_imperceptible`).
+const MESHLET_ERROR_FLOOR: f32 = 0.025;
+
 /// Whether `simplification_error` covers less than `max_pixel_error` pixels of the view.
 ///
 /// Shadow views pass `lod_camera`, the position of the camera the shadow is drawn for and the
@@ -21,7 +24,11 @@ fn lod_error_is_imperceptible(lod_sphere: vec4<f32>, simplification_error: f32, 
     let world_from_local = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local);
     let world_scale = max(length(world_from_local[0]), max(length(world_from_local[1]), length(world_from_local[2])));
     let camera_pos = view.world_position;
-    let world_error = simplification_error * world_scale;
+    // Detail finer than `MESHLET_ERROR_FLOOR` metres counts as no error, so no level finer than
+    // that is drawn however near the camera. A tree's finest leaves (a million triangles) seen
+    // from inside a canopy cost 57 ms of vertex work for nothing visible. Subtracting keeps
+    // errors ordered, so the selection stays consistent across the hierarchy
+    let world_error = max(simplification_error * world_scale - MESHLET_ERROR_FLOOR, 0.0);
 
     if lod_camera.w > 0.0 {
         let world_sphere_center = (world_from_local * vec4<f32>(lod_sphere.xyz, 1.0)).xyz;

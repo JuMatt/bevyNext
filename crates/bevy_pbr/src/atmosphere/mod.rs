@@ -195,12 +195,18 @@ impl Plugin for AtmospherePlugin {
                         .after(Core3dSystems::Prepass)
                         .before(Core3dSystems::MainPass),
                     render_sky
+                        .in_set(RenderSkySystems)
                         .after(main_opaque_pass_3d)
                         .before(main_transparent_pass_3d),
                 ),
             );
     }
 }
+
+/// The system that draws the sky behind the opaque surfaces, for ordering other passes
+/// against it.
+#[derive(bevy_ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RenderSkySystems;
 
 /// For each camera with [`AtmosphereSettings`], picks the nearest [`Atmosphere`] by world-space
 /// distance to its origin, copies it as [`ExtractedAtmosphere`], and builds [`GpuAtmosphereSettings`].
