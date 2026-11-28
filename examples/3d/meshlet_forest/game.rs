@@ -5,7 +5,7 @@
 //! Gamepad (DualSense): the left stick banks and pitches (the bird turns by banking, up to 70
 //! degrees, and levels itself when the stick is let go; up dives, as in a plane, `Invert
 //! pitch` in the settings), L2/R2 barrel roll left/right, Cross or R1 flap (speed), Circle or
-//! L1 brake, right stick looks around the bird, Options pause. Keyboard: arrows or WASD, Space flap, Shift brake, Q/E barrel roll,
+//! L1 brake, right stick turns the camera round the bird (it stays where left), Options pause. Keyboard: arrows or WASD, Space flap, Shift brake, Q/E barrel roll,
 //! Escape pause; menus with the arrows and Enter.
 
 use super::{bird, env_or, sounds, tahiti};
@@ -1820,11 +1820,10 @@ fn chase_camera(
         *c = Transform::from_translation(b.translation + offset).looking_at(b.translation, up);
         return;
     }
-    // The right stick swings the camera round the bird: left/right all the way to its front,
-    // up/down to below or above it; let go, it eases back behind
-    let aim = Vec2::new(controls.look.x * std::f32::consts::PI, controls.look.y * 0.9);
-    let ease = 1.0 - (-6.0 * dt).exp();
-    *orbit = *orbit + (aim - *orbit) * ease;
+    // The right stick turns the camera round the bird freely, all the way round and from below to
+    // above it, and it stays where it is left (relative to the bird's heading)
+    orbit.x = (orbit.x + controls.look.x * 2.2 * dt).rem_euclid(std::f32::consts::TAU);
+    orbit.y = (orbit.y + controls.look.y * 1.4 * dt).clamp(-0.6, 1.1);
     // (high enough to see the bird's back and spread wings, not their edges)
     let behind = (-forward * 5.5 + Vec3::Y * 2.6) * k_cam;
     let level = forward.with_y(0.0).normalize_or(Vec3::NEG_Z);
@@ -1843,7 +1842,8 @@ fn chase_camera(
     *rolling += (rolling_now - *rolling) * (1.0 - (-8.0 * dt).exp());
     let up = Vec3::Y.lerp(*b.up(), 0.2 * (1.0 - *rolling)).normalize();
     // Behind, it looks ahead of the bird; swung round, at the bird
-    let swung = (orbit.x.abs() / 1.2).max(orbit.y.abs() / 0.6).min(1.0);
+    let round = orbit.x.min(std::f32::consts::TAU - orbit.x);
+    let swung = (round / 1.2).max(orbit.y.abs() / 0.6).min(1.0);
     let target = (b.translation + (forward * 10.0 - Vec3::Y * 0.6) * k_cam).lerp(b.translation, swung);
     let look = Transform::from_translation(c.translation).looking_at(target, up);
     c.rotation = c.rotation.slerp(look.rotation, (1.0 - (-10.0 * dt).exp()).min(1.0));

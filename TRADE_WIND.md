@@ -492,8 +492,8 @@ is near trees at full detail (the hardware raster path): proxies nearer than 100
   prepass. It wrote normals and motion vectors over any regular mesh in front of meshlets, so
   a moving one took the ground's velocity and TAA/motion blur smeared it see-through.
 - Controls: the stick banks (to 70 degrees, levelling when released) and pitches (no loops),
-  L2/R2 barrel roll, Cross/R1 flap, Circle/L1 brake, the right stick swings the camera round
-  the bird (eases back behind when released). A loading screen (`LOADING_SECS`, 10)
+  L2/R2 barrel roll, Cross/R1 flap, Circle/L1 brake, the right stick turns the camera freely
+  round the bird (it stays where it is left). A loading screen (`LOADING_SECS`, 10)
   holds the menu until the forest has streamed in. Settings > Display switches to borderless
   fullscreen (`GAME_FULLSCREEN=1` at start): the MetalFX output is stretched to the screen,
   the render resolution is unchanged.
