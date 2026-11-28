@@ -1794,6 +1794,7 @@ fn chase_camera(
     time: Res<Time>,
     controls: Res<Controls>,
     scale: Option<Res<CameraScale>>,
+    mut rolling: Local<f32>,
     mut orbit: Local<Vec2>,
     island: Option<Res<tahiti::Island>>,
     birds: Query<(&Bird, &Transform), Without<Camera3d>>,
@@ -1836,7 +1837,11 @@ fn chase_camera(
         let ground = island.dem.ground(c.translation.x, c.translation.z).max(0.0) + 1.0;
         c.translation.y = c.translation.y.max(ground);
     }
-    let up = Vec3::Y.lerp(*b.up(), 0.2).normalize();
+    // The view leans a little with the bird's bank, but not with a barrel roll: during one (and
+    // easing back after) the horizon stays put
+    let rolling_now = if bird.roll_left > 0.0 { 1.0 } else { 0.0 };
+    *rolling += (rolling_now - *rolling) * (1.0 - (-8.0 * dt).exp());
+    let up = Vec3::Y.lerp(*b.up(), 0.2 * (1.0 - *rolling)).normalize();
     // Behind, it looks ahead of the bird; swung round, at the bird
     let swung = (orbit.x.abs() / 1.2).max(orbit.y.abs() / 0.6).min(1.0);
     let target = (b.translation + (forward * 10.0 - Vec3::Y * 0.6) * k_cam).lerp(b.translation, swung);
