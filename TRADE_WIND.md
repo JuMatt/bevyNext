@@ -508,6 +508,11 @@ is near trees at full detail (the hardware raster path): proxies nearer than 100
   steepest way down from the highest point within 6 km of the coast, flown upwards); best time
   per track. `GAME_START=time GAME_TRACK=n` flies one directly. Settings > Audio: music track,
   music and effects levels (left/right). Loading screen 15 s (`LOADING_SECS`).
+- Free flight opens a map of Tahiti (generated from the elevation model: shaded relief, lagoon,
+  sea) with five starting spots (the Papenoo, Papeete, the south-west coast, Teahupo'o, the east
+  coast), 700 m out to sea, 130 m up. Every new flight goes through a takeoff card
+  (`TAKEOFF_SECS`, 6) with the camera already at the start, so the trees stream in before it
+  begins. `GAME_MENU=spots` opens the map straight after loading.
 - Lighting fixes: the forest's crowns shade each other past the shadow maps (`canopy_sun`,
   the bounce bake's alpha); the island's baked shadow reaches the water (calm map green
   channel, `water_sun` in `bevy_fft`); the sun's path wider (capillary slope variance); a faint

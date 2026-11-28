@@ -42,6 +42,10 @@ pub enum Screen {
     Tracks,
     /// Music and sound effects levels.
     Audio,
+    /// Free flight: the map of Tahiti and its starting spots.
+    Spots,
+    /// A few seconds at the start before the flight, the trees streaming in around it.
+    Takeoff,
     Playing,
     Results,
 }
@@ -202,6 +206,12 @@ struct Track {
 struct Course {
     tracks: Vec<Track>,
     current: usize,
+    /// Free flight's starting spots round the island (name, start), the one picked, and the
+    /// map they are shown on (world rectangle: min x, min z, width, depth).
+    spots: Vec<(String, Transform)>,
+    spot: usize,
+    map: Handle<Image>,
+    map_rect: Vec4,
     rings: Vec<(Vec3, Vec3)>,
     start: Transform,
     next: usize,
@@ -216,6 +226,8 @@ struct Course {
 struct MenuRoot;
 #[derive(Component)]
 struct MenuItem(usize);
+#[derive(Component)]
+struct SpotMarker(usize);
 #[derive(Component)]
 struct Hud;
 #[derive(Component)]
@@ -257,6 +269,11 @@ impl Plugin for GamePlugin {
             .add_systems(OnEnter(Screen::Tracks), spawn_menu)
             .add_systems(OnEnter(Screen::Audio), spawn_menu)
             .add_systems(OnExit(Screen::Tracks), despawn::<MenuRoot>)
+            .add_systems(OnEnter(Screen::Spots), spawn_menu)
+            .add_systems(OnExit(Screen::Spots), despawn::<MenuRoot>)
+            .add_systems(OnEnter(Screen::Takeoff), spawn_takeoff)
+            .add_systems(OnExit(Screen::Takeoff), despawn::<LoadingRoot>)
+            .add_systems(Update, takeoff.after(read_controls).run_if(in_state(Screen::Takeoff)))
             .add_systems(OnExit(Screen::Audio), despawn::<MenuRoot>)
             .add_systems(OnEnter(Screen::Results), spawn_menu)
             .add_systems(OnExit(Screen::Menu), despawn::<MenuRoot>)
@@ -267,7 +284,9 @@ impl Plugin for GamePlugin {
                 (menu_input, menu_highlight)
                     .chain()
                     .after(read_controls)
-                    .run_if(not(in_state(Screen::Playing))).run_if(not(in_state(Screen::Loading))),
+                    .run_if(not(in_state(Screen::Playing)))
+                    .run_if(not(in_state(Screen::Loading)))
+                    .run_if(not(in_state(Screen::Takeoff))),
             )
             .add_systems(OnEnter(Screen::Playing), start_flight)
             .add_systems(OnExit(Screen::Playing), (despawn::<Hud>, quiet))
@@ -660,10 +679,106 @@ fn summit_path(dem: &tahiti::Dem) -> Vec<Vec2> {
     path
 }
 
+/// Free flight's starting spots: five points round the coast (the Papenoo's mouth, where the
+/// time attack starts, and four found along rays from the island's middle), each 700 m out to sea,
+/// 130 m up, facing the island; and the map they are picked on: the island's relief, shaded from
+/// the north-west, its lagoon and the deep sea.
+fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Image>) -> (Vec<(String, Transform)>, Handle<Image>, Vec4) {
+    let half = dem.half_extent();
+    // The land's middle and extent
+    let (mut sum, mut count) = (Vec2::ZERO, 0.0f32);
+    let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+    let stride = 6;
+    for j in (0..dem.height).step_by(stride) {
+        for i in (0..dem.width).step_by(stride) {
+            let p = Vec2::new((i as f32 + 0.5) * dem.east - half.x, (j as f32 + 0.5) * dem.south - half.y);
+            if dem.model(p.x, p.y) > 0.5 {
+                sum += p;
+                count += 1.0;
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+    }
+    let middle = sum / count.max(1.0);
+    let face = |at: Vec3| {
+        let target = Vec3::new(middle.x, START_HEIGHT, middle.y);
+        Transform::from_translation(at).looking_at(target, Vec3::Y)
+    };
+    let mut spots = vec![("North shore, the Papenoo".to_string(), papenoo)];
+    // Out from the middle until 1.5 km of open sea: the coast is the last land before it
+    for (name, yaw) in [("West coast, Papeete", 285.0f32), ("South-west coast", 215.0), ("East coast", 65.0)] {
+        let dir = Vec2::new(yaw.to_radians().sin(), -yaw.to_radians().cos());
+        let mut coast = middle;
+        let mut sea_run = 0.0;
+        let mut d = 0.0;
+        while d < 60_000.0 && sea_run < 1500.0 {
+            let p = middle + dir * d;
+            if dem.model(p.x, p.y) > 0.5 {
+                coast = p;
+                sea_run = 0.0;
+            } else {
+                sea_run += 100.0;
+            }
+            d += 100.0;
+        }
+        let at = coast + dir * 700.0;
+        spots.push((name.to_string(), face(Vec3::new(at.x, START_HEIGHT, at.y))));
+    }
+    // Tahiti Iti: off Teahupo'o, as the photograph of the break (`VIEW=teahupoo`), looking up
+    // the coast past the Hava'e pass
+    let yaw = 21.0f32.to_radians();
+    let teahupoo = Transform::from_xyz(11_700.0, START_HEIGHT, 18_450.0).looking_to(Vec3::new(yaw.sin(), 0.0, -yaw.cos()), Vec3::Y);
+    spots.insert(3, ("Tahiti Iti, Teahupo'o".to_string(), teahupoo));
+    // The map: the land's extent and 2 km round it, 520 pixels wide
+    let lo = lo - Vec2::splat(2000.0);
+    let size = (hi + Vec2::splat(2000.0)) - lo;
+    let w = 520usize;
+    let h = ((w as f32) * size.y / size.x).round() as usize;
+    let mut data = vec![0u8; w * h * 4];
+    let light = Vec3::new(-0.6, 0.7, -0.4).normalize();
+    for y in 0..h {
+        for x in 0..w {
+            let p = lo + Vec2::new((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32) * size;
+            let height = dem.model(p.x, p.y);
+            let c = if height > 0.5 {
+                let e = size.x / w as f32;
+                let gx = (dem.model(p.x + e, p.y) - dem.model(p.x - e, p.y)) / (2.0 * e);
+                let gz = (dem.model(p.x, p.y + e) - dem.model(p.x, p.y - e)) / (2.0 * e);
+                let n = Vec3::new(-gx, 1.0, -gz).normalize();
+                let shade = (n.dot(light) * 0.75 + 0.35).clamp(0.2, 1.2);
+                // Green lowlands to olive and brown heights
+                let t = (height / 1800.0).clamp(0.0, 1.0);
+                let base = Vec3::new(0.22, 0.42, 0.18).lerp(Vec3::new(0.45, 0.42, 0.28), t);
+                base * shade
+            } else {
+                let coast = dem.coast_distance(p.x, p.y);
+                let lagoon = coast < dem.reef_distance(p.x, p.y);
+                if lagoon {
+                    Vec3::new(0.25, 0.62, 0.66)
+                } else {
+                    Vec3::new(0.05, 0.16, 0.3).lerp(Vec3::new(0.03, 0.08, 0.18), (coast / 6000.0).clamp(0.0, 1.0))
+                }
+            };
+            let srgb = |v: f32| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+            data[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[srgb(c.x), srgb(c.y), srgb(c.z), 255]);
+        }
+    }
+    let image = Image::new(
+        bevy::render::render_resource::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+        bevy::render::render_resource::TextureDimension::D2,
+        data,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    (spots, images.add(image), Vec4::new(lo.x, lo.y, size.x, size.y))
+}
+
 /// The time attack's tracks, once the island is loaded; the menu's backdrop at the first one's
 /// start.
 fn build_course(
     mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
     island: Option<Res<tahiti::Island>>,
     course: Option<Res<Course>>,
     mut flight: ResMut<Flight>,
@@ -684,7 +799,23 @@ fn build_course(
         return;
     }
     let (rings, start) = (tracks[0].rings.clone(), tracks[0].start);
-    commands.insert_resource(Course { tracks, current: 0, rings, start, next: 0, time: 0.0, penalty: 0.0, missed: 0, best: None, message: None });
+    let (spots, map, map_rect) = spots_and_map(dem, start, &mut images);
+    commands.insert_resource(Course {
+        tracks,
+        current: 0,
+        spots,
+        spot: 0,
+        map,
+        map_rect,
+        rings,
+        start,
+        next: 0,
+        time: 0.0,
+        penalty: 0.0,
+        missed: 0,
+        best: None,
+        message: None,
+    });
     // The menu's backdrop: the view from the start, out at sea towards the valley
     if let Ok(mut camera) = cameras.single_mut() {
         *camera = Transform::from_translation(start.translation - start.forward() * 8.0 + Vec3::Y * 2.0)
@@ -707,6 +838,89 @@ impl Course {
         self.rings = self.tracks[i].rings.clone();
         self.start = self.tracks[i].start;
         self.best = self.tracks[i].best;
+    }
+}
+
+/// Where a flight of `mode` starts: the picked spot, or the time attack track's start.
+fn flight_start(mode: Mode, course: &Course) -> Transform {
+    match mode {
+        Mode::Free => course.spots.get(course.spot).map_or(course.start, |s| s.1),
+        Mode::TimeAttack => course.start,
+    }
+}
+
+/// How long the takeoff card holds, for the trees round the start to stream in (`TAKEOFF_SECS`).
+fn takeoff_secs() -> f32 {
+    env_or("TAKEOFF_SECS", 6.0f32)
+}
+
+/// The takeoff card, and the camera already at the start behind the bird's place, so the trees
+/// and terrain there stream in while it shows.
+fn spawn_takeoff(
+    mut commands: Commands,
+    flight: Res<Flight>,
+    course: Option<Res<Course>>,
+    mut cameras: Query<&mut Transform, With<Camera3d>>,
+) {
+    let (Some(mode), Some(course)) = (flight.pending, course) else {
+        return;
+    };
+    let start = flight_start(mode, &course);
+    if let Ok(mut camera) = cameras.single_mut() {
+        camera.translation = start.translation - start.forward() * 8.0 + Vec3::Y * 2.0;
+        camera.look_at(start.translation, Vec3::Y);
+    }
+    let place = match mode {
+        Mode::Free => course.spots.get(course.spot).map_or(String::new(), |s| s.0.clone()),
+        Mode::TimeAttack => course.tracks.get(course.current).map_or(String::new(), |t| t.name.clone()),
+    };
+    commands
+        .spawn((
+            LoadingRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(18.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.01, 0.025, 0.045)),
+            GlobalZIndex(10),
+        ))
+        .with_children(|m| {
+            m.spawn((Text::new(place), TextFont { font_size: bevy::text::FontSize::Px(48.0), ..default() }, TextColor(Color::srgb(1.0, 0.97, 0.9))));
+            m.spawn((
+                Text::new("Taking off"),
+                TextFont { font_size: bevy::text::FontSize::Px(20.0), ..default() },
+                TextColor(Color::srgba(0.85, 0.88, 0.9, 0.8)),
+            ));
+            m.spawn((
+                Node { width: Val::Px(360.0), height: Val::Px(4.0), margin: UiRect::top(Val::Px(12.0)), ..default() },
+                BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
+            ))
+            .with_children(|b| {
+                b.spawn((LoadingBar, Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgb(1.0, 0.8, 0.35))));
+            });
+        });
+}
+
+fn takeoff(
+    time: Res<Time>,
+    mut elapsed: Local<f32>,
+    mut next: ResMut<NextState<Screen>>,
+    mut bars: Query<&mut Node, With<LoadingBar>>,
+) {
+    *elapsed += time.delta_secs();
+    let progress = (*elapsed / takeoff_secs().max(0.1)).min(1.0);
+    for mut bar in &mut bars {
+        bar.width = Val::Percent(progress * 100.0);
+    }
+    if progress >= 1.0 {
+        *elapsed = 0.0;
+        next.set(Screen::Playing);
     }
 }
 
@@ -790,7 +1004,14 @@ fn loading(
         }
     }
     if progress >= 1.0 {
-        next.set(if flight.pending.is_some() { Screen::Playing } else { Screen::Menu });
+        // (`GAME_MENU=spots` opens the free flight map instead of the menu, to look at it)
+        next.set(if flight.pending.is_some() {
+            Screen::Playing
+        } else if env_or("GAME_MENU", String::new()) == "spots" {
+            Screen::Spots
+        } else {
+            Screen::Menu
+        });
     }
 }
 
@@ -831,6 +1052,11 @@ fn menu_items(screen: Screen, flight: &Flight, settings: &GameSettings, course: 
             items
         }
         Screen::Results => vec!["Fly again".into(), "Menu".into()],
+        Screen::Spots => {
+            let mut items: Vec<String> = course.map(|c| c.spots.iter().map(|s| s.0.clone()).collect()).unwrap_or_default();
+            items.push("Back".into());
+            items
+        }
         _ => {
             let mut items = Vec::new();
             if flight.active.is_some() {
@@ -856,6 +1082,7 @@ fn spawn_menu(
         Screen::Settings => ("Settings".to_string(), String::new()),
         Screen::Audio => ("Audio".to_string(), "Left and right to change a level".to_string()),
         Screen::Tracks => ("Time attack".to_string(), "Pick a track".to_string()),
+        Screen::Spots => ("Free flight".to_string(), "Pick where to start".to_string()),
         Screen::Results => {
             let c = course.as_deref();
             let total = c.map_or(0.0, |c| c.time + c.penalty);
@@ -888,6 +1115,43 @@ fn spawn_menu(
                 m.spawn((Text::new(subtitle), TextFont { font_size: bevy::text::FontSize::Px(22.0), ..default() }, TextColor(Color::srgb(0.85, 0.88, 0.9))));
             }
             m.spawn(Node { height: Val::Px(24.0), ..default() });
+            // Free flight: the map, its spots marked
+            if let (Screen::Spots, Some(c)) = (screen, course.as_deref()) {
+                let width = 520.0;
+                let height = width * c.map_rect.w / c.map_rect.z;
+                m.spawn((
+                    Node {
+                        width: Val::Px(width),
+                        height: Val::Px(height),
+                        margin: UiRect::bottom(Val::Px(18.0)),
+                        border_radius: BorderRadius::all(Val::Px(10.0)),
+                        ..default()
+                    },
+                    ImageNode::new(c.map.clone()),
+                ))
+                .with_children(|map| {
+                    for (i, (_, start)) in c.spots.iter().enumerate() {
+                        let u = (start.translation.x - c.map_rect.x) / c.map_rect.z;
+                        let v = (start.translation.z - c.map_rect.y) / c.map_rect.w;
+                        map.spawn((
+                            SpotMarker(i),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Percent(u * 100.0),
+                                top: Val::Percent(v * 100.0),
+                                width: Val::Px(14.0),
+                                height: Val::Px(14.0),
+                                margin: UiRect { left: Val::Px(-7.0), top: Val::Px(-7.0), ..default() },
+                                border: UiRect::all(Val::Px(2.0)),
+                                border_radius: BorderRadius::MAX,
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(1.0, 1.0, 1.0)),
+                            BorderColor::all(Color::srgb(0.1, 0.1, 0.1)),
+                        ));
+                    }
+                });
+            }
             for (i, item) in menu_items(screen, &flight, &settings, course.as_deref()).into_iter().enumerate() {
                 m.spawn((MenuItem(i), Text::new(item), TextFont { font_size: bevy::text::FontSize::Px(34.0), ..default() }, TextColor(Color::WHITE)));
             }
@@ -907,7 +1171,16 @@ fn menu_highlight(
     settings: Res<GameSettings>,
     course: Option<Res<Course>>,
     mut items: Query<(&MenuItem, &mut Text, &mut TextColor)>,
+    mut markers: Query<(&SpotMarker, &mut Node, &mut BackgroundColor)>,
 ) {
+    for (marker, mut node, mut colour) in &mut markers {
+        let chosen = marker.0 == selected.0;
+        let size = if chosen { 22.0 } else { 14.0 };
+        node.width = Val::Px(size);
+        node.height = Val::Px(size);
+        node.margin = UiRect { left: Val::Px(-size / 2.0), top: Val::Px(-size / 2.0), ..default() };
+        colour.0 = if chosen { Color::srgb(1.0, 0.8, 0.35) } else { Color::srgb(1.0, 1.0, 1.0) };
+    }
     let labels = menu_items(*screen.get(), &flight, &settings, course.as_deref());
     for (item, mut text, mut colour) in &mut items {
         let label = labels.get(item.0).cloned().unwrap_or_default();
@@ -947,7 +1220,7 @@ fn menu_input(
     if controls.back || controls.pause {
         match screen {
             Screen::Audio => next.set(Screen::Settings),
-            Screen::Settings | Screen::Results | Screen::Tracks => next.set(Screen::Menu),
+            Screen::Settings | Screen::Results | Screen::Tracks | Screen::Spots => next.set(Screen::Menu),
             Screen::Menu if flight.active.is_some() => next.set(Screen::Playing),
             _ => {}
         }
@@ -978,7 +1251,19 @@ fn menu_input(
                     c.select(selected.0);
                 }
                 flight.pending = Some(Mode::TimeAttack);
-                next.set(Screen::Playing);
+                next.set(Screen::Takeoff);
+            } else {
+                next.set(Screen::Menu);
+            }
+        }
+        Screen::Spots => {
+            let count = course.as_ref().map_or(0, |c| c.spots.len());
+            if selected.0 < count {
+                if let Some(c) = course.as_mut() {
+                    c.spot = selected.0;
+                }
+                flight.pending = Some(Mode::Free);
+                next.set(Screen::Takeoff);
             } else {
                 next.set(Screen::Menu);
             }
@@ -986,7 +1271,7 @@ fn menu_input(
         Screen::Results => {
             if selected.0 == 0 {
                 flight.pending = Some(Mode::TimeAttack);
-                next.set(Screen::Playing);
+                next.set(Screen::Takeoff);
             } else {
                 flight.active = None;
                 next.set(Screen::Menu);
@@ -994,10 +1279,7 @@ fn menu_input(
         }
         _ => match label {
             "Resume" => next.set(Screen::Playing),
-            "Free flight" => {
-                flight.pending = Some(Mode::Free);
-                next.set(Screen::Playing);
-            }
+            "Free flight" => next.set(Screen::Spots),
             "Time attack" => next.set(Screen::Tracks),
             "Settings" => next.set(Screen::Settings),
             "Quit" => {
@@ -1081,7 +1363,7 @@ fn start_flight(
     let Ok((mut bird, mut transform, mut visibility)) = birds.single_mut() else {
         return;
     };
-    *transform = course.start;
+    *transform = flight_start(mode, &course);
     // `GAME_POSE=x,y,z,yaw`: start there, heading `yaw` degrees (0 north, 90 east), level
     if let Ok(pose) = std::env::var("GAME_POSE") {
         let v: Vec<f32> = pose.split(',').filter_map(|p| p.trim().parse().ok()).collect();
