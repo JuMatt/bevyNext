@@ -116,6 +116,10 @@ fn fragment(
     let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0));
     let lit = select((sun_seen + SKY_SHARE * (sky_seen + bounce)) / (1.0 + SKY_SHARE), vec3<f32>(1.0), outside);
     pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * lit, pbr_input.material.base_color.a);
+    // And on the sun itself, as a shadow map would: through the albedo it dimmed only the
+    // leaves' diffuse light, while their glint (specular, bright facing a low sun) stayed, and
+    // past the near shadow maps the forest sparkled gold where it should be in shade
+    pbr_input.directional_shadow_factor *= select(sun_seen, 1.0, outside);
 
     var out: FragmentOutput;
 @if(PREPASS_PIPELINE) {

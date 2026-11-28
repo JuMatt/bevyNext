@@ -1811,9 +1811,14 @@ fn canopy_sun(dem: &Dem, towards_sun: Vec3, terrain_sun: &[u8]) -> Vec<u8> {
         }
     });
     let (ground, crowns) = (&ground, &crowns);
+    // Crowns stand at uneven heights (emergents over the rest, cell by cell): a smooth canopy
+    // top is never shaded in a height field, and the low sun then lit every flat forest, while
+    // the shadow maps, with the real trees, show only the highest tops catching it
+    let uneven = |i: i32, j: i32| 0.7 + 0.6 * hash2(i * 7 + 13, j * 11 - 5);
     let top = |i: i32, j: i32| {
-        let k = (j.clamp(0, h as i32 - 1) as usize) * w + i.clamp(0, w as i32 - 1) as usize;
-        ground[k] + crowns[k]
+        let (ci, cj) = (i.clamp(0, w as i32 - 1), j.clamp(0, h as i32 - 1));
+        let k = cj as usize * w + ci as usize;
+        ground[k] + crowns[k] * uneven(ci, cj)
     };
     let horizontal = Vec2::new(towards_sun.x, towards_sun.z);
     let sun_dir = horizontal.normalize_or(Vec2::X);
@@ -1833,8 +1838,8 @@ fn canopy_sun(dem: &Dem, towards_sun: Vec3, terrain_sun: &[u8]) -> Vec<u8> {
                         continue;
                     }
                     let mut lit_sum = 0.0;
-                    for share in [0.3f32, 0.55, 0.8, 1.0] {
-                        let h0 = ground[cell] + crown * share;
+                    for share in [0.25f32, 0.5, 0.75, 0.95] {
+                        let h0 = ground[cell] + crown * uneven(i, j) * share;
                         let mut lit = 1.0f32;
                         let mut d = step;
                         // Crowns shade each other over a few hundred metres at most
@@ -1843,7 +1848,7 @@ fn canopy_sun(dem: &Dem, towards_sun: Vec3, terrain_sun: &[u8]) -> Vec<u8> {
                             let p = sun_dir * d;
                             let g = top(i + (p.x / dem.east).round() as i32, j + (p.y / dem.south).round() as i32);
                             // (a soft edge: a crown is not a wall)
-                            lit = lit.min(((ray - g) / (4.0 + d * 0.03) + 0.5).clamp(0.0, 1.0));
+                            lit = lit.min(((ray - g) / (2.0 + d * 0.02) + 0.5).clamp(0.0, 1.0));
                             if lit <= 0.0 {
                                 break;
                             }

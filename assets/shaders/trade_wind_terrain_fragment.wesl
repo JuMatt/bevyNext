@@ -381,6 +381,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // point gets, sun (if it sees it) plus the sky it sees, relative to full sun plus sky
     let bounce = textureSample(bounce_map, bake_sampler, bake_uv).rgb * BOUNCE_LIGHT;
     let lit = (sun_seen + SKY_SHARE * (sky_seen + bounce)) / (1.0 + SKY_SHARE);
+    // (on the sun too, as the trees: see `trade_wind_tree.wesl`)
+    pbr_input.directional_shadow_factor *= sun_seen;
     pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * lit, 1.0);
 
     var out: FragmentOutput;
