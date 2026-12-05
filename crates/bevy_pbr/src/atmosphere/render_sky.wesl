@@ -70,6 +70,15 @@ fn main(in: FullscreenVertexOutput) -> RenderSkyOutput {
 
     // exposure compensation
     inscattering *= view.exposure;
+
+    // (Trade Wind: nothing that is not a number leaves this pass. Over a sea drawn out to the
+    // horizon the grazing rays reach the limits of the tables.)
+    if !(all(transmittance >= vec3(0.0)) && all(transmittance <= vec3(1.0))) {
+        transmittance = clamp(transmittance, vec3(0.0), vec3(1.0));
+    }
+    if !(all(inscattering >= vec3(0.0)) && all(inscattering < vec3(65000.0))) {
+        inscattering = clamp(inscattering, vec3(0.0), vec3(65000.0));
+    }
     
     @if(DUAL_SOURCE_BLENDING)
     return RenderSkyOutput(vec4(inscattering, 0.0), vec4(transmittance, 1.0));

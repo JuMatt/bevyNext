@@ -143,18 +143,21 @@ fn ray_intersects_ground(r: f32, mu: f32) -> bool {
 
 // NOTICE: This function is copyrighted by Eric Bruneton and INRIA, and falls
 // under the license reproduced in bruneton_functions.wesl (variant of MIT license)
+// (Trade Wind: the divisors are floored. Along a grazing ray to a far sea both transmittances
+// reach zero, and 0 / 0 is NaN: one such pixel blacked out the whole frame through the
+// auto-exposure and the bloom.)
 fn sample_transmittance_lut_segment(r: f32, mu: f32, t: f32) -> vec3<f32> {
     let r_t = get_local_r(r, mu, t);
     let mu_t = clamp((r * mu + t) / r_t, -1.0, 1.0);
 
     if ray_intersects_ground(r, mu) {
         return min(
-            sample_transmittance_lut(r_t, -mu_t) / sample_transmittance_lut(r, -mu),
+            sample_transmittance_lut(r_t, -mu_t) / max(sample_transmittance_lut(r, -mu), vec3(1e-6)),
             vec3(1.0)
         );
     } else {
         return min(
-            sample_transmittance_lut(r, mu) / sample_transmittance_lut(r_t, mu_t), vec3(1.0)
+            sample_transmittance_lut(r, mu) / max(sample_transmittance_lut(r_t, mu_t), vec3(1e-6)), vec3(1.0)
         );
     }
 }

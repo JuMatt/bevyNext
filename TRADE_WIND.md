@@ -3,6 +3,61 @@
 Working notes for the Bevy fork behind Trade Wind, an albatross flight game over
 Tahiti and Moorea rebuilt 1:1. Read this first when picking the work up.
 
+## Start here (for a new session)
+
+Everything lives in one Bevy example: `examples/3d/meshlet_forest.rs` (the bench, the scene
+setup and every env var, documented in the table at the top of the file) plus its modules in
+`examples/3d/meshlet_forest/`: `game.rs` (the flight game: menus, map, flight model, chase
+camera, rings, tracks), `bird.rs` (the tropicbird, skinning), `tahiti.rs` (the island),
+`ocean_fft.rs`, `rivers.rs`, `sky_light.rs`, `ssgi.rs`, `metalfx.rs`, `sounds.rs`,
+`mac_gamepad.rs`. Engine changes are under `crates/bevy_pbr/src/meshlet/` (see "What the fork
+changes").
+
+Build (from this worktree, `~/Games/bevyNext/bevy-0.20`):
+
+```
+cargo build --release --example meshlet_forest --features "meshlet meshlet_processor free_camera"
+```
+
+Play (the way Julien starts it: the prebuilt binary, so rebuild after any change first):
+
+```
+cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1 ./target/release/examples/meshlet_forest
+```
+
+- All four variables are needed. Without `FLY=1` the bench runs under the game: its scripted
+  camera (`BenchCamera`) fights the chase camera and timed stages run, so the game looks
+  broken. Without `BEVY_ASSET_ROOT=$PWD` the git-ignored assets are not found.
+- Shortcuts for testing: `GAME_START=free|time`, `GAME_TRACK=n`, `GAME_MENU=spots`,
+  `GAME_SKIM=1`, `GAME_REST=1`, `GAME_FULLSCREEN=1`, `GAME_BLUR=0`, `LOADING_SECS`, `TAKEOFF_SECS`,
+  `BIRD_CAM=side|front|top|close`, `BIRD_MODEL=blender` (see "The `tahiti` layout").
+- A still for checking a change without playing: `SCREENSHOT=<path> FLY=1 LAYOUT=tahiti`
+  (with `VIEW=teahupoo|vaihiria` or `VIEW_X/VIEW_Z/VIEW_Y`); it saves after the warm-up and
+  quits.
+
+Outside git, needed to run (all on Julien's Mac):
+
+- `assets/trade_wind/` (git-ignored): tree glTFs, `pbr/` (textured trees, palms, Poly Haven
+  textures), `bird/` (`tropicbird_rigged.glb`, `tropicbird_ground.glb` made from it, `tropicbird.bin`), `tahiti/height.r32` +
+  `height.json` (from `~/Downloads/output_hh.tif` via `docs/trade_wind/dem_to_raw.py`), and
+  `cache/` (baked meshlet meshes; rebuilt automatically, slowly, when missing or when the
+  builder changes).
+- `../bevy_fft`: path dependency for the ocean, branch `trade-wind` (local commits on top of
+  `mate-h/bevy_fft` main: calm map, `water_sun`, shallow-bed lighting). Not pushed anywhere;
+  keep that branch checked out.
+- `../targets/`: the reference images and progress shots.
+
+Where the game stands (2026-11-28, commit `6cdb659d2`): playable free flight (map of Tahiti,
+five starting spots, takeoff card) and time attack (three tracks, best times), menu with
+display and audio settings, synthesised music and sounds. Latest camera changes: the chase
+camera ignores barrel rolls (horizon stays level) and the right stick turns it freely round
+the bird with no return. In progress (2026-12-02, not committed): landing on beaches and
+taking off, with the ground model (folded wings, legs); it needs a play test. Known open issues are in "Open bugs"; island work still to do is at
+the end of "The `tahiti` layout"; the long-term order is in "Build order".
+
+Working with Julien: commit each finished change on `trade-wind-0.20` with a `Trade Wind: ...`
+subject; keep this file up to date in the same commit; ask before opening any upstream PR.
+
 ## Ground rules
 
 - **Public is fine.** `origin` is the public fork `JuMatt/bevyNext`, and this branch may be
@@ -141,19 +196,19 @@ Tahiti view costs about 1.6 ms (19.8 to 21.4 ms, including the larger window).
 | Voxel levels inside each tree | Done (this fork) |
 | Cells of trees, culled and streamed as units | Done (this fork, `MeshletCell`) |
 | Coarsest-level shortcut | Not started |
-| HLOD voxel proxies for forest patches | Not started |
+| HLOD voxel proxies for forest patches | Bench: `HLOD` with `CELL` (see "Forest-patch proxies") |
 | Terrain as clusters, so it can occlude | Bench only: `HILLS` + `TERRAIN=clusters`, one meshlet mesh, no streaming |
 | Virtual shadow maps | Not started; Bevy has none. Interim: staggered far cascades (fork change 8) |
 | Screen-space shadows | Bevy ships contact shadows (needs a depth prepass); not wired into the bench |
 | Near-field GI | Bevy's ambient occlusion is already a visibility bitmask; the bounce-light gather is missing |
 | Far-field voxel clipmap GI, cooked opacity volumes | Not started |
 | AgX | In Bevy and used by the bench (`LOOK`); the contrast control and ratio preservation are missing |
-| Volumetric clouds, water | Bench: raymarched cumulus (`assets/shaders/trade_wind_clouds.wesl`) in a 1.8 to 2.8 km slab, lit by the scene's sun through the atmosphere's transmittance LUT; about 1 to 1.5 ms. No cloud shadows on the ground, no temporal reprojection. Water not started |
+| Volumetric clouds, water | Bench: raymarched cumulus (`assets/shaders/trade_wind_clouds.wesl`); on the island, height-field cumulus capping the peaks. Water on the island: `bevy_fft` FFT ocean plus breakers and foam (see "The `tahiti` layout"). No cloud shadows on the ground |
 | Sky scattering, volumetric fog, screen-space reflections | Atmosphere wired into the bench (`SKY`); its sky-driven lighting costs 2.6 ms, so a constant ambient is the default. Volumetric fog and SSR not wired in |
-| Grass | Bench: real blade geometry in meshlet patches, streamed cells, no wind, no shadow casting |
+| Grass | Real blade geometry in meshlet patches, streamed cells, swaying in the wind, no shadow casting |
 | Wind | Done for meshlets (fork change 11): trees, grass and flowers sway |
-| Textures | Not started (see below) |
-| Spatial upscaling | Not started (the bench uses SMAA for anti-aliasing) |
+| Textures | PBR bark and leaf textures on the valley and island trees, sand on the beaches |
+| Spatial upscaling | Done: `UPSCALE=metalfx` (island default, 720p to 1440p with TAA) |
 
 ## Layout
 
@@ -472,7 +527,7 @@ is near trees at full detail (the hardware raster path): proxies nearer than 100
   code (white body, black eye bar, black wing bars and outer primaries, yellow-orange bill,
   two tail streamers; wings in two panels that flap, glide and flex), an arcade glide model
   (bank to turn, flap for speed, dives gain speed, stall drops the nose, barrel rolls on
-  L1/R1, canopy and sea brushed not crashed into, ceiling 2000 m), chase camera, menu (free
+  L2/R2, canopy and sea brushed not crashed into, ceiling 2000 m), chase camera, menu (free
   flight, time attack, settings: motion blur, invert pitch, music), and a time attack of 22
   rings up the Papenoo valley built from the traced river (4.9 km, about three minutes),
   3 s per missed ring, best time. Starts 130 m up at sea. Sounds synthesised as they play
@@ -513,6 +568,35 @@ is near trees at full detail (the hardware raster path): proxies nearer than 100
   coast), 700 m out to sea, 130 m up. Every new flight goes through a takeoff card
   (`TAKEOFF_SECS`, 6) with the camera already at the start, so the trees stream in before it
   begins. `GAME_MENU=spots` opens the map straight after loading.
+- Landing (Triangle, or L): within 40 m of the ground and with a beach ahead (dry sand only:
+  not the sea, the lagoon, rivers, grass or forest; `landable`, `touchdown`), the bird comes
+  down a curve to it (`Perch`: glide, flare with the nose up and the wings spread forward,
+  braking beats, legs down with the webs spread), sets its belly on the sand (tropicbirds
+  cannot stand or walk), holds its wings up a moment and folds them. The stick turns it on the
+  spot. Triangle again: a crouch as the wings open, a hop, strong beats up and away, its call.
+  The HUD says when a landing is possible. `GAME_REST=1` starts resting on the first beach
+  ahead; `BIRD_DEBUG=1` logs the clips' state; `BIRD_CLIPS=0` leaves the clips alone.
+- The ground model: `docs/trade_wind/tropicbird_ground.py` (Blender, headless) makes
+  `assets/trade_wind/bird/tropicbird_ground.glb` from `tropicbird_rigged.glb`, and the game
+  loads it when it is there (`BIRD_MODEL=flight` for the old one). It straightens the model
+  (it was turned 12.8 degrees in its file), centres and sizes it, flattens the shards under
+  the breast, adds the wing fold as four shape keys with the clip `Fold` (each vertex placed
+  by where its feather grows: upper arm back, forearm forward, hand back, the feathers
+  closing like a fan, tertials on top) and legs (shin, tarsus, webbed foot as rigid parts)
+  with the clip `Legs` (0 s tucked, 1 s down with webs spread, 1.3 s bearing weight, 2 s
+  folded at rest). The game never plays the clips: it seeks them (`bird_clips`) from
+  `Bird::fold` and `Bird::legs`. With a third argument the script renders previews.
+  Not yet looked at in the running game: the stills came out black because the window was
+  hidden behind another app, so the timing and look of the landing still need a play test.
+- Haze over the sea (2026-12-05): Bevy's sky pass, which also lays the air's haze over the
+  scene by depth, ran before the sea was drawn (its order with the transmissive pass is left
+  open). Land faded with distance and the sea did not: from Tahiti Iti the main island was a
+  pale flat shape on a dark sea, and the hazed sea bed showed through the water as a box with
+  the model's straight edges. The sky pass now runs after the transmissive pass
+  (`ssgi.rs`, `SEA_HAZE=0` for the old order), so the water's surface takes the haze of its own
+  distance and the sea fades into the horizon as the land does. The sky pass no longer emits
+  NaN on grazing rays to a far sea (`bruneton_functions.wesl`, `render_sky.wesl`). Still there:
+  faint vertical streaks in the reflections of a near sea seen from high up.
 - Lighting fixes: the forest's crowns shade each other past the shadow maps (`canopy_sun`,
   the bounce bake's alpha); the island's baked shadow reaches the water (calm map green
   channel, `water_sun` in `bevy_fft`); the sun's path wider (capillary slope variance); a faint

@@ -5,8 +5,10 @@
 //! Gamepad (DualSense): the left stick banks and pitches (the bird turns by banking, up to 70
 //! degrees, and levels itself when the stick is let go; up dives, as in a plane, `Invert
 //! pitch` in the settings), L2/R2 barrel roll left/right, Cross or R1 flap (speed), Circle or
-//! L1 brake, right stick turns the camera round the bird (it stays where left), Options pause. Keyboard: arrows or WASD, Space flap, Shift brake, Q/E barrel roll,
-//! Escape pause; menus with the arrows and Enter.
+//! L1 brake, Triangle lands on a beach (when low over one) and takes off again, right stick
+//! turns the camera round the bird (it stays where left), Options pause. Keyboard: arrows or
+//! WASD, Space flap, Shift brake, Q/E barrel roll, L land / take off, Escape pause; menus with
+//! the arrows and Enter.
 
 use super::{bird, env_or, sounds, tahiti};
 use bevy::{
@@ -87,6 +89,8 @@ struct Controls {
     brake: f32,
     roll_left: bool,
     roll_right: bool,
+    /// Land when low over a beach; take off again when resting.
+    land: bool,
     confirm: bool,
     back: bool,
     pause: bool,
@@ -94,7 +98,7 @@ struct Controls {
     down: bool,
     left: bool,
     right: bool,
-    held: [bool; 9],
+    held: [bool; 10],
 }
 
 #[derive(Resource)]
@@ -114,6 +118,105 @@ struct Bird {
     roll_dir: f32,
     flap_phase: f32,
     flapping: f32,
+    /// In the air, coming down, resting on the ground or taking off.
+    perch: Perch,
+    /// 0: wings spread; 1: folded along the body (resting).
+    fold: f32,
+    /// The landing flare, 0 to 1: wings spread wide and forward, beating back to brake.
+    flare: f32,
+    /// Where the legs are in their clip: 0 tucked under the tail, 1 down and forward with the
+    /// webs spread, 1.3 taking the weight, 2 folded beside the resting body.
+    legs: f32,
+    /// Low enough over a beach to land (shown on the HUD).
+    can_land: bool,
+}
+
+impl Bird {
+    fn new(speed: f32, flapping: f32) -> Self {
+        Bird { speed, roll_left: 0.0, roll_dir: 0.0, flap_phase: 0.0, flapping, perch: Perch::Flying, fold: 0.0, flare: 0.0, legs: 0.0, can_land: false }
+    }
+}
+
+/// Landing and taking off. Both follow a cubic curve from where the bird is (at its velocity) to
+/// where it ends (at its velocity there), over `duration` seconds.
+#[derive(Clone, Copy, Default, Debug)]
+enum Perch {
+    #[default]
+    Flying,
+    Landing { t: f32, duration: f32, curve: [Vec3; 4], start: Quat },
+    /// On the ground, on its belly as tropicbirds rest (their legs are too weak to stand on),
+    /// facing `heading`, `since` seconds after touching down, turning at `turn` radians a second.
+    Resting { heading: Vec3, since: f32, turn: f32 },
+    /// `t` starts negative: a crouch while the wings open, then the hop at 0.
+    TakingOff { t: f32, duration: f32, curve: [Vec3; 4] },
+}
+
+/// The crouch before a takeoff, while the wings open, in seconds.
+const TAKEOFF_CROUCH: f32 = 0.4;
+
+/// Highest the bird may be above the ground (or the sea next to it) to start a landing.
+const LAND_REACH: f32 = 40.0;
+/// The bird's body centre above the ground when it rests, by model.
+#[derive(Resource)]
+struct RestHeight(f32);
+
+/// A cubic Hermite curve (start, start velocity, end, end velocity, velocities per second
+/// scaled by the duration) at `s` in 0 to 1: position and velocity (per second).
+fn hermite(c: &[Vec3; 4], duration: f32, s: f32) -> (Vec3, Vec3) {
+    let (s2, s3) = (s * s, s * s * s);
+    let p = c[0] * (2.0 * s3 - 3.0 * s2 + 1.0) + c[1] * duration * (s3 - 2.0 * s2 + s) + c[2] * (-2.0 * s3 + 3.0 * s2) + c[3] * duration * (s3 - s2);
+    let v = (c[0] * (6.0 * s2 - 6.0 * s) + c[1] * duration * (3.0 * s2 - 4.0 * s + 1.0) + c[2] * (-6.0 * s2 + 6.0 * s) + c[3] * duration * (3.0 * s2 - 2.0 * s)) / duration;
+    (p, v)
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Where the bird can come down: beaches only for now. Dry sand (above the swash, so never the
+/// sea, the lagoon or a river), clear of trees, not steep.
+fn landable(dem: &tahiti::Dem, x: f32, z: f32) -> bool {
+    let g = dem.ground(x, z);
+    if g < 0.3 || dem.sand(x, z) < 0.6 || dem.forest_cover(x, z) > 0.12 {
+        return false;
+    }
+    let d = 0.75;
+    let gx = dem.ground(x + d, z) - dem.ground(x - d, z);
+    let gz = dem.ground(x, z + d) - dem.ground(x, z - d);
+    Vec2::new(gx, gz).length() / (2.0 * d) < 0.4
+}
+
+/// The ground's normal at `x`, `z` (over a bird's length).
+fn ground_normal(dem: &tahiti::Dem, x: f32, z: f32) -> Vec3 {
+    let d = 0.3;
+    let gx = dem.ground(x + d, z) - dem.ground(x - d, z);
+    let gz = dem.ground(x, z + d) - dem.ground(x, z - d);
+    Vec3::new(-gx, 2.0 * d, -gz).normalize()
+}
+
+/// Where a landing from `p` heading `forward` at `speed` would touch down: the beach ahead
+/// nearest to a comfortable glide's reach, or none. (A beach is a band some tens of metres
+/// wide, so the way ahead is searched closely.)
+fn touchdown(dem: &tahiti::Dem, p: Vec3, forward: Vec3, speed: f32) -> Option<Vec3> {
+    let surface = dem.ground(p.x, p.z).max(0.0);
+    if p.y - surface > LAND_REACH {
+        return None;
+    }
+    let level = forward.with_y(0.0).normalize_or(Vec3::NEG_Z);
+    let reach = (speed * 1.1 + (p.y - surface) * 1.3).clamp(6.0, 80.0);
+    let steps = (reach * 1.7 / 1.5) as usize;
+    (3..=steps)
+        .map(|i| i as f32 * 1.5)
+        .filter(|d| {
+            let q = p + level * *d;
+            landable(dem, q.x, q.z)
+        })
+        .min_by(|a, b| (a - reach).abs().total_cmp(&(b - reach).abs()))
+        .map(|d| {
+            let q = p + level * d;
+            q.with_y(dem.ground(q.x, q.z))
+        })
 }
 
 #[derive(Component)]
@@ -164,6 +267,20 @@ const RIGGED_CENTRE: Vec3 = Vec3::new(-0.41, 1.1, -1.94);
 
 #[derive(Component)]
 struct RiggedBird;
+
+/// The same model made ready for the ground by `docs/trade_wind/tropicbird_ground.py`
+/// (straightened, centred, at the real size): the wing fold as shape keys and legs, with the
+/// clips `Fold` (1 s) and `Legs` (2 s), in that order in the file. Used when it is there.
+const GROUND_BIRD: &str = "trade_wind/bird/tropicbird_ground.glb";
+
+/// The ground model's clips, sought by the game (never left to play): the fold by
+/// [`Bird::fold`], the legs by [`Bird::legs`].
+#[derive(Resource)]
+struct BirdClips {
+    graph: Handle<AnimationGraph>,
+    fold: AnimationNodeIndex,
+    legs: AnimationNodeIndex,
+}
 
 /// A bone of the rigged model the game moves: its rest rotation, and its parent's rotation in
 /// the model (so a turn about one of the bird's axes is applied in the bone's own frame).
@@ -292,7 +409,7 @@ impl Plugin for GamePlugin {
             .add_systems(OnExit(Screen::Playing), (despawn::<Hud>, quiet))
             .add_systems(
                 Update,
-                (fly, rig_bird, animate_bird, water_trail, chase_camera, rings, hud, pause)
+                (fly, rig_bird, animate_bird, bird_clips, water_trail, chase_camera, rings, hud, pause)
                     .chain()
                     .after(read_controls)
                     .run_if(in_state(Screen::Playing)),
@@ -314,6 +431,7 @@ fn setup(
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     asset_server: Res<AssetServer>,
+    mut graphs: ResMut<Assets<AnimationGraph>>,
     mut winds: ResMut<Assets<sounds::Wind>>,
     mut musics: ResMut<Assets<sounds::Music>>,
     mut calls: ResMut<Assets<sounds::BirdCall>>,
@@ -342,7 +460,7 @@ fn setup(
 
     let bird_entity = commands
         .spawn((
-            Bird { speed: 22.0, roll_left: 0.0, roll_dir: 0.0, flap_phase: 0.0, flapping: 0.0 },
+            Bird::new(22.0, 0.0),
             Transform::from_xyz(0.0, START_HEIGHT, 0.0),
             Visibility::Hidden,
         ))
@@ -351,7 +469,27 @@ fn setup(
     // at the real bird's size; `BIRD_MODEL=blender` for the one from `bird.rs`
     let root = std::env::var("BEVY_ASSET_ROOT").unwrap_or_else(|_| ".".into());
     let rigged = format!("{root}/assets/{RIGGED_BIRD}");
-    if env_or("BIRD_MODEL", "rigged".to_string()) == "rigged" && std::path::Path::new(&rigged).exists() {
+    let model = env_or("BIRD_MODEL", "rigged".to_string());
+    if model == "rigged" && std::path::Path::new(&format!("{root}/assets/{GROUND_BIRD}")).exists() {
+        commands.spawn((
+            RiggedBird,
+            WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(GROUND_BIRD))),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            ChildOf(bird_entity),
+        ));
+        let (graph, nodes) = AnimationGraph::from_clips([
+            asset_server.load(GltfAssetLabel::Animation(0).from_asset(GROUND_BIRD)),
+            asset_server.load(GltfAssetLabel::Animation(1).from_asset(GROUND_BIRD)),
+        ]);
+        commands.insert_resource(BirdClips { graph: graphs.add(graph), fold: nodes[0], legs: nodes[1] });
+        commands.insert_resource(CameraScale(0.95 / 4.5));
+        // (its belly is 6 cm under its centre; it sinks a little into the sand)
+        commands.insert_resource(RestHeight(env_or("BIRD_REST_Y", 0.055)));
+        return;
+    }
+    // (`BIRD_MODEL=flight`: the flight model as it came, without legs or a wing fold)
+    if (model == "rigged" || model == "flight") && std::path::Path::new(&rigged).exists() {
         let s = RIGGED_SCALE;
         commands.spawn((
             RiggedBird,
@@ -362,9 +500,11 @@ fn setup(
             ChildOf(bird_entity),
         ));
         commands.insert_resource(CameraScale(RIGGED_SPAN * s / 4.5));
+        commands.insert_resource(RestHeight(env_or("BIRD_REST_Y", 0.075)));
         return;
     }
     commands.insert_resource(CameraScale(1.0));
+    commands.insert_resource(RestHeight(env_or("BIRD_REST_Y", 0.18)));
     // The white-tailed tropicbird (Phaethon lepturus) from `bird.rs`: one skinned mesh, its
     // feathers in a generated colour and normal atlas, the bill's colour in its vertices
     let (feather_colour, feather_relief) = bird::textures(2048);
@@ -438,8 +578,8 @@ fn read_controls(
     let mut stick = Vec2::ZERO;
     let mut look = Vec2::ZERO;
     let (mut flap, mut brake) = (0.0f32, 0.0f32);
-    // Held this frame: roll left, roll right, confirm, back, pause, up, down
-    let mut held = [false; 9];
+    // Held this frame: roll left, roll right, confirm, back, pause, up, down, left, right, land
+    let mut held = [false; 10];
     // (Apple's GameController sees the pad: Bevy's reader is then not asked, or a centred stick
     // there would wipe this one's right stick and buttons)
     #[allow(unused_mut)]
@@ -451,7 +591,7 @@ fn read_controls(
         look = Vec2::new(p.right[0], p.right[1]);
         flap = if p.a || p.r1 { 1.0 } else { 0.0 };
         brake = if p.b || p.l1 { 1.0 } else { 0.0 };
-        held = [p.l2 > 0.5, p.r2 > 0.5, p.a, p.b, p.menu, p.up, p.down, p.dpad_left, p.dpad_right];
+        held = [p.l2 > 0.5, p.r2 > 0.5, p.a, p.b, p.menu, p.up, p.down, p.dpad_left, p.dpad_right, p.y];
     }
     if !apple_pad
         && let Some(g) = gamepads.iter().next()
@@ -473,6 +613,7 @@ fn read_controls(
         held[6] |= g.pressed(GamepadButton::DPadDown);
         held[7] |= g.pressed(GamepadButton::DPadLeft);
         held[8] |= g.pressed(GamepadButton::DPadRight);
+        held[9] |= g.pressed(GamepadButton::North);
     }
     let key = |k: &[KeyCode]| k.iter().any(|k| keys.pressed(*k));
     let axis = |neg: &[KeyCode], pos: &[KeyCode]| (key(pos) as i32 - key(neg) as i32) as f32;
@@ -496,6 +637,7 @@ fn read_controls(
     held[6] |= key(&[KeyCode::ArrowDown, KeyCode::KeyS]);
     held[7] |= key(&[KeyCode::ArrowLeft, KeyCode::KeyA]);
     held[8] |= key(&[KeyCode::ArrowRight, KeyCode::KeyD]);
+    held[9] |= key(&[KeyCode::KeyL]);
     let pressed = |i: usize| held[i] && !c.held[i];
     // (a dead zone: a resting stick drifts by a few percent)
     let dead = |v: f32| if v.abs() < 0.08 { 0.0 } else { (v - 0.08 * v.signum()) / 0.92 };
@@ -506,6 +648,7 @@ fn read_controls(
         brake,
         roll_left: pressed(0),
         roll_right: pressed(1),
+        land: pressed(9),
         confirm: pressed(2),
         back: pressed(3),
         pause: pressed(4),
@@ -1335,6 +1478,8 @@ fn apply_settings(
 
 fn start_flight(
     mut commands: Commands,
+    island: Option<Res<tahiti::Island>>,
+    rest: Option<Res<RestHeight>>,
     settings: Res<GameSettings>,
     mut flight: ResMut<Flight>,
     course: Option<ResMut<Course>>,
@@ -1381,7 +1526,25 @@ fn start_flight(
         let level = transform.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
         transform.look_to(level, Vec3::Y);
     }
-    *bird = Bird { speed: 24.0, roll_left: 0.0, roll_dir: 0.0, flap_phase: 0.0, flapping: 1.0 };
+    *bird = Bird::new(24.0, 1.0);
+    // `GAME_REST=1`: start resting on the first beach ahead (to look at the bird on the
+    // ground, and at takeoffs)
+    if env_or("GAME_REST", 0u8) != 0
+        && let Some(island) = island.as_ref()
+    {
+        let level = transform.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
+        let found = (0..4000).map(|i| transform.translation + level * (i as f32 * 1.0)).find(|q| landable(&island.dem, q.x, q.z));
+        if let Some(q) = found {
+            transform.translation = q.with_y(island.dem.ground(q.x, q.z) + rest.as_ref().map_or(0.075, |r| r.0));
+            transform.look_to(level, Vec3::Y);
+            bird.perch = Perch::Resting { heading: level, since: 5.0, turn: 0.0 };
+            bird.fold = 1.0;
+            bird.legs = 2.0;
+            bird.speed = 0.0;
+        } else {
+            warn!("GAME_REST: no beach ahead of the start");
+        }
+    }
     *visibility = Visibility::Inherited;
     if let Ok(mut camera) = cameras.single_mut() {
         camera.translation = transform.translation - transform.forward() * 8.0 + Vec3::Y * 2.0;
@@ -1436,17 +1599,158 @@ fn pause(controls: Res<Controls>, mut next: ResMut<NextState<Screen>>) {
 /// from the bank, speed from flapping, gravity along the path (dives gain speed, climbs lose
 /// it) and drag; a stall drops the nose; the canopy, the sea and the 2000 m ceiling bound it.
 fn fly(
+    mut commands: Commands,
     time: Res<Time>,
     controls: Res<Controls>,
     settings: Res<GameSettings>,
     island: Option<Res<tahiti::Island>>,
     sounds: Res<Sounds>,
+    rest: Option<Res<RestHeight>>,
+    mut course: Option<ResMut<Course>>,
     mut birds: Query<(&mut Bird, &mut Transform)>,
 ) {
     let dt = time.delta_secs().min(0.05);
     let Ok((mut bird, mut t)) = birds.single_mut() else {
         return;
     };
+    let rest_y = rest.map_or(0.075, |r| r.0);
+    // The wings fold a moment after touching down, held up first as the body settles, and open
+    // in the crouch before a takeoff; eased both ways
+    bird.fold = match bird.perch {
+        Perch::Resting { since, .. } => smoothstep(0.3, 1.3, since),
+        Perch::TakingOff { t, .. } => 1.0 - smoothstep(-TAKEOFF_CROUCH, -0.05, t),
+        _ => bird.fold * (-8.0 * dt).exp(),
+    };
+    // The legs: tucked in flight; down and forward with the flare, the webs spread; flat as
+    // they take the weight; folded beside the body once it has settled. Taking off, they push
+    // (back through the weight-bearing pose) and trail, then tuck
+    bird.legs = match bird.perch {
+        Perch::Flying => bird.legs * (-5.0 * dt).exp(),
+        Perch::Landing { t, duration, .. } => {
+            let s = t / duration;
+            smoothstep(0.3, 0.72, s) + 0.3 * smoothstep(0.9, 1.0, s)
+        }
+        Perch::Resting { since, .. } => 1.3 + 0.7 * smoothstep(0.1, 1.1, since),
+        Perch::TakingOff { t, duration, .. } => {
+            if t < 0.0 {
+                2.0 - 0.7 * smoothstep(-TAKEOFF_CROUCH, -0.05, t)
+            } else {
+                let s = t / duration;
+                1.3 - 0.3 * smoothstep(0.0, 0.12, s) - smoothstep(0.2, 0.7, s)
+            }
+        }
+    };
+    let above_ground = |p: Vec3| p.with_y(island.as_ref().map_or(p.y, |i| p.y.max(i.dem.ground(p.x, p.z) + rest_y)));
+    match bird.perch {
+        Perch::Landing { t: elapsed, duration, curve, start } => {
+            // Down the curve to the touchdown point: a glide, then the flare (nose up, wings
+            // spread forward), braking beats, and the belly set down on the ground
+            let elapsed = elapsed + dt;
+            let s = (elapsed / duration).min(1.0);
+            let (p, v) = hermite(&curve, duration, s);
+            t.translation = above_ground(p);
+            bird.speed = v.length();
+            // (the flare holds through touchdown: the wings stay up a moment, then fold)
+            bird.flare = smoothstep(0.4, 0.75, s);
+            bird.flapping = smoothstep(0.55, 0.7, s) * (1.0 - smoothstep(0.9, 1.0, s));
+            let level = v.with_y(0.0).normalize_or(curve[3].with_y(0.0).normalize_or(Vec3::NEG_Z));
+            let slope = (v.y / v.length().max(0.1)).clamp(-1.0, 1.0).asin();
+            let pitch = slope * (1.0 - smoothstep(0.5, 0.9, s)) + 0.6 * bird.flare * (1.0 - smoothstep(0.88, 1.0, s));
+            let target = Transform::IDENTITY.looking_to(level, Vec3::Y).rotation * Quat::from_rotation_x(pitch);
+            t.rotation = start.slerp(target, smoothstep(0.0, 0.35, s));
+            bird.perch = if s >= 1.0 { Perch::Resting { heading: level, since: 0.0, turn: 0.0 } } else { Perch::Landing { t: elapsed, duration, curve, start } };
+            sounds.wind_speed.set(bird.speed);
+            return;
+        }
+        Perch::Resting { heading, since, turn } => {
+            // On its belly, lying with the ground, breathing; the stick turns it round on the
+            // spot, the turn easing in and out
+            let since = since + dt;
+            bird.speed = 0.0;
+            bird.flare *= (-6.0 * dt).exp();
+            bird.flapping *= (-6.0 * dt).exp();
+            bird.can_land = false;
+            let turn = turn + (-controls.stick.x * 1.3 - turn) * (1.0 - (-5.0 * dt).exp());
+            let heading = Quat::from_rotation_y(turn * dt) * heading;
+            let (x, z) = (t.translation.x, t.translation.z);
+            let (ground, normal) = island.as_ref().map_or((t.translation.y - rest_y, Vec3::Y), |i| (i.dem.ground(x, z), ground_normal(&i.dem, x, z)));
+            // (settling on touchdown: the belly sinks a little into the sand and comes back up)
+            let settle = -0.25 * rest_y * (since * 9.0).min(std::f32::consts::PI).sin() * (-since * 2.0).exp();
+            let breath = 0.03 * rest_y * (since * 1.6).sin();
+            let target = Vec3::new(x, ground, z) + normal * (rest_y + settle + breath);
+            t.translation = t.translation.lerp(target, 1.0 - (-14.0 * dt).exp());
+            let lie = Transform::IDENTITY.looking_to(heading.reject_from(normal).normalize_or(heading), normal).rotation;
+            t.rotation = t.rotation.slerp(lie, 1.0 - (-6.0 * dt).exp());
+            bird.perch = Perch::Resting { heading, since, turn };
+            if controls.land {
+                // A crouch while the wings open, then a hop and a few strong beats up and away,
+                // calling
+                let p = t.translation;
+                let away = (heading + Vec3::Y * 0.35).normalize();
+                let curve = [p, Vec3::Y * 3.0 + heading * 1.0, p + heading * 12.0 + Vec3::Y * 5.0, away * 15.0];
+                bird.perch = Perch::TakingOff { t: -TAKEOFF_CROUCH, duration: 1.5, curve };
+                commands.spawn((
+                    AudioPlayer(sounds.call.clone()),
+                    PlaybackSettings::DESPAWN.with_volume(bevy::audio::Volume::Linear(settings.sfx_level as f32 / 10.0)),
+                ));
+            }
+            sounds.wind_speed.set(0.0);
+            return;
+        }
+        Perch::TakingOff { t: elapsed, duration, curve } => {
+            let elapsed = elapsed + dt;
+            if elapsed < 0.0 {
+                // The crouch: the body dips and the nose lifts as the wings open, the first beat
+                // starting just before the hop
+                let k = smoothstep(-TAKEOFF_CROUCH, 0.0, elapsed);
+                let dip = (k * std::f32::consts::PI).sin();
+                t.translation = curve[0] - Vec3::Y * 0.3 * rest_y * dip;
+                let level = curve[3].with_y(0.0).normalize_or(Vec3::NEG_Z);
+                let crouch = Transform::IDENTITY.looking_to(level, Vec3::Y).rotation * Quat::from_rotation_x(0.2 * k);
+                t.rotation = t.rotation.slerp(crouch, 1.0 - (-10.0 * dt).exp());
+                bird.flapping = smoothstep(-0.15, 0.0, elapsed);
+                bird.perch = Perch::TakingOff { t: elapsed, duration, curve };
+                return;
+            }
+            let s = (elapsed / duration).min(1.0);
+            let (p, v) = hermite(&curve, duration, s);
+            t.translation = above_ground(p);
+            bird.speed = v.length();
+            bird.flapping = 1.0;
+            let heading = v.normalize_or(Vec3::NEG_Z);
+            // (the nose follows the climb, a little behind the hop)
+            let target = Transform::IDENTITY.looking_to(heading.with_y(heading.y * 0.6).normalize(), Vec3::Y).rotation;
+            t.rotation = t.rotation.slerp(target, 1.0 - (-8.0 * dt).exp());
+            if s >= 1.0 {
+                bird.perch = Perch::Flying;
+                bird.speed = bird.speed.max(14.0);
+                t.look_to(heading, Vec3::Y);
+            } else {
+                bird.perch = Perch::TakingOff { t: elapsed, duration, curve };
+            }
+            sounds.wind_speed.set(bird.speed);
+            return;
+        }
+        Perch::Flying => {}
+    }
+    // Landing: low over a beach, the land button brings the bird down a little way ahead
+    let spot = island.as_ref().and_then(|i| touchdown(&i.dem, t.translation, *t.forward(), bird.speed));
+    bird.can_land = spot.is_some();
+    if controls.land {
+        if let Some(to) = spot {
+            let p = t.translation;
+            let level = t.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
+            let to = to + Vec3::Y * rest_y;
+            let duration = (2.0 * p.distance(to) / (bird.speed + 1.5)).clamp(1.2, 4.0);
+            bird.perch = Perch::Landing { t: 0.0, duration, curve: [p, *t.forward() * bird.speed, to, level * 1.5], start: t.rotation };
+            bird.roll_left = 0.0;
+            return;
+        } else if let Some(c) = course.as_mut() {
+            let high = island.as_ref().is_some_and(|i| t.translation.y - i.dem.ground(t.translation.x, t.translation.z).max(0.0) > LAND_REACH);
+            let why = if high { "Too high to land: come down below 40 m" } else { "No beach ahead to land on" };
+            c.message = Some((why.into(), 1.5));
+        }
+    }
     let pitch_in = controls.stick.y * if settings.invert_pitch { 1.0 } else { -1.0 };
     let roll_in = controls.stick.x;
     let forward = *t.forward();
@@ -1748,6 +2052,8 @@ fn animate_bird(
     mut wings: Query<(&Wing, &mut Transform, Option<&BoneRest>), (Without<Streamer>, Without<TailJoint>)>,
     mut streamers: Query<(&Streamer, &mut Transform, Option<&BoneRest>), (Without<Wing>, Without<TailJoint>)>,
     mut tails: Query<(&mut Transform, Option<&BoneRest>), (With<TailJoint>, Without<Wing>, Without<Streamer>)>,
+    mut wave: Local<f32>,
+    clips: Option<Res<BirdClips>>,
 ) {
     let Ok(mut bird) = birds.single_mut() else {
         return;
@@ -1755,15 +2061,19 @@ fn animate_bird(
     let dt = time.delta_secs();
     // About four beats a second flapping; a slow, shallow sway gliding
     // (a tropicbird's beats are steady and fairly shallow, about three a second)
-    let rate = 3.3 * bird.flapping + 0.5 * (1.0 - bird.flapping);
+    // (a landing's braking beats are quicker and deeper)
+    let rate = 3.3 * bird.flapping + 0.5 * (1.0 - bird.flapping) + 1.2 * bird.flare * bird.flapping;
     bird.flap_phase = (bird.flap_phase + rate * TAU * dt) % TAU;
-    let amplitude = 0.5 * bird.flapping + 0.03;
+    let amplitude = 0.5 * bird.flapping + 0.03 + 0.2 * bird.flare * bird.flapping;
     let beat = bird.flap_phase.sin() * amplitude;
     // Gliding: the wings held a little up, the hands swept back the faster it goes; braking
-    // spreads them forward
+    // spreads them forward, and the landing flare more, held high
     let glide = 1.0 - bird.flapping;
-    let dihedral = 0.07 * glide;
-    let sweep = (0.06 + 0.22 * ((bird.speed - 20.0) / 35.0).clamp(0.0, 1.0)) * glide - 0.12 * controls.brake;
+    let dihedral = 0.07 * glide + 0.25 * bird.flare;
+    let sweep = (0.06 + 0.22 * ((bird.speed - 20.0) / 35.0).clamp(0.0, 1.0)) * glide - 0.12 * controls.brake - 0.35 * bird.flare;
+    // Resting, the wings fold along the body: the arm back and a little down, the hand back
+    // along the flank, its tip reaching the tail
+    let (fold_arm, fold_hand, fold_drop) = (env_or("BIRD_FOLD_ARM", 1.05f32), env_or("BIRD_FOLD_HAND", 1.0f32), env_or("BIRD_FOLD_DROP", 0.12f32));
     for (wing, mut t, rest) in &mut wings {
         let turn = if wing.outer {
             // The hand lags the arm and flexes more on the upstroke; it sweeps back gliding
@@ -1773,18 +2083,71 @@ fn animate_bird(
             // The arm also twists a little forward on the downstroke
             Quat::from_rotation_z(wing.side * (beat + dihedral)) * Quat::from_rotation_x(0.08 * bird.flap_phase.cos() * bird.flapping)
         };
-        t.rotation = BoneRest::pose(rest, turn);
+        // (the ground model folds its wings itself, in shape keys made from the spread wing: its
+        // bones go back to where they were made)
+        let folded = if clips.is_some() {
+            Quat::IDENTITY
+        } else if wing.outer {
+            Quat::from_rotation_y(-wing.side * fold_hand)
+        } else {
+            Quat::from_rotation_y(-wing.side * fold_arm) * Quat::from_rotation_z(-wing.side * fold_drop)
+        };
+        t.rotation = BoneRest::pose(rest, turn.slerp(folded, bird.fold));
     }
     // The streamers ripple in the airflow, the middle lagging the base
-    let wave = time.elapsed_secs() * (5.0 + bird.speed * 0.12);
+    // (on the ground they drift slowly in the breeze; the phase is integrated so the rate can
+    // change without a jump)
+    let air = 1.0 - bird.fold;
+    *wave += (1.2 + (3.8 + bird.speed * 0.12) * air) * dt;
+    let wave = *wave;
     for (streamer, mut t, bone) in &mut streamers {
         let phase = wave + streamer.side * 0.7 + if streamer.mid { 1.3 } else { 0.0 };
-        let reach = if streamer.mid { 0.09 } else { 0.035 };
+        let reach = (if streamer.mid { 0.09 } else { 0.035 }) * (0.4 + 0.6 * air);
         t.rotation = BoneRest::pose(bone, Quat::from_rotation_x(phase.sin() * reach) * Quat::from_rotation_y(streamer.side * (0.02 + 0.02 * (phase * 0.7).cos())));
     }
     // The tail steers: it tips with the pitch and twists with the turn
     for (mut t, bone) in &mut tails {
-        t.rotation = BoneRest::pose(bone, Quat::from_rotation_x(-controls.stick.y * 0.25) * Quat::from_rotation_z(-controls.stick.x * 0.3));
+        let steer = 1.0 - bird.fold;
+        t.rotation = BoneRest::pose(bone, Quat::from_rotation_x(-controls.stick.y * 0.25 * steer) * Quat::from_rotation_z(-controls.stick.x * 0.3 * steer));
+    }
+}
+
+/// Sets the ground model's clips to where the bird is in its fold and with its legs.
+fn bird_clips(
+    mut commands: Commands,
+    clips: Option<Res<BirdClips>>,
+    birds: Query<&Bird>,
+    mut players: Query<(Entity, &mut AnimationPlayer, Has<AnimationGraphHandle>)>,
+    morphs: Query<&bevy::mesh::morph::MorphWeights>,
+    parts: Query<(&Name, &Transform)>,
+    mut frames: Local<u32>,
+) {
+    let (Some(clips), Ok(bird)) = (clips, birds.single()) else {
+        return;
+    };
+    // (`BIRD_DEBUG=1`: what the clips have set, once, a few seconds in)
+    *frames += 1;
+    if *frames == 240 && env_or("BIRD_DEBUG", 0u8) != 0 {
+        let weights: Vec<Vec<f32>> = morphs.iter().map(|m| m.weights().to_vec()).collect();
+        let foot = parts.iter().find(|p| p.0.as_str() == "Foot_R").map(|p| (p.1.rotation, p.1.scale));
+        info!("Bird: fold {:.2} legs {:.2}; {} players; shape keys {weights:?}; right foot {foot:?}", bird.fold, bird.legs, players.iter().count());
+    }
+    // (`BIRD_CLIPS=0`: the clips left alone, to tell their faults from the model's)
+    if env_or("BIRD_CLIPS", 1u8) == 0 {
+        return;
+    }
+    for (entity, mut player, has_graph) in &mut players {
+        if !has_graph {
+            commands.entity(entity).insert(AnimationGraphHandle(clips.graph.clone()));
+        }
+        for (node, time) in [(clips.fold, bird.fold.clamp(0.0, 1.0) * 0.999), (clips.legs, bird.legs.clamp(0.0, 2.0) * 0.999)] {
+            if !player.is_playing_animation(node) {
+                player.play(node).pause();
+            }
+            if let Some(active) = player.animation_mut(node) {
+                active.set_seek_time(time);
+            }
+        }
     }
 }
 
@@ -1833,7 +2196,9 @@ fn chase_camera(
     let k = 1.0 - (-7.0 * dt).exp();
     c.translation = c.translation.lerp(desired, k);
     if let Some(island) = island {
-        let ground = island.dem.ground(c.translation.x, c.translation.z).max(0.0) + 1.0;
+        // (over land it may come down near a resting bird; over the sea it stays clear of the swell)
+        let g = island.dem.ground(c.translation.x, c.translation.z);
+        let ground = if g > 0.0 { g + 0.35 } else { 1.0 };
         c.translation.y = c.translation.y.max(ground);
     }
     // The view leans a little with the bird's bank, but not with a barrel roll: during one (and
@@ -1966,6 +2331,11 @@ fn hud(
             c.rings.len(),
             to_next
         );
+    }
+    match bird.perch {
+        Perch::Resting { .. } => line.push_str("\nResting   [Triangle / L] take off"),
+        Perch::Flying if bird.can_land => line.push_str("\n[Triangle / L] land"),
+        _ => {}
     }
     for mut tx in &mut text {
         tx.0 = line.clone();

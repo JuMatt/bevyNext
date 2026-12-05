@@ -71,6 +71,14 @@ impl Plugin for SsgiPlugin {
                 .before(RenderSkySystems)
                 .before(main_transmissive_pass_3d),
         );
+        // The sky pass also lays the air's haze over what is drawn, by its depth. Bevy leaves its
+        // order with the transmissive pass open, and it ran first: the land faded with distance
+        // and the sea, drawn after, did not (a pale island on a dark sea, the far shore lost in
+        // it), and the sea bed was hazed as if no water lay over it. After the sea, the haze
+        // falls on the water's surface too. `SEA_HAZE=0` for the old order
+        if !std::env::var("SEA_HAZE").is_ok_and(|v| v == "0") {
+            render_app.configure_sets(Core3d, RenderSkySystems.after(main_transmissive_pass_3d));
+        }
     }
 }
 
