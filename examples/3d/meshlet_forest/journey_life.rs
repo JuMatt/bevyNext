@@ -1,0 +1,1163 @@
+//! Everything alive or afloat in the journey (`docs/trade_wind/journey.md`): the canoe and its
+//! crew, the flock, the bird pile and its frigatebird, flying fish, dolphins, the whales, rays,
+//! drift, and the props of the epilogue's valley.
+//!
+//! The story (`journey.rs`) asks for things through [`Life`] (its `spawn` list and its
+//! switches) and reads what happened from `Life::events`. Nothing here knows the chapters.
+//! All positions are map coordinates; each system writes the render transform from them.
+
+use super::journey_air::Thermal;
+use super::{Bird, Controls, GameSettings, Perch, PerchSpot, PerchSpots, Sounds, TrailAssets};
+use crate::origin::MapOrigin;
+use bevy::prelude::*;
+use std::f32::consts::{PI, TAU};
+
+/// The asset folder of the journey's models (built by script in Blender).
+const MODELS: &str = "trade_wind/journey";
+
+/// Ids of the perches this file keeps current in [`PerchSpots`].
+pub const PERCH_MAST: u32 = 1;
+pub const PERCH_SPAR_L: u32 = 2;
+pub const PERCH_SPAR_R: u32 = 3;
+pub const PERCH_PROW: u32 = 4;
+pub const PERCH_LOG: u32 = 20;
+
+/// The bird's body above a perch's surface when it rests there.
+const PERCH_REST: f32 = 0.08;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    /// One of the player's flock.
+    Flock,
+    /// A white tern circling its patch of sea or shore: it joins when called from near by.
+    Wild,
+    /// A flock bird the squall takes: off downwind, calling.
+    Leaving,
+    /// A white bird rising through the cloud to the summit: it joins when called.
+    Rising,
+    /// A bird of the pile: 0 a tern, 1 a booby (it dives), 2 a noddy.
+    Pile(u8),
+    Frigate,
+    /// Dark seabirds passing low and fast, all one way.
+    Passing,
+    FlyingFish,
+    /// 0: about its home; 1: at the canoe's bows.
+    Dolphin(u8),
+    Whale,
+    Calf,
+    Ray,
+    Coconut,
+    Log,
+    /// A boil of bait fish at the surface: silver flashes, dark backs.
+    Boil,
+    ForestBird,
+    Splash,
+    /// A model that only stands there (the epilogue's valley).
+    Prop,
+}
+
+/// Something the story asks to be put in the world.
+#[derive(Clone)]
+pub struct Spawn {
+    pub kind: Kind,
+    pub at: Vec3,
+    pub n: usize,
+    /// How far apart the `n` are scattered, metres.
+    pub spread: f32,
+    /// For [`Kind::Prop`]: the model's name; others have their own.
+    pub scene: &'static str,
+    /// Props are removed by tag ([`Life::drop_tags`]).
+    pub tag: u32,
+    pub yaw: f32,
+    pub scale: f32,
+    pub vel: Vec3,
+}
+
+impl Spawn {
+    pub fn new(kind: Kind, at: Vec3) -> Self {
+        Self { kind, at, n: 1, spread: 0.0, scene: "", tag: 0, yaw: 0.0, scale: 1.0, vel: Vec3::ZERO }
+    }
+    pub fn many(mut self, n: usize, spread: f32) -> Self {
+        self.n = n;
+        self.spread = spread;
+        self
+    }
+    pub fn going(mut self, vel: Vec3) -> Self {
+        self.vel = vel;
+        self
+    }
+    pub fn prop(scene: &'static str, at: Vec3, yaw: f32, scale: f32, tag: u32) -> Self {
+        Self { scene, yaw, scale, tag, ..Self::new(Kind::Prop, at) }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LifeEvent {
+    /// A wild bird answered the call and joined.
+    Joined,
+    /// A fish taken from the surface.
+    Caught,
+    /// The frigatebird took the fish.
+    Stolen,
+    /// The frigatebird gave up.
+    Shaken,
+    Breached,
+    /// The canoe's crew looked up at a call.
+    Hailed,
+    /// Birds that answered but stay where they are.
+    Answered,
+    /// The bird called.
+    Called,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum CanoeMode {
+    /// Along its course, keeping up with the bird's own progress along it.
+    #[default]
+    Course,
+    /// Steering for the bird.
+    Follow,
+    /// To a point, then waiting there.
+    To(Vec2),
+    Hold,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Sails {
+    #[default]
+    Full,
+    /// One small triangle, in the squall.
+    Storm,
+    /// Furled: at anchor, or on the beach.
+    Down,
+}
+
+/// The canoe: where it is and what it is doing. The story sets `course`, `mode`, `sails`,
+/// `shown`; [`canoe`] sails it.
+pub struct Canoe {
+    pub at: Vec2,
+    pub heading: Vec2,
+    pub speed: f32,
+    pub course: Vec<Vec2>,
+    /// Metres sailed along the course.
+    pub along: f32,
+    pub mode: CanoeMode,
+    pub sails: Sails,
+    pub shown: bool,
+    /// Seconds the crew still has its eyes on the bird after a call.
+    pub attention: f32,
+    /// Its fastest, metres per second (far more than a real canoe's: it must never keep the
+    /// player waiting).
+    pub top_speed: f32,
+    /// Hauled up a beach: no bobbing, level on the sand at this height.
+    pub beached: Option<f32>,
+    entity: Option<Entity>,
+}
+
+impl Default for Canoe {
+    fn default() -> Self {
+        Self {
+            at: Vec2::ZERO,
+            heading: Vec2::X,
+            speed: 0.0,
+            course: Vec::new(),
+            along: 0.0,
+            mode: CanoeMode::Hold,
+            sails: Sails::Full,
+            shown: false,
+            attention: 0.0,
+            top_speed: 22.0,
+            beached: None,
+            entity: None,
+        }
+    }
+}
+
+impl Canoe {
+    /// The canoe put at `at`, heading along `heading`, at rest.
+    pub fn place(&mut self, at: Vec2, heading: Vec2) {
+        self.at = at;
+        self.heading = heading.normalize_or(Vec2::X);
+        self.speed = 0.0;
+        self.along = 0.0;
+        self.beached = None;
+        self.shown = true;
+    }
+    /// A course to sail from where it is, through `points`.
+    pub fn sail(&mut self, points: &[Vec2]) {
+        self.course = std::iter::once(self.at).chain(points.iter().copied()).collect();
+        self.along = 0.0;
+        self.mode = CanoeMode::Course;
+    }
+    pub fn position(&self) -> Vec3 {
+        Vec3::new(self.at.x, 0.0, self.at.y)
+    }
+    /// Length of the course, and the point `along` metres down it.
+    fn course_point(&self, along: f32) -> (Vec2, Vec2) {
+        let mut left = along.max(0.0);
+        for w in self.course.windows(2) {
+            let len = w[0].distance(w[1]);
+            if left <= len || len == 0.0 {
+                let dir = (w[1] - w[0]).normalize_or(self.heading);
+                return (w[0] + dir * left.min(len), dir);
+            }
+            left -= len;
+        }
+        (self.course.last().copied().unwrap_or(self.at), self.heading)
+    }
+    pub fn course_length(&self) -> f32 {
+        self.course.windows(2).map(|w| w[0].distance(w[1])).sum()
+    }
+    /// Metres along the course of the point on it nearest to `p`.
+    fn progress_of(&self, p: Vec2) -> f32 {
+        let (mut best, mut best_d, mut run) = (0.0, f32::MAX, 0.0);
+        for w in self.course.windows(2) {
+            let ab = w[1] - w[0];
+            let len = ab.length();
+            let t = if len > 0.0 { ((p - w[0]).dot(ab) / (len * len)).clamp(0.0, 1.0) } else { 0.0 };
+            let d = p.distance(w[0] + ab * t);
+            if d < best_d {
+                best_d = d;
+                best = run + len * t;
+            }
+            run += len;
+        }
+        best
+    }
+    pub fn arrived(&self) -> bool {
+        match self.mode {
+            CanoeMode::Course => self.along >= self.course_length() - 5.0,
+            CanoeMode::To(p) => self.at.distance(p) < 12.0,
+            _ => false,
+        }
+    }
+}
+
+/// What the story and the world's creatures tell each other.
+#[derive(Resource, Default)]
+pub struct Life {
+    pub canoe: Canoe,
+    /// How many birds the flock should have: the story sets it down in the squall, and the
+    /// extra ones leave.
+    pub flock_wanted: usize,
+    pub flock: usize,
+    pub spawn: Vec<Spawn>,
+    /// Remove every creature and prop (a chapter is over).
+    pub clear: bool,
+    pub drop_tags: Vec<u32>,
+    pub events: Vec<LifeEvent>,
+    /// A fish in the bill: what the frigatebird is after.
+    pub carrying: bool,
+    /// Where the pile wheels: its birds and its boil follow this.
+    pub pile_at: Vec3,
+    /// Boils of fish (centre, radius) and schools of flying fish in the air, kept current.
+    pub boils: Vec<(Vec3, f32)>,
+    pub schools: Vec<Vec3>,
+    pub coconut: Option<Vec3>,
+    pub coconut_hauled: bool,
+    pub whale: Option<Vec3>,
+    /// Set by the story: the whale breaches.
+    pub breach: bool,
+    /// The frigatebird is let loose on a bird carrying a fish.
+    pub frigate_hunts: bool,
+    /// Lift the flock marks by circling in it.
+    pub marked: Option<Thermal>,
+    /// How many courses of the stone platform stand (-1: none of it).
+    pub marae_stage: i32,
+    /// Flock birds settle by the player's perch instead of circling it.
+    pub roost: bool,
+}
+
+#[derive(Component)]
+pub struct Creature {
+    pub kind: Kind,
+    pub at: Vec3,
+    pub vel: Vec3,
+    pub home: Vec3,
+    pub phase: f32,
+    pub age: f32,
+    pub state: u8,
+    pub timer: f32,
+    pub index: usize,
+    pub tag: u32,
+    pub scale: f32,
+    pub yaw: f32,
+}
+
+/// The wings of a bird model (`<name>_wing_l`, `<name>_wing_r`), beaten by [`wings`].
+#[derive(Component, Default)]
+pub struct Wings {
+    found: bool,
+    left: Option<Entity>,
+    right: Option<Entity>,
+    /// Beats a second, how far (radians), and how much of the time it glides, wings out.
+    pub rate: f32,
+    pub reach: f32,
+    pub glide: f32,
+    phase: f32,
+    /// Folded back (a dive).
+    pub tuck: f32,
+}
+
+/// A flash of silver or a dark back in a boil: a child that swells and goes.
+#[derive(Component)]
+pub struct Glint {
+    phase: f32,
+    rate: f32,
+    size: Vec3,
+}
+
+/// Parts of the canoe's model, found by name once its scene is in.
+#[derive(Component, Default)]
+pub struct CanoeParts {
+    found: bool,
+    perches: [Option<Entity>; 4],
+    sails: [Option<Entity>; 3],
+    heads: Vec<(Entity, Quat)>,
+    arm: Option<(Entity, Quat)>,
+    steer: Option<(Entity, Quat)>,
+}
+
+#[derive(Resource)]
+pub struct LifeAssets {
+    quad: Handle<Mesh>,
+    silver: Handle<StandardMaterial>,
+    dark: Handle<StandardMaterial>,
+    ray: Handle<Mesh>,
+    ray_skin: Handle<StandardMaterial>,
+}
+
+pub fn setup_life(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    // A ray seen from above: a dark kite with a whip of a tail
+    let mut ray = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+    let p: Vec<[f32; 3]> = vec![
+        [0.0, 0.0, -0.75],
+        [-0.85, 0.0, 0.05],
+        [0.0, 0.0, 0.55],
+        [0.85, 0.0, 0.05],
+        [-0.035, 0.0, 0.5],
+        [0.035, 0.0, 0.5],
+        [0.0, 0.0, 1.9],
+    ];
+    ray.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; p.len()]);
+    ray.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; p.len()]);
+    ray.insert_attribute(Mesh::ATTRIBUTE_POSITION, p);
+    ray.insert_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3, 4, 6, 5]));
+    commands.insert_resource(LifeAssets {
+        quad: meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(0.5)).mesh()),
+        silver: materials.add(StandardMaterial {
+            base_color: Color::srgba(0.9, 0.95, 1.0, 0.85),
+            perceptual_roughness: 0.15,
+            metallic: 0.6,
+            emissive: LinearRgba::rgb(0.35, 0.4, 0.45),
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        }),
+        dark: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.02, 0.03, 0.045),
+            perceptual_roughness: 0.25,
+            ..default()
+        }),
+        ray: meshes.add(ray),
+        ray_skin: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.025, 0.03, 0.035),
+            perceptual_roughness: 0.6,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        }),
+    });
+}
+
+fn hash(n: u32) -> f32 {
+    let mut v = n.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    v ^= v >> 15;
+    v = v.wrapping_mul(0x2C1B_3C6D);
+    v ^= v >> 12;
+    (v & 0xFF_FFFF) as f32 / 0x100_0000 as f32
+}
+
+fn model(server: &AssetServer, name: &str) -> WorldAssetRoot {
+    WorldAssetRoot(server.load(GltfAssetLabel::Scene(0).from_asset(format!("{MODELS}/{name}.glb"))))
+}
+
+/// A rotation that faces `dir` (level or not), pitched as it is.
+fn facing(dir: Vec3) -> Quat {
+    Transform::IDENTITY.looking_to(dir.normalize_or(Vec3::NEG_Z), Vec3::Y).rotation
+}
+
+fn set_spot(spots: &mut PerchSpots, spot: PerchSpot) {
+    match spots.0.iter_mut().find(|s| s.id == spot.id) {
+        Some(s) => *s = spot,
+        None => spots.0.push(spot),
+    }
+}
+
+pub fn drop_spot(spots: &mut PerchSpots, id: u32) {
+    spots.0.retain(|s| s.id != id);
+}
+
+/// Sails the canoe, moves its model, turns its crew's heads, and keeps its four perches
+/// current. Before the flight model, which may be riding one of them.
+pub fn canoe(
+    mut commands: Commands,
+    time: Res<Time>,
+    server: Res<AssetServer>,
+    mut life: ResMut<Life>,
+    origin: Res<MapOrigin>,
+    mut spots: ResMut<PerchSpots>,
+    birds: Query<&Transform, (With<Bird>, Without<CanoeParts>)>,
+    mut hulls: Query<(&mut Transform, &mut Visibility, &mut CanoeParts), Without<Bird>>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    mut parts: Query<(&mut Transform, &GlobalTransform), (Without<Bird>, Without<CanoeParts>)>,
+    mut shown: Query<&mut Visibility, (Without<CanoeParts>, Without<Bird>)>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    let now = time.elapsed_secs();
+    let bird = birds.single().map_or(Vec3::ZERO, |t| origin.map(t.translation));
+    let c = &mut life.canoe;
+    if !c.shown {
+        if let Some(e) = c.entity
+            && let Ok((_, mut v, _)) = hulls.get_mut(e)
+        {
+            *v = Visibility::Hidden;
+        }
+        for id in [PERCH_MAST, PERCH_SPAR_L, PERCH_SPAR_R, PERCH_PROW] {
+            drop_spot(&mut spots, id);
+        }
+        return;
+    }
+    let entity = *c.entity.get_or_insert_with(|| {
+        commands.spawn((model(&server, "canoe"), Transform::IDENTITY, Visibility::Inherited, CanoeParts::default())).id()
+    });
+    // Sailing
+    c.attention = (c.attention - dt).max(0.0);
+    let (target, wanted_speed) = match c.mode {
+        CanoeMode::Course if c.course.len() >= 2 => {
+            // As far along its course as the bird is, less a little: it follows, it does
+            // not lead, and it is never more than a minute's flight behind
+            let lead = c.progress_of(bird.xz());
+            let gap = lead - c.along;
+            let speed = ((gap - 120.0) * 0.06).clamp(if gap > 40.0 { 2.5 } else { 0.0 }, c.top_speed);
+            let (ahead, _) = c.course_point(c.along + 30.0);
+            (ahead, speed.min(c.course_length() - c.along))
+        }
+        CanoeMode::Follow => {
+            let d = c.at.distance(bird.xz());
+            (bird.xz(), ((d - 90.0) * 0.08).clamp(0.0, c.top_speed))
+        }
+        CanoeMode::To(p) => (p, ((c.at.distance(p) - 6.0) * 0.12).clamp(0.0, c.top_speed)),
+        _ => (c.at + c.heading * 30.0, 0.0),
+    };
+    c.speed += (wanted_speed - c.speed) * (1.0 - (-0.9 * dt).exp());
+    if c.beached.is_none() {
+        let to = (target - c.at).normalize_or(c.heading);
+        // (it turns as a long hull does: slowly, and only under way)
+        let turn = (1.0 - (-0.5 * dt).exp()) * (c.speed / 4.0).clamp(0.05, 1.0);
+        c.heading = c.heading.lerp(to, turn).normalize_or(c.heading);
+        let step = c.heading * c.speed * dt;
+        c.at += step;
+        if c.mode == CanoeMode::Course {
+            c.along = c.progress_of(c.at).max(c.along);
+        }
+    }
+    // The model: riding the swell, heeled a little by its sails
+    let Ok((mut hull, mut visible, mut found)) = hulls.get_mut(entity) else {
+        return;
+    };
+    *visible = Visibility::Inherited;
+    let swell = if c.beached.is_some() { 0.0 } else { 1.0 };
+    let heave = 0.22 * (now * 0.9 + c.at.x * 0.02).sin() * swell;
+    let pitch = 0.035 * (now * 0.9 + 1.3 + c.at.x * 0.02).sin() * swell;
+    let roll = (0.03 * (now * 0.7).sin() + 0.04 * (c.speed / 10.0).min(1.0)) * swell;
+    // (riding high: the sea's own waves are drawn on the GPU and cannot be asked their
+    // height, and a hull at the still waterline had them washing over its deck)
+    let at = Vec3::new(c.at.x, c.beached.unwrap_or(0.55) + heave, c.at.y);
+    hull.translation = origin.render(at);
+    hull.rotation = facing(Vec3::new(c.heading.x, 0.0, c.heading.y)) * Quat::from_rotation_x(pitch) * Quat::from_rotation_z(roll);
+    // Its parts, once the scene is in
+    if !found.found {
+        let mut any = false;
+        for e in children.iter_descendants(entity) {
+            let Ok(name) = names.get(e) else { continue };
+            any = true;
+            let rest = parts.get(e).map_or(Quat::IDENTITY, |p| p.0.rotation);
+            match name.as_str() {
+                "perch_mast" => found.perches[0] = Some(e),
+                "perch_spar_l" => found.perches[1] = Some(e),
+                "perch_spar_r" => found.perches[2] = Some(e),
+                "perch_prow" => found.perches[3] = Some(e),
+                "sail_fore" => found.sails[0] = Some(e),
+                "sail_aft" => found.sails[1] = Some(e),
+                "sail_storm" => found.sails[2] = Some(e),
+                "crew_0_arm" => found.arm = Some((e, rest)),
+                "steer" => found.steer = Some((e, rest)),
+                n if n.starts_with("crew_") && n.ends_with("_head") => found.heads.push((e, rest)),
+                _ => {}
+            }
+        }
+        found.found = any && found.perches[0].is_some();
+    }
+    // Sails: full, the storm's scrap, or down
+    let sails = [c.sails == Sails::Full, c.sails == Sails::Full, c.sails == Sails::Storm];
+    for (e, on) in found.sails.iter().zip(sails) {
+        if let Some(e) = e
+            && let Ok(mut v) = shown.get_mut(*e)
+        {
+            *v = if on { Visibility::Inherited } else { Visibility::Hidden };
+        }
+    }
+    // Heads turn to the bird when it is close or has called; the navigator's arm goes up
+    let near = bird.distance(at) < 45.0 || c.attention > 0.0;
+    for (e, rest) in &found.heads {
+        if let Ok((mut t, global)) = parts.get_mut(*e) {
+            let mut wanted = *rest;
+            if near {
+                // (in the space the head rests in: each of the crew sits facing their own way)
+                let to = (origin.render(bird) - global.translation()).normalize_or(Vec3::Y);
+                let parent = global.rotation() * t.rotation.inverse();
+                let local = (parent * *rest).inverse() * to;
+                let yaw = (-local.x).atan2(-local.z).clamp(-1.25, 1.25);
+                let pitch = local.y.clamp(-0.3, 0.75).asin();
+                wanted = *rest * Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
+            }
+            t.rotation = t.rotation.slerp(wanted, 1.0 - (-4.0 * dt).exp());
+        }
+    }
+    if let Some((e, rest)) = found.arm
+        && let Ok((mut t, _)) = parts.get_mut(e)
+    {
+        let up = if c.attention > 0.0 { 1.0 } else { 0.0 };
+        // (raised forward and up, towards the bird)
+        let wanted = rest * Quat::from_rotation_x(2.4 * up);
+        t.rotation = t.rotation.slerp(wanted, 1.0 - (-3.0 * dt).exp());
+    }
+    if let Some((e, rest)) = found.steer
+        && let Ok((mut t, _)) = parts.get_mut(e)
+    {
+        t.rotation = rest * Quat::from_rotation_y(0.12 * (now * 0.6).sin());
+    }
+    // The perches: from the model's own markers, or where a canoe of its size has them
+    let fallback = [Vec3::new(0.0, 9.79, -2.6), Vec3::new(-2.2, 10.27, -3.33), Vec3::new(2.2, 10.27, -3.33), Vec3::new(-1.6, 1.26, -9.55)];
+    let heading3 = Vec3::new(c.heading.x, 0.0, c.heading.y);
+    for (i, id) in [PERCH_MAST, PERCH_SPAR_L, PERCH_SPAR_R, PERCH_PROW].into_iter().enumerate() {
+        let from_model = found.perches[i].and_then(|e| parts.get(e).ok()).map(|p| p.1.translation()).filter(|p| *p != Vec3::ZERO);
+        let render = from_model.unwrap_or(hull.translation + hull.rotation * fallback[i]);
+        set_spot(&mut spots, PerchSpot { id, at: origin.map(render) + Vec3::Y * PERCH_REST, heading: heading3 });
+    }
+}
+
+/// Puts in the world what the story asked for, and takes out what it is done with.
+pub fn spawner(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    assets: Res<LifeAssets>,
+    mut life: ResMut<Life>,
+    mut spots: ResMut<PerchSpots>,
+    creatures: Query<(Entity, &Creature)>,
+) {
+    if life.clear {
+        life.clear = false;
+        for (e, _) in &creatures {
+            commands.entity(e).despawn();
+        }
+        life.flock = 0;
+        life.boils.clear();
+        life.schools.clear();
+        life.coconut = None;
+        life.coconut_hauled = false;
+        life.whale = None;
+        life.breach = false;
+        life.frigate_hunts = false;
+        life.carrying = false;
+        life.marked = None;
+        life.marae_stage = -1;
+        drop_spot(&mut spots, PERCH_LOG);
+    }
+    if !life.drop_tags.is_empty() {
+        let tags = std::mem::take(&mut life.drop_tags);
+        for (e, c) in &creatures {
+            if c.tag != 0 && tags.contains(&c.tag) {
+                commands.entity(e).despawn();
+            }
+        }
+    }
+    let wanted = std::mem::take(&mut life.spawn);
+    let mut serial = creatures.iter().count() as u32 * 7 + 13;
+    for s in wanted {
+        for i in 0..s.n {
+            serial += 1;
+            let h = |k: u32| hash(serial * 31 + k);
+            let scatter = Vec3::new(h(1) - 0.5, 0.0, h(2) - 0.5) * 2.0 * s.spread;
+            let mut creature = Creature {
+                kind: s.kind,
+                at: s.at + scatter,
+                vel: s.vel,
+                home: s.at,
+                phase: h(3) * TAU,
+                age: 0.0,
+                state: 0,
+                timer: h(4) * 8.0,
+                index: i,
+                tag: s.tag,
+                scale: s.scale,
+                yaw: s.yaw,
+            };
+            let bird_wings = |rate: f32, reach: f32, glide: f32| Wings { rate, reach, glide, phase: h(5) * TAU, ..default() };
+            let base = (Transform::from_scale(Vec3::splat(s.scale)), Visibility::Inherited);
+            match s.kind {
+                Kind::Flock | Kind::Wild | Kind::Leaving | Kind::Rising | Kind::ForestBird => {
+                    if s.kind == Kind::Flock {
+                        creature.index = life.flock;
+                        life.flock += 1;
+                    }
+                    if s.kind == Kind::Wild || s.kind == Kind::Rising {
+                        creature.at.y += (h(6) - 0.5) * 12.0;
+                    }
+                    commands.spawn((creature, model(&server, "tern"), base, bird_wings(4.6, 0.75, 0.45)));
+                }
+                Kind::Pile(v) => {
+                    let name = ["tern", "booby", "noddy"][v as usize % 3];
+                    commands.spawn((creature, model(&server, name), base, bird_wings([4.6, 3.0, 4.2][v as usize % 3], 0.7, 0.5)));
+                }
+                Kind::Frigate => {
+                    commands.spawn((creature, model(&server, "frigate"), base, bird_wings(1.6, 0.45, 0.85)));
+                }
+                Kind::Passing => {
+                    commands.spawn((creature, model(&server, "noddy"), base, bird_wings(5.0, 0.7, 0.2)));
+                }
+                Kind::FlyingFish => {
+                    commands.spawn((creature, model(&server, "flying_fish"), base));
+                }
+                Kind::Dolphin(_) => {
+                    commands.spawn((creature, model(&server, "dolphin"), base));
+                }
+                Kind::Whale | Kind::Calf => {
+                    commands.spawn((creature, model(&server, "whale"), base));
+                }
+                Kind::Coconut => {
+                    commands.spawn((creature, model(&server, "coconut"), base));
+                }
+                Kind::Log => {
+                    commands.spawn((creature, model(&server, "drift_log"), base));
+                }
+                Kind::Ray => {
+                    commands.spawn((creature, Mesh3d(assets.ray.clone()), MeshMaterial3d(assets.ray_skin.clone()), base, bevy::light::NotShadowCaster));
+                }
+                Kind::Boil => {
+                    let radius = s.spread.max(20.0);
+                    creature.at = s.at;
+                    creature.scale = radius;
+                    let root = commands.spawn((creature, Transform::IDENTITY, Visibility::Inherited)).id();
+                    // Silver flashes where the bait fish turn, the dark backs of what hunts them
+                    for g in 0..90u32 {
+                        let hh = |k: u32| hash(serial * 131 + g * 17 + k);
+                        let r = radius * hh(1).sqrt();
+                        let a = hh(2) * TAU;
+                        let back = g % 9 == 0;
+                        commands.spawn((
+                            ChildOf(root),
+                            Mesh3d(assets.quad.clone()),
+                            MeshMaterial3d(if back { assets.dark.clone() } else { assets.silver.clone() }),
+                            Transform::from_xyz(r * a.cos(), if back { 0.12 } else { 0.07 }, r * a.sin()).with_rotation(Quat::from_rotation_y(hh(3) * TAU)),
+                            Glint {
+                                phase: hh(4) * TAU,
+                                rate: if back { 0.5 + hh(5) * 0.5 } else { 1.5 + hh(5) * 3.0 },
+                                size: if back { Vec3::new(0.5, 1.0, 1.6 + hh(6)) } else { Vec3::new(0.5 + hh(6) * 1.2, 1.0, 0.3 + hh(7) * 0.7) },
+                            },
+                            bevy::light::NotShadowCaster,
+                        ));
+                    }
+                }
+                Kind::Splash => {
+                    // (drawn by `creatures`, which has the splash's meshes)
+                    commands.spawn((creature, Transform::IDENTITY, Visibility::Inherited));
+                }
+                Kind::Prop => {
+                    commands.spawn((creature, model(&server, s.scene), base));
+                }
+            }
+        }
+    }
+}
+
+/// The flashes of a boil.
+pub fn glints(time: Res<Time>, mut glints: Query<(&Glint, &mut Transform)>) {
+    let now = time.elapsed_secs();
+    for (g, mut t) in &mut glints {
+        let k = (now * g.rate + g.phase).sin().max(0.0).powi(3);
+        t.scale = g.size * k.max(0.001);
+    }
+}
+
+/// Beats the wings of the bird models.
+pub fn wings(
+    time: Res<Time>,
+    mut birds: Query<(Entity, &mut Wings)>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    mut parts: Query<&mut Transform, Without<Wings>>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    for (entity, mut w) in &mut birds {
+        if !w.found {
+            for e in children.iter_descendants(entity) {
+                let Ok(name) = names.get(e) else { continue };
+                if name.as_str().ends_with("wing_l") {
+                    w.left = Some(e);
+                } else if name.as_str().ends_with("wing_r") {
+                    w.right = Some(e);
+                }
+            }
+            w.found = w.left.is_some() && w.right.is_some();
+            if !w.found {
+                continue;
+            }
+        }
+        w.phase += dt * w.rate * TAU;
+        // (bursts of beats between glides, each bird in its own time)
+        let cycle = (w.phase / (TAU * 9.0)).fract();
+        let beating = if cycle < w.glide { 0.0 } else { 1.0 };
+        let angle = (w.phase.sin() * w.reach * beating + 0.12) * (1.0 - w.tuck);
+        let sweep = 1.1 * w.tuck;
+        for (side, part) in [(1.0f32, w.left), (-1.0, w.right)] {
+            if let Some(e) = part
+                && let Ok(mut t) = parts.get_mut(e)
+            {
+                // (the model's front is -Z, its left wing towards -X: a beat turns about Z,
+                // a tuck sweeps the wing back about Y)
+                t.rotation = Quat::from_rotation_z(-side * angle) * Quat::from_rotation_y(-side * sweep);
+            }
+        }
+    }
+}
+
+/// The call and the skim.
+pub fn verbs(
+    mut commands: Commands,
+    controls: Res<Controls>,
+    settings: Res<GameSettings>,
+    sounds: Res<Sounds>,
+    origin: Res<MapOrigin>,
+    mut life: ResMut<Life>,
+    mut air: ResMut<super::Air>,
+    birds: Query<(&Bird, &Transform)>,
+) {
+    let Ok((bird, t)) = birds.single() else {
+        return;
+    };
+    let here = origin.map(t.translation);
+    if controls.call {
+        commands.spawn((
+            AudioPlayer(sounds.call.clone()),
+            PlaybackSettings::DESPAWN.with_volume(bevy::audio::Volume::Linear(settings.sfx_level as f32 / 10.0)),
+        ));
+        life.events.push(LifeEvent::Called);
+        if life.canoe.shown && life.canoe.position().distance(here) < 420.0 {
+            life.canoe.attention = 14.0;
+            life.events.push(LifeEvent::Hailed);
+        }
+    }
+    // Skim: low over a boil, or among flying fish in the air, the bill takes one
+    if controls.act && matches!(bird.perch, Perch::Flying) && here.y < 5.0 && !life.carrying {
+        let in_boil = life.boils.iter().any(|(c, r)| c.xz().distance(here.xz()) < *r);
+        let in_school = life.schools.iter().any(|s| s.distance(here) < 16.0);
+        if in_boil || in_school {
+            life.carrying = true;
+            life.events.push(LifeEvent::Caught);
+            air.stamina = (air.stamina + 40.0).min(100.0);
+            life.spawn.push(Spawn::new(Kind::Splash, here.with_y(0.1)).many(5, 0.4));
+        }
+    }
+}
+
+/// Every creature's life, one frame of it.
+pub fn creatures(
+    mut commands: Commands,
+    time: Res<Time>,
+    controls: Res<Controls>,
+    origin: Res<MapOrigin>,
+    trail: Option<Res<TrailAssets>>,
+    mut life: ResMut<Life>,
+    mut spots: ResMut<PerchSpots>,
+    birds: Query<(&Bird, &Transform), Without<Creature>>,
+    mut all: Query<(Entity, &mut Creature, &mut Transform, Option<&mut Wings>, &mut Visibility)>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    mut shown: Query<&mut Visibility, Without<Creature>>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    let now = time.elapsed_secs();
+    let Ok((bird, bird_t)) = birds.single() else {
+        return;
+    };
+    let here = origin.map(bird_t.translation);
+    let ahead = *bird_t.forward();
+    let right = *bird_t.right();
+    let perched = !matches!(bird.perch, Perch::Flying);
+    let level = ahead.with_y(0.0).normalize_or(Vec3::NEG_Z);
+    let called = controls.call;
+    let life = &mut *life;
+    life.boils.clear();
+    life.schools.clear();
+    let mut flock_seen = 0;
+    let mut joined = 0;
+    for (entity, mut c, mut t, mut wings, mut visible) in &mut all {
+        c.age += dt;
+        let mut look = None;
+        match c.kind {
+            Kind::Flock => {
+                flock_seen += 1;
+                // The squall takes those the story no longer counts
+                if c.index >= life.flock_wanted {
+                    c.kind = Kind::Leaving;
+                    c.timer = 0.0;
+                    continue;
+                }
+                let rank = (c.index / 2 + 1) as f32;
+                let side = if c.index % 2 == 0 { 1.0 } else { -1.0 };
+                let mut wanted = here + right.with_y(0.0) * (side * rank * 1.7) - level * (rank * 2.1) + Vec3::Y * (0.35 * ((c.index % 3) as f32 - 1.0));
+                let mut speed_cap = bird.speed * 1.35 + 8.0;
+                // Circling in the lift the player has not found yet, or over fish
+                let marked = life.marked.filter(|m| (m.at - here.xz()).length() > m.radius * 0.7 && c.index % 2 == 0);
+                let boil = life.boils.first().copied().filter(|b| b.0.distance(here) > 160.0 && b.0.distance(here) < 900.0 && c.index % 3 == 1);
+                if let Some(m) = marked {
+                    let a = now * 0.35 + c.phase;
+                    wanted = Vec3::new(m.at.x + a.cos() * m.radius * 0.5, (here.y + 30.0).clamp(m.bottom + 20.0, m.top - 10.0) + 12.0 * (now * 0.2 + c.phase).sin(), m.at.y + a.sin() * m.radius * 0.5);
+                    speed_cap = 26.0;
+                } else if let Some((b, r)) = boil {
+                    let a = now * 0.5 + c.phase;
+                    wanted = b + Vec3::new(a.cos() * r * 0.6, 9.0 + 4.0 * (now + c.phase).sin(), a.sin() * r * 0.6);
+                    speed_cap = 24.0;
+                } else if perched {
+                    let a = now * 0.45 + c.phase;
+                    let r = if life.roost { 1.2 + 0.5 * rank } else { 14.0 + 3.0 * rank };
+                    let up = if life.roost { 0.3 } else { 5.0 + 2.0 * (c.index % 4) as f32 };
+                    wanted = here + Vec3::new(a.cos() * r, up, a.sin() * r);
+                    if life.roost {
+                        wanted = here + right.with_y(0.0) * (side * rank * 0.5) + Vec3::Y * 0.02;
+                    }
+                    speed_cap = 16.0;
+                }
+                let to = wanted - c.at;
+                let v = (to * 2.2).clamp_length_max(speed_cap);
+                c.vel = c.vel.lerp(v, 1.0 - (-3.0 * dt).exp());
+                let step = c.vel * dt;
+                c.at += step;
+                look = Some(if c.vel.length() > 2.0 { c.vel } else { level });
+                if let Some(w) = wings.as_mut() {
+                    w.tuck = if perched && life.roost && to.length() < 0.6 { 1.0 } else { 0.0 };
+                }
+            }
+            Kind::Wild | Kind::Rising => {
+                // Circling its patch (or climbing to it): it answers a call from near by
+                let a = now * 0.5 + c.phase;
+                let r = 22.0 + 10.0 * (c.phase * 3.0).sin();
+                let centre = if c.kind == Kind::Rising { Vec3::new(c.home.x, (c.home.y - 260.0 + c.age * 9.0).min(c.home.y), c.home.z) } else { c.home };
+                let wanted = centre + Vec3::new(a.cos() * r, 5.0 * (now * 0.3 + c.phase).sin(), a.sin() * r);
+                let v = ((wanted - c.at) * 1.5).clamp_length_max(16.0);
+                c.vel = c.vel.lerp(v, 1.0 - (-2.0 * dt).exp());
+                let step = c.vel * dt;
+                c.at += step;
+                look = Some(c.vel);
+                if called && c.at.distance(here) < 190.0 && life.flock + joined < 12 {
+                    c.kind = Kind::Flock;
+                    c.index = life.flock + joined;
+                    joined += 1;
+                    life.events.push(LifeEvent::Joined);
+                }
+            }
+            Kind::Leaving => {
+                // Downwind and away, lost in the rain
+                c.timer += dt;
+                let away = Vec3::new(-0.6, 0.25, 0.75) * 30.0;
+                c.vel = c.vel.lerp(away, 1.0 - (-0.8 * dt).exp());
+                let step = c.vel * dt;
+                c.at += step;
+                look = Some(c.vel);
+                if c.timer > 16.0 {
+                    commands.entity(entity).despawn();
+                    continue;
+                }
+            }
+            Kind::ForestBird => {
+                // A flutter over the canopy at the call, then back into the leaves
+                let a = now * 1.1 + c.phase;
+                let wanted = c.home + Vec3::new(a.cos() * 9.0, 3.0 + 2.0 * (now * 2.0 + c.phase).sin() - (c.age - 9.0).max(0.0) * 2.0, a.sin() * 9.0);
+                c.vel = ((wanted - c.at) * 2.0).clamp_length_max(11.0);
+                let step = c.vel * dt;
+                c.at += step;
+                look = Some(c.vel);
+                if c.age > 14.0 {
+                    commands.entity(entity).despawn();
+                    continue;
+                }
+            }
+            Kind::Pile(v) => {
+                // Wheeling over the fish in a column; the boobies fold and drop on them
+                let r = 18.0 + 75.0 * hash(c.index as u32 * 7 + 3);
+                let h = 6.0 + 150.0 * hash(c.index as u32 * 13 + 5).powi(2);
+                let spin = if c.index % 2 == 0 { 1.0 } else { -1.0 } * (9.0 + 5.0 * hash(c.index as u32 + 9)) / r;
+                c.phase += spin * dt;
+                let mut wanted = life.pile_at + Vec3::new(c.phase.cos() * r, h + 3.0 * (c.phase * 2.0).sin(), c.phase.sin() * r);
+                c.timer -= dt;
+                let mut tuck = 0.0;
+                if v == 1 {
+                    if c.state == 0 && c.timer < 0.0 && h < 60.0 {
+                        c.state = 1;
+                        c.timer = 1.3;
+                    }
+                    if c.state == 1 {
+                        wanted.y = 0.3;
+                        tuck = 1.0;
+                        if c.at.y < 1.2 || c.timer < 0.0 {
+                            c.state = 0;
+                            c.timer = 7.0 + 9.0 * hash(c.index as u32 + (now as u32));
+                            life.spawn.push(Spawn::new(Kind::Splash, c.at.with_y(0.1)).many(3, 0.3));
+                        }
+                    }
+                }
+                let v_max = if c.state == 1 { 38.0 } else { 17.0 };
+                let v = ((wanted - c.at) * 2.5).clamp_length_max(v_max);
+                c.vel = c.vel.lerp(v, 1.0 - (-4.0 * dt).exp());
+                let step = c.vel * dt;
+                c.at += step;
+                look = Some(c.vel);
+                if let Some(w) = wings.as_mut() {
+                    w.tuck = tuck;
+                }
+            }
+            Kind::Frigate => {
+                // High over the pile, until a bird carries a fish: then after it. A dive or
+                // hard turns shake it; else it takes the fish. Nothing worse.
+                let hunting = life.frigate_hunts && life.carrying && !perched;
+                if hunting && c.state == 0 {
+                    c.state = 1;
+                    c.timer = 0.0;
+                }
+                if c.state == 1 {
+                    c.timer += dt;
+                    let wanted = here - level * 1.5 + Vec3::Y * 0.8;
+                    let v = ((wanted - c.at) * 1.6).clamp_length_max(27.5);
+                    c.vel = c.vel.lerp(v, 1.0 - (-2.5 * dt).exp());
+                    if c.at.distance(here) < 3.2 {
+                        life.carrying = false;
+                        life.events.push(LifeEvent::Stolen);
+                        c.state = 2;
+                    } else if !life.carrying || c.timer > 22.0 || (c.timer > 4.0 && c.at.distance(here) > 60.0) {
+                        life.events.push(LifeEvent::Shaken);
+                        c.state = 2;
+                    }
+                } else {
+                    let a = now * 0.12 + c.phase;
+                    let wanted = life.pile_at + Vec3::new(a.cos() * 60.0, 190.0, a.sin() * 60.0);
+                    let v = ((wanted - c.at) * 0.8).clamp_length_max(18.0);
+                    c.vel = c.vel.lerp(v, 1.0 - (-1.0 * dt).exp());
+                    if c.state == 2 && c.at.y > 150.0 {
+                        c.state = 0;
+                    }
+                }
+                let step = c.vel * dt;
+                c.at += step;
+                look = Some(c.vel);
+            }
+            Kind::Passing => {
+                let step = c.vel * dt;
+                c.at += step;
+                c.at.y = c.home.y + 0.6 * (now * 1.3 + c.phase).sin();
+                look = Some(c.vel);
+                if c.age > 90.0 {
+                    commands.entity(entity).despawn();
+                    continue;
+                }
+            }
+            Kind::FlyingFish => {
+                // The school runs ahead; each fish bursts out, glides a wave's length, and
+                // goes back in
+                let run = c.vel * dt;
+                c.home += run;
+                let hop = ((now + c.phase) / 3.2).fract();
+                let flying = hop < 0.5;
+                let glide = hop / 0.5;
+                let dir = c.vel.normalize_or(Vec3::X);
+                let side = dir.cross(Vec3::Y);
+                let spread = (hash(c.index as u32 * 5 + 1) - 0.5) * 14.0;
+                c.at = c.home + side * spread + dir * (glide * 22.0 - 11.0 + (c.index % 5) as f32 * 2.5) + Vec3::Y * (0.15 + 1.1 * (glide * PI).sin());
+                *visible = if flying { Visibility::Inherited } else { Visibility::Hidden };
+                look = Some(dir + Vec3::Y * (0.5 - glide) * 0.5);
+                if flying && c.index == 0 {
+                    life.schools.push(c.home);
+                }
+                if c.index == 0 && (now * 2.0 + c.phase).fract() < dt * 2.0 && flying {
+                    life.spawn.push(Spawn::new(Kind::Splash, c.at.with_y(0.05)));
+                }
+                if c.age > 240.0 {
+                    commands.entity(entity).despawn();
+                    continue;
+                }
+            }
+            Kind::Dolphin(mode) => {
+                // Porpoising: out in an arc, in, out again
+                let centre = if mode == 1 {
+                    let canoe = &life.canoe;
+                    let h3 = Vec3::new(canoe.heading.x, 0.0, canoe.heading.y);
+                    let s = h3.cross(Vec3::Y);
+                    canoe.position() + h3 * (13.0 + (c.index % 3) as f32 * 4.0) + s * ((c.index as f32 - 2.0) * 3.5)
+                } else {
+                    let a = now * 0.16 + c.phase;
+                    c.home + Vec3::new(a.cos() * 45.0, 0.0, a.sin() * 45.0)
+                };
+                let to = (centre - c.at).with_y(0.0);
+                let v = (to * 1.2).clamp_length_max(if mode == 1 { life.canoe.speed + 5.0 } else { 7.0 });
+                c.vel = c.vel.lerp(v, 1.0 - (-2.0 * dt).exp());
+                let flat = c.vel.with_y(0.0);
+                c.at += flat * dt;
+                c.phase += dt * 2.3;
+                let arc = c.phase.sin();
+                c.at.y = -0.45 + 1.1 * arc.max(-0.2);
+                let dir = flat.normalize_or(Vec3::X);
+                look = Some(dir + Vec3::Y * c.phase.cos() * 0.7);
+                if arc > 0.0 && (c.phase - dt * 2.3).sin() <= 0.0 {
+                    life.spawn.push(Spawn::new(Kind::Splash, c.at.with_y(0.05)).many(2, 0.3));
+                }
+            }
+            Kind::Whale | Kind::Calf => {
+                let calf = c.kind == Kind::Calf;
+                if !calf {
+                    life.whale = Some(c.at.with_y(0.0));
+                }
+                let drift = Vec3::new((now * 0.05 + c.phase).cos(), 0.0, (now * 0.05 + c.phase).sin()) * 0.6;
+                c.home += drift * dt;
+                let mut wanted = c.home + if calf { Vec3::new(7.0, 0.0, 4.0) } else { Vec3::ZERO };
+                wanted.y = if calf { -0.5 } else { -1.5 } + 0.35 * (now * 0.5 + c.phase).sin();
+                let mut pitch = 0.05 * (now * 0.5 + c.phase).cos();
+                let mut roll = 0.0;
+                c.timer -= dt;
+                // The breath: a bushy blow every so often
+                if c.state == 0 && c.timer < 0.0 {
+                    c.timer = if calf { 9.0 } else { 14.0 } + 6.0 * hash(c.index as u32 + now as u32);
+                    let blow = c.at + Vec3::Y * 1.8;
+                    life.spawn.push(Spawn { vel: Vec3::Y * 5.0, ..Spawn::new(Kind::Splash, blow).many(if calf { 4 } else { 9 }, 0.5) });
+                }
+                if !calf && life.breach && c.state == 0 {
+                    c.state = 1;
+                    c.age = 0.0;
+                    life.breach = false;
+                }
+                if c.state == 1 {
+                    // The breach: two thirds of her out of the sea, turning, and down on her back
+                    let k = c.age / 3.6;
+                    wanted.y = -5.0 + 11.5 * (k * PI).sin();
+                    pitch = 1.15 * (1.0 - k * 1.5).max(-0.2);
+                    roll = k * 2.2;
+                    if k >= 1.0 {
+                        c.state = 2;
+                        c.timer = 40.0;
+                        life.events.push(LifeEvent::Breached);
+                        life.spawn.push(Spawn { vel: Vec3::Y * 9.0, scale: 3.0, ..Spawn::new(Kind::Splash, c.at.with_y(0.3)).many(26, 7.0) });
+                    }
+                    c.at.y = wanted.y;
+                } else if c.state == 2 && c.timer < 0.0 {
+                    c.state = 0;
+                }
+                let to = wanted - c.at;
+                c.at += to * (1.0 - (-0.8 * dt).exp());
+                let dir = drift.normalize_or(Vec3::X);
+                t.rotation = facing(dir) * Quat::from_rotation_x(pitch) * Quat::from_rotation_z(roll);
+            }
+            Kind::Ray => {
+                let a = now * 0.11 + c.phase;
+                let r = 14.0 + 9.0 * (c.phase * 2.0).sin();
+                let next = c.home + Vec3::new(a.cos() * r, 0.0, (a * 1.3).sin() * r);
+                look = Some((next - c.at).with_y(0.0));
+                c.at = next.with_y(-0.75);
+            }
+            Kind::Coconut => {
+                c.at.y = 0.02 + 0.08 * (now * 1.1 + c.phase).sin();
+                life.coconut = Some(c.at);
+                t.rotation = Quat::from_rotation_y(c.phase + now * 0.1) * Quat::from_rotation_x(0.3 * (now * 0.8).sin());
+                if life.coconut_hauled {
+                    life.coconut = None;
+                    commands.entity(entity).despawn();
+                    continue;
+                }
+            }
+            Kind::Log => {
+                c.at.y = 0.05 + 0.12 * (now * 0.7 + c.phase).sin();
+                t.rotation = Quat::from_rotation_y(c.yaw + 0.05 * (now * 0.2).sin()) * Quat::from_rotation_z(0.05 * (now * 0.9).sin());
+                let dir = t.rotation * Vec3::NEG_Z;
+                set_spot(&mut spots, PerchSpot { id: PERCH_LOG, at: c.at + Vec3::Y * (0.45 + PERCH_REST), heading: dir });
+            }
+            Kind::Boil => {
+                c.at = life.pile_at.with_y(0.0);
+                life.boils.push((c.at, c.scale));
+                t.translation = origin.render(c.at);
+                continue;
+            }
+            Kind::Splash => {
+                // A burst of drops: up, out and gone
+                if c.age == dt
+                    && let Some(trail) = trail.as_ref()
+                {
+                    commands.entity(entity).insert((Mesh3d(trail.drop.clone()), MeshMaterial3d(trail.drop_fade[0].clone()), bevy::light::NotShadowCaster));
+                    let h = hash(entity.index_u32() * 3 + 1);
+                    let burst = c.scale.sqrt();
+                    c.vel += Vec3::new((h - 0.5) * 3.0, 2.0 + 3.0 * hash(entity.index_u32() * 5 + 2), (hash(entity.index_u32() * 7) - 0.5) * 3.0) * burst;
+                }
+                c.vel.y -= 9.0 * dt;
+                let step = c.vel * dt;
+                c.at += step;
+                let life_span = 1.1 * c.scale.sqrt();
+                let k = c.age / life_span;
+                t.scale = Vec3::splat((0.12 + 0.5 * k) * c.scale);
+                if let Some(trail) = trail.as_ref() {
+                    let step = ((k * trail.drop_fade.len() as f32) as usize).min(trail.drop_fade.len() - 1);
+                    commands.entity(entity).insert(MeshMaterial3d(trail.drop_fade[step].clone()));
+                }
+                if k >= 1.0 || c.at.y < -0.5 {
+                    commands.entity(entity).despawn();
+                    continue;
+                }
+                t.translation = origin.render(c.at);
+                continue;
+            }
+            Kind::Prop => {
+                t.translation = origin.render(c.at);
+                t.rotation = Quat::from_rotation_y(c.yaw);
+                // The stone platform rises a course at a time
+                if c.scene_is_marae() {
+                    for e in children.iter_descendants(entity) {
+                        if let Ok(name) = names.get(e)
+                            && let Some(n) = name.as_str().strip_prefix("marae_").and_then(|n| n.parse::<i32>().ok())
+                            && let Ok(mut v) = shown.get_mut(e)
+                        {
+                            *v = if n <= life.marae_stage { Visibility::Inherited } else { Visibility::Hidden };
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        t.translation = origin.render(c.at);
+        if let Some(dir) = look
+            && dir.length_squared() > 1e-4
+        {
+            let wanted = facing(dir);
+            t.rotation = t.rotation.slerp(wanted, 1.0 - (-8.0 * dt).exp());
+        }
+    }
+    life.flock = (flock_seen + joined).min(12);
+    if joined > 0 {
+        life.flock_wanted = life.flock_wanted.max(life.flock);
+    }
+}
+
+impl Creature {
+    fn scene_is_marae(&self) -> bool {
+        self.tag == MARAE_TAG
+    }
+}
+
+/// The tag of the epilogue's stone platform (its courses are shown by `Life::marae_stage`).
+pub const MARAE_TAG: u32 = 900;

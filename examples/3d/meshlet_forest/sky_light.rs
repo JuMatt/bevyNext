@@ -28,13 +28,19 @@ const FILTERED_FRAMES: u32 = 30;
 #[derive(Resource, Clone, Default)]
 struct FilteredFrames(Arc<AtomicU32>);
 
+/// Set to have the sky's light filtered again (the sun has moved: the journey's days). It
+/// is kept static again once the filter has run.
+#[derive(Resource, Default)]
+pub struct SkyLightRefresh(pub bool);
+
 pub struct StaticSkyLightPlugin;
 
 impl Plugin for StaticSkyLightPlugin {
     fn build(&self, app: &mut App) {
         let frames = FilteredFrames::default();
         app.insert_resource(frames.clone())
-            .add_systems(Update, keep_sky_light);
+            .init_resource::<SkyLightRefresh>()
+            .add_systems(Update, (refresh_sky_light, keep_sky_light).chain());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.insert_resource(frames).add_systems(
                 Render,
@@ -60,6 +66,26 @@ fn count_filtered_frames(
         .all(|id| cache.get_compute_pipeline(id).is_some());
     if ready && !maps.is_empty() {
         frames.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn refresh_sky_light(
+    mut commands: Commands,
+    mut refresh: ResMut<SkyLightRefresh>,
+    frames: Res<FilteredFrames>,
+    cameras: Query<(Entity, &EnvironmentMapLight), (With<Camera3d>, Without<AtmosphereEnvironmentMapLight>)>,
+) {
+    if !refresh.0 {
+        return;
+    }
+    for (entity, kept) in &cameras {
+        refresh.0 = false;
+        frames.0.store(0, Ordering::Relaxed);
+        commands.entity(entity).insert(AtmosphereEnvironmentMapLight {
+            size: UVec2::splat(64),
+            intensity: kept.intensity,
+            ..default()
+        });
     }
 }
 

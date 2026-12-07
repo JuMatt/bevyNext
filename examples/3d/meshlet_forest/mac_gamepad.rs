@@ -32,6 +32,8 @@ pub struct PadState {
     pub menu: bool,
     /// Triangle on a DualSense (top face button).
     pub y: bool,
+    /// Square on a DualSense (left face button).
+    pub x: bool,
 }
 
 fn value(element: *mut AnyObject) -> f32 {
@@ -94,6 +96,7 @@ pub fn poll() -> Option<(PadState, String)> {
             let button_b: *mut AnyObject = msg_send![&*pad, buttonB];
             let button_menu: *mut AnyObject = msg_send![&*pad, buttonMenu];
             let button_y: *mut AnyObject = msg_send![&*pad, buttonY];
+            let button_x: *mut AnyObject = msg_send![&*pad, buttonX];
             let l2: *mut AnyObject = msg_send![&*pad, leftTrigger];
             let r2: *mut AnyObject = msg_send![&*pad, rightTrigger];
             let l1: *mut AnyObject = msg_send![&*pad, leftShoulder];
@@ -121,6 +124,7 @@ pub fn poll() -> Option<(PadState, String)> {
                     b: pressed(button_b),
                     menu: pressed(button_menu),
                     y: pressed(button_y),
+                    x: pressed(button_x),
                 },
                 name,
             ));

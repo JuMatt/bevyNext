@@ -943,6 +943,8 @@ fn main() {
         .init_resource::<origin::MapOrigin>()
         .init_resource::<tahiti::SandMarks>()
         .add_systems(PostUpdate, tahiti::apply_sand_marks.after(tahiti::apply_origin))
+        .init_resource::<tahiti::SunBake>()
+        .add_systems(Update, tahiti::rebake_sun)
         .init_resource::<bevy::render::globals::WorldOrigin>()
         .add_message::<origin::OriginShifted>()
         .add_systems(
@@ -2738,9 +2740,17 @@ fn run_sweep(
     mut meshes: ResMut<Assets<Mesh>>,
     mut meshlets: ResMut<Assets<MeshletMesh>>,
     mut exit: MessageWriter<AppExit>,
+    upscaled: Option<Res<metalfx::MetalFxImages>>,
 ) {
     let (Some(Phase::Ready), Some(tree)) = (phase.as_deref(), tree) else {
         return;
+    };
+    // `STILL_IMAGE=1`: the still is read from the upscaled image and not from the window (which
+    // is black while the screen is locked or the window covered). It has no interface on it.
+    let still = || match upscaled.as_ref().filter(|_| env_or("STILL_IMAGE", 0u8) != 0) {
+        // (2: the image before the upscale, which is drawn whether or not the window is)
+        Some(images) => Screenshot::image(if env_or("STILL_IMAGE", 0u8) == 2 { images.input.clone() } else { images.output.clone() }),
+        None => Screenshot::primary_window(),
     };
 
     if config.fly {
@@ -2783,7 +2793,7 @@ fn run_sweep(
             if elapsed > config.warmup_secs && sweep.frame_ms.is_empty() {
                 sweep.frame_ms.push(0.0);
                 commands
-                    .spawn(Screenshot::primary_window())
+                    .spawn(still())
                     .observe(save_to_disk(path.clone()));
             } else if elapsed > config.warmup_secs {
                 // Frame times after the still, reported on exit
@@ -2797,7 +2807,7 @@ fn run_sweep(
                         info!("STREAM_LOG: still {extra:03}");
                     }
                     commands
-                        .spawn(Screenshot::primary_window())
+                        .spawn(still())
                         .observe(save_to_disk(numbered));
                 }
             }
@@ -2866,7 +2876,7 @@ fn run_sweep(
         && let Some(prefix) = &config.screenshot
     {
         commands
-            .spawn(Screenshot::primary_window())
+            .spawn(still())
             .observe(save_to_disk(format!("{prefix}_{}.png", sweep.stage)));
     }
     sweep.frame_ms.push(time.delta_secs() * 1000.0);

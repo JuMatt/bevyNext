@@ -723,6 +723,10 @@ const KNOWN_PASSES: &[(&str, f64, f64, f32)] = &[
     ("Hava'e channel", -17.85820, -149.25196, 380.0),
     // and the bay inside it, deep and dark in front of the village
     ("Hava'e bay", -17.85600, -149.25100, 520.0),
+    // Moorea: the Tareu pass into Opunohu Bay, which the journey's canoe is led through
+    ("Tareu outer", -17.4790, -149.8530, 320.0),
+    ("Tareu", -17.4830, -149.8530, 320.0),
+    ("Tareu inner", -17.4880, -149.8525, 380.0),
 ];
 
 /// 0 to 1 per cell: where `height.r32` was edited away from `height_orig.r32` (if present),
@@ -1492,6 +1496,62 @@ impl MaterialExtension for TerrainExtension {
     fn fragment_shader() -> ShaderRef {
         "shaders/trade_wind_terrain_fragment.wesl".into()
     }
+}
+
+/// The lighting bakes redone for a sun that has moved (the journey's days): ask by setting
+/// `wanted` (the direction towards the sun, map axes). Baked on a worker thread, a few
+/// seconds, then written into the images the terrain and the trees already hold.
+#[derive(Resource, Default)]
+pub struct SunBake {
+    pub wanted: Option<Vec3>,
+    baked: Option<Vec3>,
+    task: Option<Task<(Vec3, Vec<u8>, Vec<u8>)>>,
+}
+
+impl SunBake {
+    /// The sun the bakes in use were made for, once one was made here.
+    pub fn baked(&self) -> Option<Vec3> {
+        self.baked
+    }
+}
+
+pub fn rebake_sun(mut state: ResMut<SunBake>, island: Option<Res<Island>>, bake: Option<Res<TreeBake>>, mut images: ResMut<Assets<Image>>) {
+    let (Some(island), Some(bake)) = (island, bake) else {
+        return;
+    };
+    if let Some(task) = state.task.as_mut() {
+        if let Some((sun, ground, bounce)) = block_on(future::poll_once(task)) {
+            if let Some(mut image) = images.get_mut(&bake.bake) {
+                image.data = Some(ground);
+            }
+            if let Some(mut image) = images.get_mut(&bake.bounce) {
+                image.data = Some(bounce);
+            }
+            state.baked = Some(sun);
+            state.task = None;
+        }
+        return;
+    }
+    let Some(wanted) = state.wanted else {
+        return;
+    };
+    // (not for a sun under the horizon, nor for one that has moved less than 5 degrees)
+    if wanted.y < 0.02 || state.baked.is_some_and(|b| b.dot(wanted) > 0.9962) {
+        return;
+    }
+    let dem = island.dem.clone();
+    state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+        let bake_image = lighting_bake(&dem, wanted);
+        let sun_on_water: Vec<u8> = bake_image.data.as_deref().unwrap_or_default().chunks(4).map(|t| t[2]).collect();
+        let mut bounce_image = bounce_bake(&dem, &bake_image, wanted);
+        let canopy = canopy_sun(&dem, wanted, &sun_on_water);
+        if let Some(data) = bounce_image.data.as_mut() {
+            for (texel, c) in data.chunks_mut(4).zip(&canopy) {
+                texel[3] = *c;
+            }
+        }
+        (wanted, bake_image.data.unwrap_or_default(), bounce_image.data.unwrap_or_default())
+    }));
 }
 
 /// The island's streaming state.

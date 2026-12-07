@@ -1,0 +1,2178 @@
+//! The journey: the story mode (`docs/trade_wind/journey.md`, after the design "Trade Wind —
+//! The Tern and the Canoe"). A white tern leads a lost voyaging canoe to land: a prologue, six
+//! chapters of one day each, an epilogue. No words but the chapter cards, no fail state.
+//!
+//! This file holds the journey's state, its clock and sky, and the chapters: each a list of
+//! beats, each beat a few lines that say what is in the world, what the bird must do, and what
+//! follows. The air is in `journey_air.rs`, everything alive in `journey_life.rs`.
+
+use super::journey_air::{self as airs, AirEnv, GustFront, Thermal};
+use super::journey_life::{self as life, CanoeMode, Kind, Life, LifeEvent, Sails, Spawn};
+use super::{Air, Bird, CameraCue, Controls, Flight, Hud, Mode, Perch, PerchSpot, PerchSpots, Screen};
+use crate::origin::MapOrigin;
+use crate::{env_or, tahiti};
+use bevy::prelude::*;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Ids of the story's own perches (the canoe's and the log's are `journey_life`'s).
+const PERCH_ROOST: u32 = 10;
+const PERCH_BRANCH: u32 = 11;
+const PERCH_LEDGE: u32 = 12;
+const PERCH_SUMMIT: u32 = 13;
+const PERCH_NEST: u32 = 14;
+
+const NAMES: [&str; 8] = [
+    "",
+    "I   THE EMPTY SEA",
+    "II   THE BIRD PILE",
+    "III   THE GREEN ISLAND",
+    "IV   THE CROSSING",
+    "V   THE MOUNTAIN THAT MAKES THE CLOUDS",
+    "VI   THE PASS",
+    "",
+];
+
+static SAVED: AtomicUsize = AtomicUsize::new(usize::MAX);
+static DEBUG: Mutex<String> = Mutex::new(String::new());
+
+fn save_path() -> std::path::PathBuf {
+    let root = std::env::var("BEVY_ASSET_ROOT").unwrap_or_else(|_| ".".into());
+    std::path::PathBuf::from(root).join("assets/trade_wind/cache/journey.save")
+}
+
+/// The chapter the journey was left in (0: not begun, or finished).
+pub fn saved_chapter() -> usize {
+    let cached = SAVED.load(Ordering::Relaxed);
+    if cached != usize::MAX {
+        return cached;
+    }
+    let read = std::fs::read_to_string(save_path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    SAVED.store(read, Ordering::Relaxed);
+    read
+}
+
+fn save(chapter: usize) {
+    SAVED.store(chapter, Ordering::Relaxed);
+    let _ = std::fs::write(save_path(), chapter.to_string());
+}
+
+pub fn forget_save() {
+    save(0);
+}
+
+pub fn debug_hud() -> bool {
+    env_or("JOURNEY_HUD", 0u8) != 0
+}
+
+pub fn debug_line() -> String {
+    DEBUG.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// Asks for the journey to begin (or go on from its saved chapter): inserted by the menu's
+/// flight start, taken by [`begin`].
+#[derive(Resource)]
+pub struct Begin;
+
+/// Where the bird should be going: what the look button points at, and what the test
+/// autopilot flies to.
+#[derive(Clone, Copy, Default)]
+pub struct Objective {
+    pub at: Vec3,
+    pub radius: f32,
+    /// Press skim-or-perch there.
+    pub act: bool,
+    /// Call there.
+    pub call: bool,
+    /// Circle it instead of holding course through it.
+    pub circle: bool,
+    /// Nothing to fly to: stay perched.
+    pub stay: bool,
+}
+
+/// The sky of the moment: what the weather system brings the world to.
+#[derive(Clone, Copy)]
+pub struct Sky {
+    /// How far one sees, metres (haze, rain, cloud).
+    pub visibility: f32,
+    pub fog: Vec3,
+    /// The cumulus layer: its coverage threshold (lower is more cloud; 1.1 none) and base.
+    pub cover: f32,
+    pub cloud_base: f32,
+    /// 0 to 1: the storm's gloom, on top of the hour's own light.
+    pub dark: f32,
+    pub rain: f32,
+    /// The tower of cloud over Tahiti.
+    pub tower: bool,
+    /// A floor of cloud at this altitude (seen from above it), if any.
+    pub floor: Option<f32>,
+    /// The squall's wall: a point on its foot and the way it moves (map x, z).
+    pub wall: Option<(Vec2, Vec2)>,
+}
+
+impl Sky {
+    fn fair() -> Self {
+        Self { visibility: 110_000.0, fog: Vec3::new(0.62, 0.74, 0.86), cover: 1.0, cloud_base: 1300.0, dark: 0.0, rain: 0.0, tower: false, floor: None, wall: None }
+    }
+}
+
+#[derive(Resource)]
+pub struct Journey {
+    pub chapter: usize,
+    pub beat: usize,
+    /// Seconds in the beat, and four counters a beat may use, cleared when it changes.
+    pub t: f32,
+    pub acc: [f32; 4],
+    first: bool,
+    /// The hour of the day, and the hour the beat brings it to.
+    pub clock: f32,
+    pub clock_to: f32,
+    fade: f32,
+    fade_to: f32,
+    change: Option<(usize, usize)>,
+    settle: f32,
+    card: Option<(String, f32)>,
+    title: f32,
+    prompt: Option<(&'static str, f32)>,
+    seen: u32,
+    pub objective: Objective,
+    pub env: AirEnv,
+    pub sky: Sky,
+    sky_now: Sky,
+    reveal: Option<(Vec3, f32)>,
+    lightning: f32,
+    places: Option<Places>,
+    speed: f32,
+    auto: bool,
+    log: bool,
+    /// Signs found for the crew in chapter 1: the fish, the coconut, the cloud.
+    signs: [bool; 3],
+    flock_goal: usize,
+}
+
+impl Default for Journey {
+    fn default() -> Self {
+        Self {
+            chapter: 0,
+            beat: 0,
+            t: 0.0,
+            acc: [0.0; 4],
+            first: true,
+            clock: 12.0,
+            clock_to: 12.0,
+            fade: 1.0,
+            fade_to: 0.0,
+            change: None,
+            settle: 0.0,
+            card: None,
+            title: 0.0,
+            prompt: None,
+            seen: 0,
+            objective: Objective::default(),
+            env: AirEnv::default(),
+            sky: Sky::fair(),
+            sky_now: Sky::fair(),
+            reveal: None,
+            lightning: 0.0,
+            places: None,
+            speed: env_or("JOURNEY_SPEED", 1.0_f32).max(0.1),
+            auto: env_or("JOURNEY_AUTO", 0u8) != 0,
+            log: env_or("JOURNEY_LOG", 0u8) != 0,
+            signs: [false; 3],
+            flock_goal: 0,
+        }
+    }
+}
+
+/// The places of the story, found on the map once (`Dem::world_at` of their latitude and
+/// longitude, then the ground looked at for a beach, a summit, a ledge).
+struct Places {
+    maiao_beach: Vec3,
+    maiao_roost: Vec3,
+    sea_start: Vec2,
+    pile: Vec2,
+    moorea_off: Vec2,
+    pass_out: Vec2,
+    pass_mid: Vec2,
+    pass_in: Vec2,
+    bay: Vec2,
+    bay_branch: Vec3,
+    rotui_face: Vec3,
+    rotui_top: Vec3,
+    thermal: Vec2,
+    ridge: Vec3,
+    whales: Vec2,
+    camp: Vec3,
+    camp_roost: Vec3,
+    moorea_east: Vec2,
+    tahiti_west: Vec2,
+    ledge: Vec3,
+    valley: Vec<Vec3>,
+    falls: Vec3,
+    summit: Vec3,
+    iti_ridge: Vec<Vec3>,
+    te_pari: Vec2,
+    lead: Vec<Vec2>,
+    havae: [Vec2; 4],
+    landing: Vec3,
+    nest_tree: Vec3,
+    village: Vec3,
+    tahiti_top: Vec3,
+}
+
+/// The highest ground within `reach` of `p`.
+fn peak_near(dem: &tahiti::Dem, p: Vec2, reach: f32) -> Vec3 {
+    let mut top = Vec3::new(p.x, dem.ground(p.x, p.y), p.y);
+    let n = (reach / 25.0) as i32;
+    for j in -n..=n {
+        for i in -n..=n {
+            let q = p + Vec2::new(i as f32, j as f32) * 25.0;
+            let h = dem.ground(q.x, q.y);
+            if h > top.y {
+                top = Vec3::new(q.x, h, q.y);
+            }
+        }
+    }
+    top
+}
+
+/// The beach nearest to `p`: sand a metre or so above the sea.
+fn beach_near(dem: &tahiti::Dem, p: Vec2, reach: f32) -> Vec3 {
+    let mut best = (f32::MAX, Vec3::new(p.x, dem.ground(p.x, p.y).max(0.5), p.y));
+    let n = (reach / 12.0) as i32;
+    for j in -n..=n {
+        for i in -n..=n {
+            let q = p + Vec2::new(i as f32, j as f32) * 12.0;
+            let g = dem.ground(q.x, q.y);
+            if (0.7..2.2).contains(&g) && dem.sand(q.x, q.y) > 0.6 {
+                let d = q.distance(p);
+                if d < best.0 {
+                    best = (d, Vec3::new(q.x, g, q.y));
+                }
+            }
+        }
+    }
+    best.1
+}
+
+/// A treetop near `p` to roost on: the canopy's top there.
+fn treetop_near(dem: &tahiti::Dem, p: Vec2, reach: f32) -> Vec3 {
+    let mut best = (0.0, Vec3::new(p.x, dem.ground(p.x, p.y) + 2.0, p.y));
+    let n = (reach / 20.0) as i32;
+    for j in -n..=n {
+        for i in -n..=n {
+            let q = p + Vec2::new(i as f32, j as f32) * 20.0;
+            let cover = dem.forest_cover(q.x, q.y);
+            let score = cover - q.distance(p) / reach * 0.5;
+            if dem.ground(q.x, q.y) > 1.0 && score > best.0 {
+                best = (score, Vec3::new(q.x, dem.ground(q.x, q.y) + 24.0 * cover * 0.85 + 1.6, q.y));
+            }
+        }
+    }
+    best.1
+}
+
+impl Places {
+    fn find(dem: &tahiti::Dem) -> Self {
+        let at = |lat: f64, lon: f64| dem.world_at(lat, lon);
+        let maiao = at(-17.655, -150.630);
+        let maiao_beach = beach_near(dem, maiao + Vec2::new(-1500.0, 0.0), 2500.0);
+        let pass_out = at(-17.4760, -149.8530);
+        let pass_in = at(-17.4900, -149.8525);
+        let bay = at(-17.5040, -149.8520);
+        let rotui_top = peak_near(dem, at(-17.5075, -149.838), 900.0);
+        let wind_to = Vec2::new(-0.94, -0.34);
+        let face = rotui_top.xz() - wind_to * 650.0;
+        let ridge = peak_near(dem, at(-17.553, -149.822), 1500.0);
+        let camp = beach_near(dem, at(-17.5165, -149.851), 1500.0);
+        // Tahiti: a ledge on the west coast, steep and near the sea
+        let coast = at(-17.605, -149.622);
+        let mut ledge = (0.0f32, Vec3::new(coast.x, dem.ground(coast.x, coast.y).max(2.0), coast.y));
+        for j in -60..=60 {
+            for i in -60..=60 {
+                let q = coast + Vec2::new(i as f32, j as f32) * 25.0;
+                let g = dem.ground(q.x, q.y);
+                let inland = dem.inland_distance(q.x, q.y);
+                if (12.0..90.0).contains(&g) && (15.0..260.0).contains(&inland) {
+                    let score = dem.slope(q.x, q.y) - q.distance(coast) / 6000.0;
+                    if score > ledge.0 {
+                        ledge = (score, Vec3::new(q.x, g, q.y));
+                    }
+                }
+            }
+        }
+        // The valley of chapter 5: the river that reaches the sea nearest the Punaruu's mouth,
+        // from its mouth inland
+        let mouth = at(-17.6355, -149.6105);
+        let river = dem
+            .rivers
+            .rivers
+            .iter()
+            .filter(|r| r.points.len() > 120 && r.points.last().is_some_and(|p| p.level < 2.0))
+            .min_by(|a, b| a.points.last().unwrap().xz.distance(mouth).total_cmp(&b.points.last().unwrap().xz.distance(mouth)));
+        let mut valley = Vec::new();
+        let mut falls = None;
+        if let Some(river) = river {
+            let pts: Vec<_> = river.points.iter().rev().collect();
+            for (k, p) in pts.iter().enumerate() {
+                if k % 60 == 0 {
+                    valley.push(Vec3::new(p.xz.x, p.level, p.xz.y));
+                }
+                if p.plunge > 20.0 && falls.is_none() && k > pts.len() / 3 {
+                    falls = Some(Vec3::new(p.xz.x, p.level, p.xz.y));
+                }
+            }
+        }
+        if valley.len() < 3 {
+            valley = (0..6).map(|k| { let q = mouth + Vec2::new(900.0 * k as f32, 0.0); Vec3::new(q.x, dem.ground(q.x, q.y).max(0.0), q.y) }).collect();
+        }
+        let falls = falls.unwrap_or(valley[valley.len() * 3 / 4]);
+        let summit = peak_near(dem, at(-17.6233, -149.495), 3500.0);
+        let taravao = at(-17.735, -149.300);
+        let iti = peak_near(dem, at(-17.810, -149.225), 2500.0);
+        let landing = beach_near(dem, at(-17.8525, -149.2495), 900.0);
+        // The tree of the last chapter: on the first rise behind the landing
+        let inland = (landing.xz() - at(-17.8600, -149.2526)).normalize_or(Vec2::NEG_Y);
+        let rise = landing.xz() + inland * 160.0;
+        let nest_tree = Vec3::new(rise.x, dem.ground(rise.x, rise.y), rise.y);
+        let green = landing.xz() + inland * 70.0;
+        Self {
+            maiao_beach,
+            maiao_roost: treetop_near(dem, maiao_beach.xz() + (maiao - maiao_beach.xz()).normalize_or(Vec2::X) * 150.0, 400.0),
+            sea_start: maiao + Vec2::new(-46_000.0, 3000.0),
+            pile: maiao + Vec2::new(-9000.0, 1500.0),
+            moorea_off: pass_out + Vec2::new(-2600.0, -3000.0),
+            pass_out,
+            pass_mid: at(-17.4830, -149.8530),
+            pass_in,
+            bay,
+            bay_branch: treetop_near(dem, at(-17.5060, -149.8580), 500.0),
+            rotui_face: Vec3::new(face.x, dem.ground(face.x, face.y) + 60.0, face.y),
+            rotui_top,
+            thermal: at(-17.535, -149.835),
+            ridge,
+            whales: at(-17.535, -149.742),
+            camp,
+            camp_roost: treetop_near(dem, camp.xz() + Vec2::new(0.0, 120.0), 400.0),
+            moorea_east: at(-17.53, -149.735),
+            tahiti_west: at(-17.603, -149.640),
+            ledge: ledge.1,
+            valley,
+            falls,
+            summit,
+            iti_ridge: vec![
+                Vec3::new(taravao.x, 420.0, taravao.y),
+                iti + Vec3::Y * 150.0,
+            ],
+            te_pari: at(-17.8930, -149.1800),
+            lead: vec![at(-17.8990, -149.2050), at(-17.8930, -149.2330), at(-17.8760, -149.2560)],
+            havae: [at(-17.8680, -149.2552), at(-17.86235, -149.25367), at(-17.85983, -149.25263), at(-17.85600, -149.25100)],
+            landing,
+            nest_tree,
+            village: Vec3::new(green.x, dem.ground(green.x, green.y), green.y),
+            tahiti_top: summit,
+        }
+    }
+}
+
+pub struct JourneyPlugin;
+
+fn active(flight: Res<Flight>) -> bool {
+    flight.active == Some(Mode::Journey)
+}
+
+impl Plugin for JourneyPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Journey>()
+            .init_resource::<Life>()
+            .add_systems(Startup, life::setup_life)
+            .add_systems(
+                Update,
+                (begin, life::canoe, air, auto_controls)
+                    .chain()
+                    .after(super::read_controls)
+                    .before(super::fly)
+                    .run_if(in_state(Screen::Playing))
+                    .run_if(active),
+            )
+            .add_systems(
+                Update,
+                (auto_steer, life::verbs, life::creatures, story, life::spawner, life::wings, life::glints, cues)
+                    .chain()
+                    .after(super::fly)
+                    .before(super::chase_camera)
+                    .run_if(in_state(Screen::Playing))
+                    .run_if(active),
+            )
+            .add_systems(Update, (weather, interface).after(super::chase_camera).run_if(in_state(Screen::Playing)).run_if(active))
+            .add_systems(OnExit(Screen::Playing), leave)
+            .add_systems(Update, restore);
+    }
+}
+
+/// Leaving the flight (the menu): the world goes back to how the other modes expect it.
+fn leave(mut cue: ResMut<CameraCue>) {
+    *cue = CameraCue::default();
+}
+
+/// The world as the other modes have it, kept from before the journey touched it.
+#[derive(Resource)]
+struct Before {
+    sun: Transform,
+    illuminance: f32,
+    cover: f32,
+    cloud_base: f32,
+}
+
+/// When the flight is no longer the journey (its credits are over, or free flight was chosen
+/// from the menu): its canoe, creatures and weather go, and the sun is put back.
+fn restore(
+    mut commands: Commands,
+    flight: Res<Flight>,
+    before: Option<Res<Before>>,
+    mut was: Local<bool>,
+    mut life: ResMut<Life>,
+    mut spots: ResMut<PerchSpots>,
+    mut config: ResMut<crate::Config>,
+    mut lights: Query<(&mut Transform, &mut DirectionalLight), Without<Camera3d>>,
+    cameras: Query<Entity, With<Camera3d>>,
+    mut bake: ResMut<tahiti::SunBake>,
+    mut refresh: ResMut<crate::sky_light::SkyLightRefresh>,
+    mut clouds: ResMut<Assets<crate::CloudMaterial>>,
+    creatures: Query<Entity, Or<(With<life::Creature>, With<life::CanoeParts>)>>,
+    mut extras: Query<&mut Visibility, Or<(With<Rain>, With<Tower>, With<CloudFloor>, With<SquallWall>)>>,
+) {
+    let on = flight.active == Some(Mode::Journey);
+    if on || !*was {
+        *was = on;
+        return;
+    }
+    *was = false;
+    for e in &creatures {
+        commands.entity(e).despawn();
+    }
+    *life = Life::default();
+    spots.0.clear();
+    for mut v in &mut extras {
+        *v = Visibility::Hidden;
+    }
+    for camera in &cameras {
+        commands.entity(camera).remove::<DistanceFog>();
+    }
+    let Some(before) = before else {
+        return;
+    };
+    for (mut t, mut sun) in &mut lights {
+        *t = before.sun;
+        sun.illuminance = before.illuminance;
+    }
+    let towards = before.sun.rotation * Vec3::Z;
+    config.cloud_base = before.cloud_base;
+    let ids: Vec<_> = clouds.ids().collect();
+    for id in ids {
+        if let Some(mut material) = clouds.get_mut(id) {
+            material.params.x = before.cover;
+            material.sun = towards.extend(material.sun.w);
+            material.slab.x = before.cloud_base;
+        }
+    }
+    bake.wanted = Some(towards);
+    refresh.0 = true;
+}
+
+/// Starts the journey: finds its places, and opens the chapter it was left in (or the one
+/// `JOURNEY=chapter[,beat]` names).
+fn begin(mut commands: Commands, wanted: Option<Res<Begin>>, mut j: ResMut<Journey>, island: Option<Res<tahiti::Island>>) {
+    if wanted.is_none() {
+        return;
+    }
+    let Some(island) = island else {
+        return;
+    };
+    commands.remove_resource::<Begin>();
+    if j.places.is_none() {
+        j.places = Some(Places::find(&island.dem));
+    }
+    let asked: Vec<usize> = std::env::var("JOURNEY").ok().map(|s| s.split(',').filter_map(|p| p.trim().parse().ok()).collect()).unwrap_or_default();
+    let chapter = asked.first().copied().unwrap_or_else(saved_chapter).min(7);
+    let beat = asked.get(1).copied().unwrap_or(0);
+    j.fade = 1.0;
+    j.fade_to = 1.0;
+    j.change = Some((chapter, beat));
+    j.settle = 0.0;
+}
+
+/// The air at the bird, for the flight model.
+fn air(time: Res<Time>, j: Res<Journey>, island: Option<Res<tahiti::Island>>, origin: Res<MapOrigin>, mut air: ResMut<Air>, mut life: ResMut<Life>, birds: Query<&Transform, With<Bird>>) {
+    let Ok(t) = birds.single() else {
+        return;
+    };
+    let here = origin.map(t.translation);
+    let dem = island.as_ref().map(|i| &*i.dem);
+    air.lift = airs::lift_at(dem, &j.env, here);
+    air.wind = airs::push_at(&j.env, here, time.elapsed_secs());
+    air.sink = 1.0 + 0.3 * j.env.rain;
+    life.marked = airs::marked_lift(&j.env, here, 400.0);
+}
+
+/// `JOURNEY_AUTO=1`: presses what the objective needs pressed.
+fn auto_controls(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut controls: ResMut<Controls>, birds: Query<(&Bird, &Transform)>, mut wait: Local<f32>) {
+    if !j.auto || j.fade > 0.5 {
+        return;
+    }
+    let Ok((bird, t)) = birds.single() else {
+        return;
+    };
+    *wait -= time.delta_secs();
+    let here = origin.map(t.translation);
+    let o = j.objective;
+    let close = here.distance(o.at) < o.radius.max(20.0);
+    match bird.perch {
+        Perch::Resting { since, .. } => {
+            if !o.stay && since > 1.5 && !(o.act && close) {
+                controls.trigger = 1.0;
+            }
+        }
+        Perch::Flying => {
+            if o.act && close && *wait < 0.0 {
+                controls.act = true;
+                *wait = 1.5;
+            }
+        }
+        _ => {}
+    }
+    if o.call && close && *wait < 0.0 {
+        controls.call = true;
+        *wait = 2.5;
+    }
+}
+
+/// `JOURNEY_AUTO=1`: flies the bird to the objective (by hand of God: it turns and climbs
+/// as needed, to check the chapters can be played through, not to play them well).
+fn auto_steer(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut birds: Query<(&mut Bird, &mut Transform)>) {
+    if !j.auto || j.fade > 0.5 {
+        return;
+    }
+    let Ok((mut bird, mut t)) = birds.single_mut() else {
+        return;
+    };
+    if !matches!(bird.perch, Perch::Flying) {
+        return;
+    }
+    let dt = time.delta_secs().min(0.05);
+    let o = j.objective;
+    if o.stay {
+        return;
+    }
+    let mut target = origin.render(o.at);
+    if o.circle {
+        let a = time.elapsed_secs() * 0.5;
+        target += Vec3::new(a.cos(), 0.0, a.sin()) * o.radius.max(25.0) * 0.6;
+    }
+    let to = target - t.translation;
+    let flat = to.with_y(0.0);
+    let wanted = flat.normalize_or(*t.forward());
+    let now = t.forward().with_y(0.0).normalize_or(wanted);
+    let turned = now.lerp(wanted, (2.2 * dt).min(1.0)).normalize_or(wanted);
+    // (level, nose to the target's height when near)
+    let pitch = (to.y / flat.length().max(30.0)).clamp(-0.5, 0.5);
+    t.look_to(Vec3::new(turned.x, pitch, turned.z).normalize(), Vec3::Y);
+    let climb = (to.y).clamp(-25.0, 25.0) * (1.5 * dt).min(1.0) * j.speed.min(3.0);
+    t.translation.y += climb;
+    bird.speed = bird.speed.max(26.0);
+    let extra = *t.forward() * bird.speed * (j.speed - 1.0).max(0.0) * dt;
+    if flat.length() > 60.0 {
+        t.translation += extra;
+    }
+}
+
+/// Where the camera's cues point.
+fn cues(time: Res<Time>, mut j: ResMut<Journey>, origin: Res<MapOrigin>, life: Res<Life>, mut cue: ResMut<CameraCue>) {
+    let dt = time.delta_secs();
+    // The look button: the goal, or the canoe when there is none
+    let goal = if j.objective.stay && life.canoe.shown { life.canoe.position() + Vec3::Y * 4.0 } else { j.objective.at };
+    cue.goal = Some(origin.render(goal));
+    // `JOURNEY_CAM=canoe[,distance]`: the camera stands off the canoe (to look at it)
+    if let Ok(text) = std::env::var("JOURNEY_CAM") {
+        let far: f32 = text.split(',').nth(1).and_then(|v| v.parse().ok()).unwrap_or(16.0);
+        let at = origin.render(life.canoe.position());
+        cue.fixed = Some((at + Vec3::new(far * 0.8, far * 0.35, far * 0.7), at + Vec3::Y * 3.0));
+    }
+    cue.reveal = None;
+    if let Some((point, left)) = j.reveal {
+        let share = (left.min(1.5) / 1.5).min(1.0);
+        cue.reveal = Some((origin.render(point), share));
+        j.reveal = if left - dt > 0.0 { Some((point, left - dt)) } else { None };
+    }
+}
+
+/// What a chapter's beat sees and can change.
+struct Ctx<'a> {
+    j: &'a mut Journey,
+    life: &'a mut Life,
+    p: &'a Places,
+    dem: &'a tahiti::Dem,
+    spots: &'a mut PerchSpots,
+    air: &'a mut Air,
+    cue: &'a mut CameraCue,
+    here: Vec3,
+    forward: Vec3,
+    flying: bool,
+    resting: bool,
+    hold: Option<u32>,
+    dt: f32,
+    events: Vec<LifeEvent>,
+    place: Option<Place>,
+}
+
+enum Place {
+    Air(Vec3, Vec3),
+    Perch(u32),
+}
+
+impl Ctx<'_> {
+    fn next(&mut self) {
+        self.j.beat += 1;
+        self.j.t = 0.0;
+        self.j.acc = [0.0; 4];
+        self.j.first = true;
+        if self.j.log {
+            info!("Journey: chapter {} beat {} at {:.0} s.", self.j.chapter, self.j.beat, 0.0);
+        }
+    }
+    /// True the first time a beat runs.
+    fn first(&mut self) -> bool {
+        std::mem::replace(&mut self.j.first, false)
+    }
+    fn near(&self, p: Vec3, r: f32) -> bool {
+        self.here.distance(p) < r
+    }
+    fn over(&self, p: Vec2, r: f32) -> bool {
+        self.here.xz().distance(p) < r
+    }
+    fn happened(&self, e: LifeEvent) -> bool {
+        self.events.contains(&e)
+    }
+    fn sea(p: Vec2, y: f32) -> Vec3 {
+        Vec3::new(p.x, y, p.y)
+    }
+    fn go(&mut self, at: Vec3, radius: f32) -> &mut Objective {
+        self.j.objective = Objective { at, radius, ..default() };
+        &mut self.j.objective
+    }
+    /// A first-use prompt: shown once in the journey.
+    fn prompt(&mut self, bit: u32, text: &'static str) {
+        if self.j.seen & (1 << bit) == 0 {
+            self.j.seen |= 1 << bit;
+            self.j.prompt = Some((text, 5.0));
+        }
+    }
+    fn perch(&mut self, id: u32, at: Vec3, heading: Vec3) {
+        let spot = PerchSpot { id, at, heading: heading.with_y(0.0).normalize_or(Vec3::NEG_Z) };
+        match self.spots.0.iter_mut().find(|s| s.id == id) {
+            Some(s) => *s = spot,
+            None => self.spots.0.push(spot),
+        }
+    }
+    fn on(&self, id: u32) -> bool {
+        self.resting && self.hold == Some(id)
+    }
+    fn on_canoe(&self) -> bool {
+        self.resting && self.hold.is_some_and(|h| (life::PERCH_MAST..=life::PERCH_PROW).contains(&h))
+    }
+    /// The day is over: night, and the next chapter.
+    fn finish(&mut self) {
+        if self.j.change.is_none() {
+            self.j.change = Some((self.j.chapter + 1, 0));
+            self.j.fade_to = 1.0;
+        }
+    }
+    fn reveal(&mut self, at: Vec3, seconds: f32) {
+        self.j.reveal = Some((at, seconds));
+    }
+    fn canoe_mast(&self) -> Vec3 {
+        self.life.canoe.position() + Vec3::Y * 9.5
+    }
+    fn flock(&mut self, n: usize) {
+        self.life.flock_wanted = n;
+        self.life.spawn.push(Spawn::new(Kind::Flock, self.here + Vec3::Y * 3.0).many(n, 5.0));
+    }
+}
+
+/// The story: a frame of the chapter under way, and the change from one chapter to the next.
+fn story(
+    time: Res<Time>,
+    mut j: ResMut<Journey>,
+    mut life: ResMut<Life>,
+    island: Option<Res<tahiti::Island>>,
+    origin: Res<MapOrigin>,
+    mut spots: ResMut<PerchSpots>,
+    mut air: ResMut<Air>,
+    mut cue: ResMut<CameraCue>,
+    mut birds: Query<(&mut Bird, &mut Transform)>,
+    mut next: ResMut<NextState<Screen>>,
+    mut flight: ResMut<Flight>,
+) {
+    let (Some(island), Ok((mut bird, mut t))) = (island, birds.single_mut()) else {
+        return;
+    };
+    let Some(places) = j.places.take() else {
+        return;
+    };
+    let real = time.delta_secs().min(0.05);
+    let dt = real * j.speed;
+    let events = std::mem::take(&mut life.events);
+    let mut c = Ctx {
+        j: &mut j,
+        life: &mut life,
+        p: &places,
+        dem: &island.dem,
+        spots: &mut spots,
+        air: &mut air,
+        cue: &mut cue,
+        here: origin.map(t.translation),
+        forward: *t.forward(),
+        flying: matches!(bird.perch, Perch::Flying),
+        resting: matches!(bird.perch, Perch::Resting { since, .. } if since > 0.6),
+        hold: bird.hold,
+        dt,
+        events,
+        place: None,
+    };
+    // Between chapters: black, the new one set up, a moment for the world to stream in, then light
+    c.j.fade += (c.j.fade_to - c.j.fade).clamp(-real / 1.6, real / 1.2);
+    if let Some((chapter, beat)) = c.j.change {
+        if c.j.fade >= 0.999 {
+            if chapter > 7 {
+                // The credits are over: back to the menu, the journey told
+                save(0);
+                c.j.places = None;
+                c.j.change = None;
+                flight.active = None;
+                next.set(Screen::Menu);
+                j.places = Some(places);
+                return;
+            }
+            c.j.change = None;
+            c.j.chapter = chapter;
+            c.j.beat = 0;
+            c.j.t = 0.0;
+            c.j.acc = [0.0; 4];
+            c.j.first = true;
+            c.j.settle = 2.5;
+            c.j.reveal = None;
+            c.cue.fixed = None;
+            if (1..=6).contains(&chapter) {
+                save(chapter);
+            }
+            enter(&mut c, chapter);
+            c.j.beat = beat;
+            c.j.clock = c.j.clock_to;
+            c.j.sky_now = c.j.sky;
+            if c.j.log {
+                info!("Journey: chapter {chapter} begins.");
+            }
+        }
+    } else if c.j.settle > 0.0 {
+        c.j.settle -= real;
+        if c.j.settle <= 0.0 {
+            c.j.fade_to = 0.0;
+            if !NAMES[c.j.chapter].is_empty() {
+                c.j.card = Some((NAMES[c.j.chapter].to_string(), 5.0));
+            }
+        }
+    } else {
+        c.j.t += dt;
+        match c.j.chapter {
+            0 => prologue(&mut c),
+            1 => empty_sea(&mut c),
+            2 => bird_pile(&mut c),
+            3 => green_island(&mut c),
+            4 => crossing(&mut c),
+            5 => mountain(&mut c),
+            6 => the_pass(&mut c),
+            _ => epilogue(&mut c),
+        }
+    }
+    // The clock goes to the beat's hour, slowly enough to watch the light change
+    let step = (c.j.clock_to - c.j.clock).clamp(-dt / 30.0, dt / 30.0);
+    c.j.clock += step;
+    if let Ok(mut line) = DEBUG.lock() {
+        *line = format!(
+            "chapter {} beat {} t {:.0}  clock {:.1}  stamina {:.0}  lift {:+.1}  flock {}/{}  canoe {:.0} m",
+            c.j.chapter,
+            c.j.beat,
+            c.j.t,
+            c.j.clock,
+            c.air.stamina,
+            c.air.lift,
+            c.life.flock,
+            c.life.flock_wanted,
+            c.life.canoe.position().distance(c.here)
+        );
+    }
+    // The bird put where the chapter starts
+    match c.place.take() {
+        Some(Place::Air(at, heading)) => {
+            t.translation = origin.render(at);
+            t.look_to(heading.normalize_or(Vec3::NEG_Z), Vec3::Y);
+            *bird = Bird::new(22.0, 0.0);
+        }
+        Some(Place::Perch(id)) => {
+            *bird = Bird::new(0.0, 0.0);
+            bird.hold = Some(id);
+            bird.fold = 1.0;
+            bird.legs = 2.0;
+            let spot = c.spots.0.iter().find(|s| s.id == id).copied();
+            let heading = spot.map_or(Vec3::NEG_Z, |s| s.heading);
+            if let Some(s) = spot {
+                t.translation = origin.render(s.at);
+            }
+            bird.perch = Perch::Resting { heading, since: 5.0, turn: 0.0 };
+        }
+        None => {}
+    }
+    j.places = Some(places);
+}
+
+/// Sets a chapter up: what is cleared, where the canoe and the bird are, the hour and the sky.
+fn enter(c: &mut Ctx, chapter: usize) {
+    c.life.clear = true;
+    c.life.spawn.clear();
+    c.life.flock_wanted = 0;
+    c.life.roost = false;
+    c.spots.0.retain(|s| s.id < 10);
+    c.j.sky = Sky::fair();
+    c.j.env = airs::trade(9.0);
+    c.air.stamina = 100.0;
+    let p = c.p;
+    let east = Vec2::new(1.0, 0.0);
+    match chapter {
+        0 => {
+            // Night, the storm's last hour, far out at sea
+            c.j.clock_to = 4.6;
+            c.j.sky = Sky { visibility: 500.0, fog: Vec3::new(0.02, 0.025, 0.03), cover: 0.3, dark: 1.0, rain: 1.0, ..Sky::fair() };
+            c.j.env = AirEnv { rain: 1.0, gusts: 5.0, ..airs::trade(14.0) };
+            c.life.canoe.place(p.sea_start + east * 2400.0, east);
+            c.life.canoe.shown = false;
+            c.place = Some(Place::Air(Ctx::sea(p.sea_start, 30.0), Vec3::X));
+        }
+        1 => {
+            c.j.clock_to = 7.5;
+            c.j.sky = Sky { visibility: 9000.0, fog: Vec3::new(0.5, 0.54, 0.58), cover: 0.35, ..Sky::fair() };
+            if !c.life.canoe.shown || c.life.canoe.at.distance(p.sea_start) > 20_000.0 {
+                c.life.canoe.place(p.sea_start + east * 2400.0, east);
+            }
+            c.life.canoe.sails = Sails::Full;
+            let from = c.life.canoe.at;
+            c.life.canoe.sail(&[from + east * 30_000.0]);
+            c.place = Some(Place::Perch(life::PERCH_MAST));
+            c.j.signs = [false; 3];
+        }
+        2 => {
+            c.j.clock_to = 6.4;
+            c.j.sky = Sky { cover: 0.62, cloud_base: 900.0, tower: true, ..Sky::fair() };
+            c.life.canoe.place(p.pile + Vec2::new(-7000.0, 600.0), east);
+            c.life.canoe.mode = CanoeMode::Hold;
+            c.life.pile_at = Ctx::sea(p.pile, 0.0);
+            c.place = Some(Place::Perch(life::PERCH_MAST));
+        }
+        3 => {
+            c.j.clock_to = 5.9;
+            c.j.sky = Sky { cover: 0.95, tower: true, ..Sky::fair() };
+            c.life.canoe.place(p.moorea_off, (p.pass_out - p.moorea_off).normalize());
+            c.life.canoe.mode = CanoeMode::Hold;
+            c.place = Some(Place::Perch(life::PERCH_MAST));
+            c.j.flock_goal = 3;
+        }
+        4 => {
+            c.j.clock_to = 8.0;
+            c.j.sky = Sky { tower: true, ..Sky::fair() };
+            c.j.env = AirEnv { waves: true, ..airs::trade(3.0) };
+            let to = (p.tahiti_west - p.moorea_east).normalize();
+            c.life.canoe.place(p.moorea_east, to);
+            c.life.canoe.sail(&[p.tahiti_west]);
+            c.place = Some(Place::Perch(life::PERCH_MAST));
+            c.j.flock_goal = 12;
+        }
+        5 => {
+            c.j.clock_to = 6.3;
+            c.j.sky = Sky { visibility: 7000.0, fog: Vec3::new(0.55, 0.58, 0.6), cover: 0.2, cloud_base: 950.0, ..Sky::fair() };
+            c.life.canoe.shown = false;
+            let seaward = (p.tahiti_west - p.ledge.xz()).normalize_or(Vec2::NEG_X);
+            c.perch(PERCH_LEDGE, p.ledge + Vec3::Y * 0.1, Vec3::new(seaward.x, 0.0, seaward.y));
+            c.place = Some(Place::Perch(PERCH_LEDGE));
+        }
+        6 => {
+            c.j.clock_to = 15.6;
+            c.j.sky = Sky { floor: Some(1500.0), cover: 1.1, ..Sky::fair() };
+            c.life.canoe.place(p.te_pari, Vec2::new(-1.0, 0.0));
+            c.life.canoe.mode = CanoeMode::Hold;
+            c.life.canoe.sails = Sails::Storm;
+            let out = (Ctx::sea(p.te_pari, 0.0) - p.summit).with_y(0.0).normalize_or(Vec3::X);
+            c.perch(PERCH_SUMMIT, p.summit + Vec3::Y * 0.1, out);
+            c.place = Some(Place::Perch(PERCH_SUMMIT));
+            c.j.flock_goal = 12;
+        }
+        _ => {
+            c.j.clock_to = 7.0;
+            c.life.canoe.shown = false;
+            let out = (p.landing - p.nest_tree).with_y(0.0).normalize_or(Vec3::X);
+            c.perch(PERCH_NEST, p.nest_tree + Vec3::Y * 5.2, out);
+            c.place = Some(Place::Perch(PERCH_NEST));
+        }
+    }
+}
+
+/// The prologue: lightning over black water, then a grey dawn, no land, no strength left, and
+/// a sail.
+fn prologue(c: &mut Ctx) {
+    let p = c.p;
+    match c.j.beat {
+        0 => {
+            c.air.stamina = c.air.stamina.min(35.0);
+            c.go(Ctx::sea(p.sea_start + Vec2::X * 2400.0, 12.0), 100.0);
+            // Three flashes, each nearer
+            for (k, at) in [4.0f32, 9.0, 13.5].into_iter().enumerate() {
+                if c.j.t >= at && c.j.acc[0] < k as f32 + 0.5 {
+                    c.j.acc[0] = k as f32 + 1.0;
+                    c.j.lightning = 1.0;
+                }
+            }
+            if c.j.t > 18.0 {
+                c.next();
+            }
+        }
+        1 => {
+            // Dawn: grey, the rain gone, and far ahead the only upright thing in the world
+            if c.first() {
+                c.j.clock = 6.2;
+                c.j.clock_to = 7.0;
+                c.j.sky = Sky { visibility: 8000.0, fog: Vec3::new(0.45, 0.48, 0.52), cover: 0.3, ..Sky::fair() };
+                c.j.env = airs::trade(9.0);
+                c.life.canoe.shown = true;
+                let from = c.life.canoe.at;
+                c.life.canoe.sail(&[from + Vec2::X * 30_000.0]);
+                c.life.canoe.mode = CanoeMode::Hold;
+                c.air.stamina = 14.0;
+            }
+            let mast = c.canoe_mast();
+            c.go(mast, 70.0).act = true;
+            if c.j.t > 6.0 {
+                c.prompt(0, "RIGHT TRIGGER   FLAP");
+            }
+            if c.near(mast, 160.0) {
+                c.prompt(1, "SQUARE   PERCH");
+            }
+            if c.on_canoe() {
+                c.j.title = 7.0;
+                c.next();
+            }
+        }
+        _ => {
+            c.j.objective.stay = true;
+            if c.j.t > 8.0 {
+                c.finish();
+            }
+        }
+    }
+}
+
+/// Chapter 1: an ocean with nothing in it, and three signs to find for the crew.
+fn empty_sea(c: &mut Ctx) {
+    let east = Vec3::X;
+    let ahead = c.life.canoe.position() + east * 900.0;
+    match c.j.beat {
+        0 => {
+            // Leave the mast
+            c.go(ahead + Vec3::Y * 40.0, 150.0);
+            if c.flying && c.here.distance(c.life.canoe.position()) > 260.0 {
+                c.next();
+            }
+        }
+        1 => {
+            // The swells: low along them, height held for nothing
+            c.go(ahead + Vec3::Y * 8.0 + east * 600.0, 150.0);
+            if c.flying && c.air.lift > 1.0 && c.here.y < 17.0 {
+                c.j.acc[0] += c.dt;
+            }
+            if c.j.acc[0] > 22.0 || c.j.t > 150.0 {
+                c.next();
+            }
+        }
+        2 => {
+            // Flying fish burst from a wave ahead: the first fish
+            if c.first() {
+                let at = c.here.with_y(0.0) + c.forward.with_y(0.0).normalize_or(east) * 220.0;
+                c.life.spawn.push(Spawn::new(Kind::FlyingFish, at).many(14, 9.0).going(east * 7.0));
+                c.j.acc[1] = 1.0;
+            }
+            let school = c.life.schools.first().copied().unwrap_or(c.here + east * 100.0);
+            c.go(school.with_y(2.5), 22.0).act = true;
+            if c.over(school.xz(), 60.0) {
+                c.prompt(2, "SQUARE   SKIM");
+            }
+            if c.happened(LifeEvent::Caught) {
+                c.j.signs[0] = true;
+                c.life.carrying = false;
+                c.next();
+            }
+            // (they do not get away for good: a new school if this one is lost)
+            if c.j.t > 60.0 * c.j.acc[1] {
+                c.j.acc[1] += 1.0;
+                let at = c.here.with_y(0.0) + c.forward.with_y(0.0).normalize_or(east) * 200.0;
+                c.life.spawn.push(Spawn::new(Kind::FlyingFish, at).many(14, 9.0).going(east * 6.0));
+            }
+        }
+        3 => {
+            // A coconut adrift: circle it, and the canoe comes for it
+            if c.first() {
+                let at = c.life.canoe.position() + east * 700.0 + Vec3::Z * 380.0;
+                c.life.spawn.push(Spawn::new(Kind::Coconut, at.with_y(0.0)));
+                c.j.acc[1] = at.x;
+                c.j.acc[2] = at.z;
+            }
+            let nut = c.life.coconut.unwrap_or(Vec3::new(c.j.acc[1], 0.0, c.j.acc[2]));
+            let o = c.go(nut + Vec3::Y * 14.0, 60.0);
+            o.circle = true;
+            if c.over(nut.xz(), 90.0) && c.here.y < 60.0 {
+                c.j.acc[0] += c.dt;
+            }
+            if c.j.acc[0] > 7.0 && c.life.canoe.mode != CanoeMode::To(nut.xz()) {
+                c.life.canoe.mode = CanoeMode::To(nut.xz());
+                c.life.canoe.attention = 10.0;
+            }
+            if matches!(c.life.canoe.mode, CanoeMode::To(_)) && c.life.canoe.at.distance(nut.xz()) < 14.0 {
+                c.life.coconut_hauled = true;
+                c.j.signs[1] = true;
+                let from = c.life.canoe.at;
+                c.life.canoe.sail(&[from + Vec2::X * 30_000.0]);
+                c.next();
+            }
+        }
+        4 => {
+            // Dark seabirds, low and fast, all one way: land is somewhere
+            if c.first() {
+                let at = c.here + Vec3::new(-700.0, 0.0, 160.0);
+                c.life.spawn.push(Spawn::new(Kind::Passing, at.with_y(5.0)).many(11, 26.0).going(east * 31.0));
+            }
+            c.go(ahead + Vec3::Y * 60.0, 200.0);
+            if c.j.t > 26.0 {
+                c.next();
+            }
+        }
+        5 => {
+            // Noon: the haze lifts, and a tower of cloud stands on the eastern horizon
+            if c.first() {
+                c.j.clock_to = 12.2;
+                c.j.sky = Sky { tower: true, cover: 0.85, ..Sky::fair() };
+            }
+            c.go(ahead + Vec3::Y * 80.0, 200.0);
+            if c.j.t > 24.0 && c.j.acc[0] == 0.0 {
+                c.j.acc[0] = 1.0;
+                let tower = c.p.tahiti_top + Vec3::Y * 3500.0;
+                c.reveal(tower, 8.0);
+                c.j.signs[2] = true;
+            }
+            if c.j.t > 40.0 {
+                c.next();
+            }
+        }
+        _ => {
+            // Dusk: back to the mast
+            if c.first() {
+                c.j.clock_to = 17.9;
+            }
+            let mast = c.canoe_mast();
+            c.go(mast, 70.0).act = true;
+            if c.on_canoe() && c.j.t > 6.0 {
+                c.finish();
+            }
+        }
+    }
+}
+
+/// Chapter 2: company, the call, and the first land.
+fn bird_pile(c: &mut Ctx) {
+    let p = c.p;
+    let pile = c.life.pile_at;
+    match c.j.beat {
+        0 => {
+            // A lone seabird overhead, outbound: morning birds come from land. Back along its line
+            if c.first() {
+                let at = c.life.canoe.position() + Vec3::new(900.0, 45.0, 60.0);
+                c.life.spawn.push(Spawn::new(Kind::Passing, at).going(Vec3::new(-17.0, 0.0, -1.0)));
+                c.life.canoe.mode = CanoeMode::Follow;
+                // The pile: terns, boobies and noddies over a boil of fish
+                c.life.spawn.push(Spawn::new(Kind::Boil, pile).many(1, 70.0));
+                c.life.spawn.push(Spawn::new(Kind::Pile(0), pile + Vec3::Y * 30.0).many(60, 60.0));
+                c.life.spawn.push(Spawn::new(Kind::Pile(1), pile + Vec3::Y * 30.0).many(34, 60.0));
+                c.life.spawn.push(Spawn::new(Kind::Pile(2), pile + Vec3::Y * 20.0).many(46, 60.0));
+                c.life.spawn.push(Spawn::new(Kind::Frigate, pile + Vec3::Y * 190.0));
+            }
+            c.go(pile + Vec3::Y * 60.0, 400.0);
+            if c.over(pile.xz(), 2500.0) {
+                c.next();
+            }
+        }
+        1 => {
+            // The pile on the horizon; the approach
+            c.go(pile + Vec3::Y * 25.0, 150.0);
+            if c.over(pile.xz(), 220.0) {
+                c.next();
+            }
+        }
+        2 => {
+            // Inside the pile: skim among the diving birds
+            c.go(pile + Vec3::Y * 2.5, 60.0).act = true;
+            if c.happened(LifeEvent::Caught) {
+                c.life.carrying = false;
+                c.next();
+            }
+        }
+        3 => {
+            // The first call: white birds answer and fall in behind
+            if c.first() {
+                c.life.spawn.push(Spawn::new(Kind::Wild, pile + Vec3::new(60.0, 22.0, 30.0)).many(5, 25.0));
+            }
+            let o = c.go(pile + Vec3::new(60.0, 22.0, 30.0), 120.0);
+            o.call = true;
+            o.circle = true;
+            if c.j.t > 3.0 {
+                c.prompt(3, "CROSS   CALL");
+            }
+            if c.life.flock >= 3 {
+                c.next();
+            }
+        }
+        4 => {
+            // The frigatebird: it wants the fish. Dive and jink, or lose it. Nothing worse
+            if c.first() {
+                c.life.frigate_hunts = true;
+            }
+            c.go(pile + Vec3::Y * 2.5, 60.0).act = true;
+            if c.happened(LifeEvent::Stolen) || c.happened(LifeEvent::Shaken) || c.j.t > 80.0 {
+                c.life.frigate_hunts = false;
+                c.life.carrying = false;
+                c.next();
+            }
+        }
+        5 => {
+            // Dolphins along the school's edge; the flock circles under a small cloud: the
+            // first climb on air the birds have marked
+            if c.first() {
+                c.life.spawn.push(Spawn::new(Kind::Dolphin(0), pile + Vec3::new(-90.0, 0.0, 40.0)).many(6, 20.0));
+                let at = pile.xz() + Vec2::new(420.0, -260.0);
+                c.j.env.thermals.push(Thermal { at, radius: 130.0, strength: 3.2, bottom: 5.0, top: 480.0 });
+                c.j.acc[1] = at.x;
+                c.j.acc[2] = at.y;
+            }
+            let o = c.go(Vec3::new(c.j.acc[1], 300.0, c.j.acc[2]), 110.0);
+            o.circle = true;
+            if c.here.y > 260.0 || c.j.t > 150.0 {
+                c.next();
+            }
+        }
+        6 => {
+            // Late afternoon: the whole pile lifts and streams east. Follow it
+            if c.first() {
+                c.j.clock_to = 16.6;
+                c.j.env.thermals.clear();
+            }
+            let to = (p.maiao_beach.xz() + Vec2::new(-1500.0, 0.0) - pile.xz()).normalize_or(Vec2::X);
+            if pile.xz().distance(p.maiao_beach.xz()) > 1700.0 {
+                // (it does not leave the player behind)
+                let pace = if c.over(pile.xz(), 900.0) { 30.0 } else { 6.0 };
+                c.life.pile_at += Vec3::new(to.x, 0.0, to.y) * pace * c.dt;
+            }
+            c.go(pile + Vec3::Y * 50.0, 300.0);
+            if pile.xz().distance(p.maiao_beach.xz()) < 1800.0 && c.over(pile.xz(), 1200.0) {
+                c.next();
+            }
+        }
+        _ => {
+            // Landfall at dusk: a low wooded hill behind its ring of pale water. Roost in a tree
+            if c.first() {
+                c.j.clock_to = 17.8;
+                c.life.canoe.mode = CanoeMode::To(p.maiao_beach.xz() + (c.life.canoe.at - p.maiao_beach.xz()).normalize_or(Vec2::NEG_X) * 260.0);
+                let inland = (p.maiao_roost - p.maiao_beach).with_y(0.0);
+                c.perch(PERCH_ROOST, p.maiao_roost, -inland);
+            }
+            c.go(p.maiao_roost, 80.0).act = true;
+            if c.on(PERCH_ROOST) && c.j.t > 5.0 {
+                c.finish();
+            }
+        }
+    }
+}
+
+/// Chapter 3: Moorea. Plenty, and climbing on rising air.
+fn green_island(c: &mut Ctx) {
+    let p = c.p;
+    match c.j.beat {
+        0 => {
+            // Dawn approach from the north-west; the flock lifts off the mast
+            if c.first() {
+                c.flock(c.j.flock_goal);
+                c.life.spawn.push(Spawn::new(Kind::Dolphin(1), c.life.canoe.position()).many(5, 8.0));
+            }
+            c.go(Ctx::sea(p.pass_out, 30.0), 300.0);
+            if c.flying && c.over(p.pass_out, 600.0) {
+                c.next();
+            }
+        }
+        1 => {
+            // The pass into Opunohu Bay: fly ahead down the dark-blue channel between the
+            // breakers; the canoe follows the line
+            if c.first() {
+                c.life.canoe.sail(&[p.pass_out, p.pass_mid, p.pass_in, p.bay]);
+            }
+            c.go(Ctx::sea(p.bay, 12.0), 200.0);
+            if c.life.canoe.arrived() || (c.over(p.bay, 250.0) && c.j.t > 120.0) {
+                c.life.canoe.mode = CanoeMode::Hold;
+                c.life.canoe.sails = Sails::Down;
+                c.next();
+            }
+        }
+        2 => {
+            // The bay: rays over the sand, and the first landing in forest, on a branch
+            // above the water
+            if c.first() {
+                c.life.spawn.push(Spawn::new(Kind::Ray, Ctx::sea(p.bay, -0.7)).many(7, 120.0));
+                c.life.spawn.push(Spawn::new(Kind::Dolphin(0), Ctx::sea(p.pass_in, 0.0)).many(8, 30.0));
+                let to_water = (Ctx::sea(p.bay, 0.0) - p.bay_branch).with_y(0.0);
+                c.perch(PERCH_BRANCH, p.bay_branch, to_water);
+            }
+            c.go(p.bay_branch, 80.0).act = true;
+            if c.on(PERCH_BRANCH) && c.j.t > 4.0 {
+                c.next();
+            }
+        }
+        3 => {
+            // Ridge lift: the trade wind strikes Mount Rotui. Up its windward face without
+            // a wingbeat
+            if c.first() {
+                c.j.clock_to = 9.3;
+            }
+            let high = c.here.y > p.rotui_top.y - 120.0;
+            if high {
+                c.go(p.rotui_top + Vec3::Y * 40.0, 150.0);
+            } else {
+                c.go(p.rotui_face.with_y(c.here.y + 60.0), 200.0).circle = true;
+            }
+            if c.near(p.rotui_top + Vec3::Y * 30.0, 260.0) {
+                c.next();
+            }
+        }
+        4 => {
+            // Thermals: late morning, cumulus over the valley head. Five more birds on the way
+            if c.first() {
+                c.j.clock_to = 11.4;
+                c.j.sky.cover = 0.72;
+                c.j.sky.cloud_base = 1450.0;
+                c.j.env.thermals.push(Thermal { at: p.thermal, radius: 260.0, strength: 4.2, bottom: 150.0, top: 1420.0 });
+                c.life.spawn.push(Spawn::new(Kind::Wild, Ctx::sea(p.thermal, 700.0)).many(5, 60.0));
+            }
+            let o = c.go(Ctx::sea(p.thermal, 1250.0), 200.0);
+            o.circle = true;
+            o.call = true;
+            if c.here.y > p.ridge.y + 20.0 || c.here.y > 1230.0 {
+                c.next();
+            }
+        }
+        5 => {
+            // The high ridge: the channel opens below, and beyond it Tahiti, its top lost in
+            // the tower of cloud
+            c.go(p.ridge + Vec3::Y * 60.0, 220.0);
+            if c.near(p.ridge + Vec3::Y * 60.0, 420.0) {
+                c.j.acc[0] += c.dt;
+                if c.j.acc[1] == 0.0 {
+                    c.j.acc[1] = 1.0;
+                    c.reveal(c.p.tahiti_top + Vec3::Y * 800.0, 9.0);
+                }
+            }
+            if c.j.acc[0] > 10.0 {
+                c.next();
+            }
+        }
+        6 => {
+            // Humpbacks at the reef edge: a mother and calf. Dive to them
+            if c.first() {
+                c.j.clock_to = 15.5;
+                c.life.spawn.push(Spawn::new(Kind::Whale, Ctx::sea(p.whales, -1.5)));
+                c.life.spawn.push(Spawn { scale: 0.36, ..Spawn::new(Kind::Calf, Ctx::sea(p.whales, -0.5)) });
+            }
+            let whale = c.life.whale.unwrap_or(Ctx::sea(p.whales, 0.0));
+            c.go(whale + Vec3::Y * 14.0, 120.0);
+            if c.near(whale, 170.0) && c.j.acc[0] == 0.0 {
+                c.j.acc[0] = 1.0;
+                c.life.breach = true;
+            }
+            if c.happened(LifeEvent::Breached) {
+                c.j.acc[1] = c.j.t;
+            }
+            if c.j.acc[1] > 0.0 && c.j.t > c.j.acc[1] + 8.0 {
+                c.next();
+            }
+        }
+        _ => {
+            // Dusk: the crew camps on the beach. Roost above them
+            if c.first() {
+                c.j.clock_to = 17.8;
+                c.life.canoe.mode = CanoeMode::To(p.camp.xz() + (p.bay - p.camp.xz()).normalize_or(Vec2::NEG_Y) * 40.0);
+                c.perch(PERCH_ROOST, p.camp_roost, (p.camp - p.camp_roost).with_y(0.0));
+            }
+            c.go(p.camp_roost, 80.0).act = true;
+            if c.on(PERCH_ROOST) && c.j.t > 5.0 {
+                c.finish();
+            }
+        }
+    }
+}
+
+/// Chapter 4: the channel, and everything taken away.
+fn crossing(c: &mut Ctx) {
+    let p = c.p;
+    let course = (p.tahiti_west - p.moorea_east).normalize();
+    let line = |d: f32| Ctx::sea(p.moorea_east + course * d, 0.0);
+    match c.j.beat {
+        0 => {
+            // Departure with the full flock and dolphins at the bow: the best flying so far
+            if c.first() {
+                c.flock(c.j.flock_goal);
+                c.life.spawn.push(Spawn::new(Kind::Dolphin(1), c.life.canoe.position()).many(6, 8.0));
+            }
+            c.go(line(5200.0) + Vec3::Y * 60.0, 400.0);
+            if c.over(line(5000.0).xz(), 900.0) || (c.here.xz() - p.moorea_east).dot(course) > 4600.0 {
+                c.next();
+            }
+        }
+        1 => {
+            // The squall line: a dark wall to the north, a white line at its foot. The wind
+            // backs, and the gust front throws the bird upward
+            if c.first() {
+                let from = c.here.xz() + Vec2::new(0.0, -4200.0);
+                c.j.sky.wall = Some((from, Vec2::Y));
+                c.j.env = AirEnv { wind_to: Vec2::Y, wind_speed: 12.0, waves: true, gust: Some(GustFront { at: from, towards: Vec2::Y }), ..default() };
+            }
+            // The wall comes on
+            if let Some((at, dir)) = c.j.sky.wall.as_mut() {
+                // (faster than she flies: it cannot be outrun)
+                *at += *dir * 42.0 * c.dt;
+                let at = *at;
+                if let Some(g) = c.j.env.gust.as_mut() {
+                    g.at = at + Vec2::Y * 900.0;
+                }
+            }
+            let wall = c.j.sky.wall.map_or(c.here.xz(), |w| w.0);
+            let _ = course;
+            if c.j.acc[1] == 0.0 {
+                c.j.acc[1] = c.here.x;
+                c.j.acc[2] = c.here.z;
+            }
+            c.go(Vec3::new(c.j.acc[1], 380.0, c.j.acc[2]), 300.0).circle = true;
+            if wall.y > c.here.z - 150.0 {
+                c.next();
+            }
+        }
+        2 => {
+            // The wall hits: rain, gusts, the world down to a few hundred metres. The flock
+            // peels away one bird at a time. The call still works; nothing answers
+            if c.first() {
+                c.j.sky = Sky { visibility: 330.0, fog: Vec3::new(0.2, 0.24, 0.24), cover: 0.2, dark: 0.55, rain: 1.0, tower: false, ..Sky::fair() };
+                c.j.env = AirEnv { wind_to: Vec2::new(0.25, 0.97), wind_speed: 13.0, drift: 0.35, waves: true, rain: 1.0, gusts: 6.0, ..default() };
+                c.life.canoe.sails = Sails::Storm;
+                c.j.clock_to = 13.0;
+            }
+            c.j.acc[0] += c.dt;
+            if c.j.acc[0] > 3.4 && c.life.flock_wanted > 0 {
+                c.j.acc[0] = 0.0;
+                c.life.flock_wanted -= 1;
+            }
+            c.go(c.life.canoe.position() + Vec3::Y * 15.0, 120.0);
+            if c.life.flock_wanted == 0 && c.j.t > 30.0 {
+                c.next();
+            }
+        }
+        3 => {
+            // Losing the canoe: three flashes show the sail, each further off
+            if c.first() {
+                c.life.canoe.mode = CanoeMode::Hold;
+                c.j.clock_to = 16.5;
+            }
+            for (k, (at, far)) in [(3.0f32, 260.0f32), (9.0, 620.0), (15.0, 1150.0)].into_iter().enumerate() {
+                if c.j.t >= at && c.j.acc[0] < k as f32 + 0.5 {
+                    c.j.acc[0] = k as f32 + 1.0;
+                    c.j.lightning = 1.0;
+                    let away = Vec2::new(-0.5, 0.86);
+                    c.life.canoe.at = c.here.xz() + away * far;
+                    c.life.canoe.shown = true;
+                    c.reveal(c.life.canoe.position() + Vec3::Y * 4.0, 2.2);
+                }
+            }
+            c.go(c.here + Vec3::new(course.x, 0.0, course.y) * 400.0, 100.0);
+            if c.j.t > 21.0 {
+                c.life.canoe.shown = false;
+                c.next();
+            }
+        }
+        4 => {
+            // Alone. Low in the troughs, where the wind is weaker. A drifting trunk: one rest
+            if c.first() {
+                let at = c.here.with_y(0.0) + Vec3::new(course.x, 0.0, course.y) * 520.0;
+                c.life.spawn.push(Spawn { yaw: 0.7, ..Spawn::new(Kind::Log, at) });
+                c.j.acc[1] = at.x;
+                c.j.acc[2] = at.z;
+                c.j.env.drift = 0.6;
+            }
+            // (the wind carries her east whatever she does: the chapter cannot be failed)
+            c.j.env.wind_to = Vec2::new(course.x, course.y);
+            let log = Vec3::new(c.j.acc[1], 0.6, c.j.acc[2]);
+            if c.j.acc[0] == 0.0 {
+                c.go(log, 70.0).act = true;
+                if c.on(life::PERCH_LOG) {
+                    c.j.acc[3] += c.dt;
+                }
+                if c.j.acc[3] > 6.0 || c.j.t > 90.0 {
+                    c.j.acc[0] = 1.0;
+                }
+            } else {
+                c.go(Ctx::sea(p.tahiti_west, 8.0), 400.0);
+            }
+            if c.over(p.tahiti_west, 3200.0) || c.j.t > 420.0 {
+                c.next();
+            }
+        }
+        _ => {
+            // Night. Surf, then a black cliff. A ledge. Rain, and no music
+            if c.first() {
+                c.j.clock_to = 19.2;
+                c.j.sky.visibility = 900.0;
+                c.j.sky.rain = 0.6;
+                c.j.env.rain = 0.6;
+                c.j.env.gusts = 3.0;
+                c.j.env.drift = 0.0;
+                let seaward = (p.tahiti_west - p.ledge.xz()).normalize_or(Vec2::NEG_X);
+                c.perch(PERCH_LEDGE, p.ledge + Vec3::Y * 0.1, Vec3::new(seaward.x, 0.0, seaward.y));
+            }
+            c.go(p.ledge, 85.0).act = true;
+            if c.on(PERCH_LEDGE) && c.j.t > 5.0 {
+                c.finish();
+            }
+        }
+    }
+}
+
+/// Chapter 5: alone on the big island, up through the cloud and out above it.
+fn mountain(c: &mut Ctx) {
+    let p = c.p;
+    let base = 950.0;
+    let top = 1500.0;
+    // In the cloud there is only white, and a brighter patch overhead
+    let in_cloud = c.here.y > base && c.here.y < top;
+    if c.j.beat >= 3 {
+        let (visibility, fog) = if in_cloud {
+            (70.0 + 6.0 * (c.here.y - top).abs().min(60.0), Vec3::new(0.82, 0.84, 0.86))
+        } else if c.here.y >= top {
+            (150_000.0, Vec3::new(0.62, 0.74, 0.86))
+        } else {
+            (7000.0, Vec3::new(0.55, 0.58, 0.6))
+        };
+        c.j.sky.visibility = visibility;
+        c.j.sky.fog = fog;
+        c.j.sky.floor = Some(top);
+    }
+    match c.j.beat {
+        0 => {
+            // Dawn on the ledge. Call, and only the echo comes back
+            c.j.objective = Objective { at: c.here, radius: 50.0, call: true, stay: true, ..default() };
+            if c.happened(LifeEvent::Called) {
+                c.j.acc[0] += 1.0;
+            }
+            if (c.j.acc[0] >= 1.0 && c.j.t > 6.0) || c.j.t > 40.0 || !c.resting {
+                c.next();
+            }
+        }
+        1 => {
+            // The valley mouth; inland along the river as the sun warms the slopes
+            if c.first() {
+                c.j.clock_to = 8.4;
+                // The valley wind: rising air all the way up it, strongest under the cloud
+                for v in &p.valley {
+                    c.j.env.thermals.push(Thermal { at: v.xz(), radius: 230.0, strength: 1.8, bottom: v.y, top: base + 30.0 });
+                }
+            }
+            let mouth = p.valley[0];
+            c.go(mouth + Vec3::Y * 60.0, 300.0);
+            if c.over(mouth.xz(), 500.0) {
+                c.next();
+            }
+        }
+        2 => {
+            // Forest birds answer the call, but do not follow. This is their home
+            let k = (c.j.acc[1] as usize + 1).min(p.valley.len() - 1);
+            let at = p.valley[k] + Vec3::Y * 110.0;
+            c.go(at, 260.0).call = true;
+            if c.over(at.xz(), 320.0) {
+                c.j.acc[1] += 1.0;
+            }
+            if c.happened(LifeEvent::Called) && c.dem.forest_cover(c.here.x, c.here.z) > 0.4 && c.j.acc[2] < 3.0 {
+                c.j.acc[2] += 1.0;
+                let canopy = c.dem.ground(c.here.x, c.here.z) + 22.0;
+                c.life.spawn.push(Spawn { scale: 0.55, ..Spawn::new(Kind::ForestBird, Vec3::new(c.here.x, canopy, c.here.z) + c.forward.with_y(0.0) * 40.0).many(6, 25.0) });
+            }
+            if c.over(p.falls.xz(), 900.0) || c.j.acc[1] as usize >= p.valley.len() - 2 {
+                c.next();
+            }
+        }
+        3 => {
+            // The amphitheatre of waterfalls: spray blown upward marks the lift. Spiral up
+            // the wall
+            if c.first() {
+                c.j.clock_to = 10.5;
+                c.j.env.thermals.push(Thermal { at: p.falls.xz(), radius: 260.0, strength: 4.5, bottom: p.falls.y - 40.0, top: top + 260.0 });
+            }
+            let o = c.go(Vec3::new(p.falls.x, base - 20.0, p.falls.z), 200.0);
+            o.circle = true;
+            if c.here.y > base - 30.0 {
+                c.next();
+            }
+        }
+        4 => {
+            // Into the cloud. Toward the brightest patch
+            let o = c.go(Vec3::new(p.falls.x, top + 120.0, p.falls.z), 200.0);
+            o.circle = true;
+            if c.here.y > top + 25.0 {
+                c.next();
+            }
+        }
+        5 => {
+            // Above the cloud: hard light, a floor of cloud to every horizon, a few dark
+            // summits standing out of it like islands
+            if c.first() {
+                c.j.clock_to = 13.0;
+                c.j.sky.cover = 1.1;
+                c.j.env.thermals.push(Thermal { at: p.summit.xz(), radius: 600.0, strength: 3.0, bottom: top - 100.0, top: p.summit.y + 260.0 });
+                c.reveal(p.summit + Vec3::Y * 40.0, 7.0);
+            }
+            c.go(p.summit + Vec3::Y * 80.0, 300.0);
+            if c.over(p.summit.xz(), 700.0) {
+                c.next();
+            }
+        }
+        6 => {
+            // The summit: the highest rock in the game. One by one, white specks rise through
+            // the cloud. Call, and they answer
+            if c.first() {
+                let out = (Ctx::sea(p.te_pari, 0.0) - p.summit).with_y(0.0).normalize_or(Vec3::X);
+                c.perch(PERCH_SUMMIT, p.summit + Vec3::Y * 0.1, out);
+            }
+            let o = c.go(p.summit, 85.0);
+            o.act = true;
+            if c.on(PERCH_SUMMIT) {
+                c.j.objective.stay = true;
+                c.j.objective.call = true;
+                if c.j.acc[0] == 0.0 {
+                    c.j.acc[0] = 1.0;
+                    c.life.flock_wanted = 12;
+                    c.life.spawn.push(Spawn::new(Kind::Rising, p.summit + Vec3::Y * 22.0).many(12, 55.0));
+                }
+                c.j.acc[1] += c.dt;
+            }
+            if c.life.flock >= 8 || c.j.acc[1] > 70.0 {
+                c.next();
+            }
+        }
+        _ => {
+            // A glint far to the south-east: a sail, close under the cliffs at the end of
+            // the island
+            if c.first() {
+                c.reveal(Ctx::sea(p.te_pari, 0.0), 8.0);
+            }
+            c.j.objective.stay = true;
+            if c.j.t > 10.0 {
+                c.finish();
+            }
+        }
+    }
+}
+
+/// Chapter 6: the reward, then one careful job.
+fn the_pass(c: &mut Ctx) {
+    let p = c.p;
+    match c.j.beat {
+        0 => {
+            // The dive off the summit with the whole flock: the fastest the bird ever flies
+            if c.first() {
+                c.flock(c.j.flock_goal);
+            }
+            c.go(p.iti_ridge[0], 900.0);
+            if c.over(p.iti_ridge[0].xz(), 2500.0) {
+                c.next();
+            }
+        }
+        1 => {
+            // The long ridge to Tahiti Iti: kilometres without a wingbeat
+            if c.first() {
+                c.j.sky.floor = None;
+                c.j.sky.cover = 0.9;
+            }
+            c.go(p.iti_ridge[1], 700.0);
+            if c.over(p.iti_ridge[1].xz(), 1500.0) {
+                c.next();
+            }
+        }
+        2 => {
+            // Te Pari: the canoe under the cliffs, its sail torn. Circle the mast; the
+            // navigator stands up
+            let mast = c.canoe_mast();
+            let o = c.go(mast + Vec3::Y * 10.0, 60.0);
+            o.circle = true;
+            o.call = true;
+            if c.near(mast, 110.0) {
+                c.j.acc[0] += c.dt;
+                c.life.canoe.attention = 8.0;
+            }
+            if c.j.acc[0] > 7.0 {
+                c.next();
+            }
+        }
+        3 => {
+            // Lead them west along the cliffs, clear of the swell off the rock. They steer
+            // for the bird; a call tightens their line
+            if c.first() {
+                c.j.clock_to = 16.9;
+                c.life.canoe.sails = Sails::Full;
+                c.life.canoe.mode = CanoeMode::Follow;
+            }
+            let k = (c.j.acc[1] as usize).min(p.lead.len() - 1);
+            c.go(Ctx::sea(p.lead[k], 14.0), 220.0);
+            if c.over(p.lead[k], 350.0) && c.life.canoe.at.distance(p.lead[k]) < 900.0 {
+                c.j.acc[1] += 1.0;
+            }
+            if c.j.acc[1] as usize >= p.lead.len() {
+                c.next();
+            }
+        }
+        4 => {
+            // The pass at Teahupoo: the wave breaks beside the channel. The dark-blue water,
+            // at mast height; the canoe comes through behind
+            if c.first() {
+                c.life.canoe.sail(&p.havae);
+            }
+            // (a line flown high or wide of the channel: the canoe waits outside for a better)
+            let course = &c.life.canoe.course;
+            let off = course.windows(2).map(|w| {
+                let ab = w[1] - w[0];
+                let t = ((c.here.xz() - w[0]).dot(ab) / ab.length_squared().max(1.0)).clamp(0.0, 1.0);
+                c.here.xz().distance(w[0] + ab * t)
+            }).fold(f32::MAX, f32::min);
+            let good = off < 110.0 && c.here.y < 32.0;
+            c.life.canoe.top_speed = if good { 14.0 } else { 0.5 };
+            c.go(Ctx::sea(p.havae[3], 9.0), 150.0);
+            if c.life.canoe.arrived() {
+                c.life.canoe.top_speed = 22.0;
+                c.next();
+            }
+        }
+        5 => {
+            // The lagoon at sunset: the canoe grounds at the valley mouth
+            if c.first() {
+                c.j.clock_to = 17.7;
+                let off = p.landing.xz() + (p.havae[3] - p.landing.xz()).normalize_or(Vec2::Y) * 14.0;
+                c.life.canoe.mode = CanoeMode::To(off);
+                c.life.spawn.push(Spawn::prop("nest_tree", p.nest_tree, 0.0, 1.0, 50));
+                let out = (p.landing - p.nest_tree).with_y(0.0).normalize_or(Vec3::X);
+                c.perch(PERCH_NEST, p.nest_tree + Vec3::Y * 5.2, out);
+            }
+            c.go(p.landing + Vec3::Y * 20.0, 200.0);
+            if c.life.canoe.arrived() || c.j.t > 150.0 {
+                c.life.canoe.mode = CanoeMode::Hold;
+                c.life.canoe.sails = Sails::Down;
+                c.next();
+            }
+        }
+        _ => {
+            // The tree: a bare branch on the slope above them. One of the flock lands beside
+            c.go(p.nest_tree + Vec3::Y * 5.2, 85.0).act = true;
+            if c.on(PERCH_NEST) {
+                c.life.roost = true;
+                c.j.acc[0] += c.dt;
+            }
+            if c.j.acc[0] > 9.0 {
+                c.finish();
+            }
+        }
+    }
+}
+
+/// The epilogue: one branch, and a thousand years.
+fn epilogue(c: &mut Ctx) {
+    let p = c.p;
+    let site = p.village;
+    let towards_sea = (p.landing - p.nest_tree).with_y(0.0).normalize_or(Vec3::X);
+    let side = towards_sea.cross(Vec3::Y);
+    let on_ground = |dem: &tahiti::Dem, q: Vec3| q.with_y(dem.ground(q.x, q.z));
+    // The camera stands by the branch; the stick turns it slowly from the bird to the valley
+    c.j.acc[3] += c.dt * 0.08;
+    let swing = 0.9 * (c.j.acc[3]).sin();
+    let nest = p.nest_tree + Vec3::Y * 5.2;
+    let eye = nest - towards_sea * 2.6 + side * (1.4 + swing) + Vec3::Y * 0.9;
+    let target = nest + towards_sea * (6.0 + 60.0 * (0.5 + 0.5 * swing)) - Vec3::Y * (1.0 + 6.0 * (0.5 + 0.5 * swing));
+    if c.j.beat != 7 {
+        c.cue.fixed = Some((eye - Vec3::new(c.j.acc[2], 0.0, 0.0) * 0.0, target));
+    }
+    c.j.objective.stay = true;
+    // Days and nights go by with each slow turn
+    let stage = 22.0;
+    match c.j.beat {
+        0 => {
+            // The egg, alone on the bare branch
+            if c.first() {
+                c.life.spawn.push(Spawn::prop("nest_tree", p.nest_tree, 0.0, 1.0, 50));
+                c.life.spawn.push(Spawn::prop("egg", nest + side * 0.18 - Vec3::Y * 0.1, 0.3, 1.0, 51));
+                let ashore = p.landing - towards_sea * 6.0;
+                c.life.canoe.place(ashore.xz(), Vec2::new(side.x, side.z));
+                c.life.canoe.beached = Some(ashore.y.max(0.6) + 0.5);
+                c.life.canoe.sails = Sails::Down;
+                c.life.canoe.mode = CanoeMode::Hold;
+                c.j.clock_to = 9.0;
+            }
+            if c.j.t > stage {
+                c.next();
+            }
+        }
+        1 => {
+            // Houses
+            if c.first() {
+                c.j.clock_to = 16.0;
+                for (k, off) in [(0.0, 0.0), (22.0, 9.0), (-19.0, 14.0)].into_iter().enumerate() {
+                    let at = on_ground(c.dem, site + side * off.0 + towards_sea * -off.1);
+                    c.life.spawn.push(Spawn::prop("fare", at, 0.6 + k as f32 * 0.9, 1.0, 60));
+                }
+            }
+            if c.j.t > stage {
+                c.next();
+            }
+        }
+        2 => {
+            // Planted terraces
+            if c.first() {
+                c.j.clock_to = 10.0;
+                for (k, off) in [(38.0, 30.0), (-40.0, 34.0), (6.0, 48.0)].into_iter().enumerate() {
+                    let at = on_ground(c.dem, site + side * off.0 - towards_sea * off.1);
+                    c.life.spawn.push(Spawn::prop("terrace", at, k as f32 * 0.5, 1.0, 61));
+                }
+            }
+            if c.j.t > stage {
+                c.next();
+            }
+        }
+        3 => {
+            // A stone platform, rising course by course
+            if c.first() {
+                c.j.clock_to = 15.0;
+                let at = on_ground(c.dem, site + side * 4.0 + towards_sea * 26.0);
+                c.life.spawn.push(Spawn::prop("marae", at, towards_sea.x.atan2(towards_sea.z), 1.0, life::MARAE_TAG));
+                c.life.marae_stage = 0;
+            }
+            c.life.marae_stage = ((c.j.t / (stage * 1.6) * 5.0) as i32).min(4);
+            if c.j.t > stage * 1.7 {
+                c.next();
+            }
+        }
+        4 => {
+            // More canoes in the lagoon
+            if c.first() {
+                c.j.clock_to = 8.0;
+                for (k, off) in [(60.0, 90.0), (-70.0, 130.0)].into_iter().enumerate() {
+                    let at = (p.landing + towards_sea * off.1 + side * off.0).with_y(0.0);
+                    c.life.spawn.push(Spawn::prop("canoe", at, 1.0 + k as f32 * 2.0, 1.0, 62));
+                }
+            }
+            if c.j.t > stage {
+                c.next();
+            }
+        }
+        5 => {
+            // The chick: hatched, growing
+            if c.first() {
+                c.j.clock_to = 14.0;
+                c.life.drop_tags.push(51);
+                c.life.spawn.push(Spawn::prop("chick", nest + side * 0.2 - Vec3::Y * 0.08, 2.6, 1.6, 52));
+            }
+            if c.j.t > stage {
+                c.next();
+            }
+        }
+        6 => {
+            // One morning it lets go of the branch
+            if c.first() {
+                c.j.clock_to = 7.4;
+                c.life.drop_tags.push(52);
+            }
+            if c.j.t > 3.0 {
+                c.cue.fixed = None;
+                c.place = Some(Place::Air(nest + towards_sea * 2.0 + Vec3::Y * 0.5, towards_sea - Vec3::Y * 0.1));
+                c.next();
+            }
+        }
+        7 => {
+            // Thirty seconds as the chick: its first glide, out over the lagoon
+            c.j.objective = Objective { at: p.landing + towards_sea * 400.0 + Vec3::Y * 12.0, radius: 100.0, ..default() };
+            if c.j.t > 30.0 {
+                c.next();
+            }
+        }
+        8 => {
+            // The years blur. The forest grows back over the platform
+            if c.first() {
+                c.j.clock_to = 16.5;
+                c.life.drop_tags.extend([60, 61, 62]);
+                c.life.canoe.shown = false;
+                c.life.marae_stage = 4;
+                let at = on_ground(c.dem, site + side * 4.0 + towards_sea * 26.0);
+                for (k, off) in [(-9.0, -5.0), (10.0, 4.0), (-3.0, 12.0), (14.0, -11.0), (-15.0, 8.0)].into_iter().enumerate() {
+                    let q = on_ground(c.dem, at + side * off.0 + towards_sea * off.1);
+                    c.life.spawn.push(Spawn::prop("nest_tree", q, k as f32 * 1.3, 0.8 + 0.1 * k as f32, 63));
+                }
+                // A white bird on the same branch
+                c.life.spawn.push(Spawn::prop("tern", nest + side * 0.25, 2.0, 1.0, 64));
+                c.place = Some(Place::Perch(PERCH_NEST));
+            }
+            if c.j.t > stage * 1.5 {
+                c.j.title = 12.0;
+                c.next();
+            }
+        }
+        _ => {
+            if c.j.t > 12.0 {
+                c.finish();
+            }
+        }
+    }
+}
+
+/// The sun of the southern winter at this latitude, for an hour of the day: direction towards
+/// it (map axes: x east, z south) and how much of its light is left (0 at night).
+fn sun_at(clock: f32) -> (Vec3, f32) {
+    let day = (clock - 6.2) / (17.8 - 6.2);
+    let altitude = (49.0_f32.to_radians().sin() * (day * std::f32::consts::PI).sin()).asin();
+    // (it rises east-north-east, stands in the north at noon, sets west-north-west)
+    let azimuth = 66.0_f32.to_radians() * (1.0 - 2.0 * day).clamp(-1.25, 1.25);
+    let altitude = if (0.0..=1.0).contains(&day) { altitude } else { (-0.35 * (if day < 0.0 { -day } else { day - 1.0 }) * 6.0).max(-0.3) };
+    let towards = Vec3::new(azimuth.sin() * altitude.cos(), altitude.sin(), -azimuth.cos() * altitude.cos());
+    let light = ((altitude + 0.04) / 0.1).clamp(0.0, 1.0);
+    (towards, light)
+}
+
+#[derive(Component)]
+struct Rain;
+#[derive(Component)]
+struct Tower;
+#[derive(Component)]
+struct CloudFloor;
+#[derive(Component)]
+struct SquallWall;
+
+/// The hour's sun, the weather's air and the story's clouds, brought to the world.
+fn weather(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut j: ResMut<Journey>,
+    origin: Res<MapOrigin>,
+    mut config: ResMut<crate::Config>,
+    mut lights: Query<(&mut Transform, &mut DirectionalLight), Without<Camera3d>>,
+    cameras: Query<(Entity, &Transform, Option<&DistanceFog>), With<Camera3d>>,
+    mut bake: ResMut<tahiti::SunBake>,
+    mut refresh: ResMut<crate::sky_light::SkyLightRefresh>,
+    mut clouds: ResMut<Assets<crate::CloudMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut extras: Query<(Entity, &mut Transform, &mut Visibility, Option<&Rain>, Option<&Tower>, Option<&CloudFloor>, Option<&SquallWall>), (Without<Camera3d>, Without<DirectionalLight>)>,
+    mut lit_for: Local<Option<Vec3>>,
+    mut made: Local<bool>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    let Ok((camera, eye, fog_now)) = cameras.single() else {
+        return;
+    };
+    // The sky eases to what the story asks
+    let k = 1.0 - (-0.7 * dt * j.speed).exp();
+    let want = j.sky;
+    let now = &mut j.sky_now;
+    // (visibility by its logarithm: from 140 km to 300 m is three decades)
+    now.visibility = (now.visibility.ln() + (want.visibility.ln() - now.visibility.ln()) * k).exp();
+    now.fog = now.fog.lerp(want.fog, k);
+    now.cover += (want.cover - now.cover) * k;
+    now.cloud_base += (want.cloud_base - now.cloud_base) * k;
+    now.dark += (want.dark - now.dark) * k;
+    now.rain += (want.rain - now.rain) * k;
+    now.tower = want.tower;
+    now.floor = want.floor;
+    now.wall = want.wall;
+    let sky = *now;
+    j.lightning = (j.lightning - dt * 2.2).max(0.0);
+    let flash = j.lightning * j.lightning;
+
+    // (how the world was, for when the journey is left)
+    if !*made {
+        if let Some((t, sun)) = lights.iter().next() {
+            let cover = clouds.iter().next().map_or(1.0, |(_, m)| m.params.x);
+            commands.insert_resource(Before { sun: *t, illuminance: sun.illuminance, cover, cloud_base: config.cloud_base });
+        }
+    }
+    // The sun
+    let (towards, light) = sun_at(j.clock);
+    for (mut t, mut sun) in &mut lights {
+        if flash > 0.01 {
+            // (lightning: for a blink the whole sea is lit from above)
+            *t = Transform::default().looking_to(-Vec3::new(0.3, 0.9, 0.2).normalize(), Vec3::Y);
+            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * 0.5 * flash;
+        } else {
+            *t = Transform::default().looking_to(-towards.with_y(towards.y.max(0.012)).normalize(), Vec3::Y);
+            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * light * (1.0 - 0.88 * sky.dark);
+        }
+    }
+    // The bakes and the sky's light follow it, a few degrees at a time
+    if light > 0.0 && j.chapter >= 2 && j.chapter <= 6 {
+        bake.wanted = Some(towards.with_y(towards.y.max(0.03)).normalize());
+    }
+    let moved = lit_for.is_none_or(|l| l.dot(towards) < 0.994) || flash > 0.5;
+    if moved {
+        *lit_for = Some(towards);
+        refresh.0 = true;
+    }
+    // The cumulus layer
+    let towards_cloud = towards.with_y(towards.y.max(0.03)).normalize();
+    if (config.cloud_base - sky.cloud_base).abs() > 1.0 {
+        config.cloud_base = sky.cloud_base;
+    }
+    let ids: Vec<_> = clouds.ids().collect();
+    for id in ids {
+        let Some(material) = clouds.get(id) else { continue };
+        if (material.params.x - sky.cover).abs() > 0.004 || material.sun.truncate().dot(towards_cloud) < 0.9995 || (material.slab.x - sky.cloud_base).abs() > 1.0 {
+            if let Some(mut material) = clouds.get_mut(id) {
+                material.params.x = sky.cover;
+                material.sun = towards_cloud.extend(material.sun.w);
+                material.slab.x = sky.cloud_base;
+            }
+        }
+    }
+    // Haze, rain and cloud: distance fog over the atmosphere's own, which is far too clear
+    // over a hundred kilometres of tropical sea (Tahiti stood sharp on the horizon from west
+    // of Maiao). Its colour is the horizon's: pale blue by day, warm and dim about a low sun
+    let low = 1.0 - ((towards.y - 0.05) / 0.3).clamp(0.0, 1.0);
+    let dim = (0.2 + 0.8 * light) * (1.0 - 0.8 * sky.dark) * (1.0 - 0.45 * low) + flash;
+    let colour = sky.fog.lerp(Vec3::new(0.62, 0.5, 0.42), 0.6 * low * (1.0 - sky.dark)) * dim;
+    let fog = DistanceFog {
+        color: Color::srgb(colour.x, colour.y, colour.z),
+        directional_light_color: Color::srgba(1.0, 0.72, 0.42, 0.55 * low * light * (1.0 - sky.dark)),
+        directional_light_exponent: 9.0,
+        falloff: FogFalloff::from_visibility(sky.visibility),
+    };
+    let _ = fog_now;
+    commands.entity(camera).insert(fog);
+    // Rain, the tower, the cloud floor and the squall's wall: made once, shown as needed
+    if !*made {
+        *made = true;
+        // Rain: streaks in a box round the camera, falling through it
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        for n in 0..700u32 {
+            let h = |q: u32| { let mut v = (n * 97 + q).wrapping_mul(0x9E37_79B9); v ^= v >> 15; v = v.wrapping_mul(0x2C1B_3C6D); (v >> 8) as f32 / (1u32 << 24) as f32 };
+            let (x, y, z) = ((h(1) - 0.5) * 26.0, (h(2) - 0.5) * 32.0, (h(3) - 0.5) * 26.0);
+            let base = positions.len() as u32;
+            let (w, len) = (0.006, 0.55 + 0.5 * h(4));
+            positions.extend([[x - w, y, z], [x + w, y, z], [x - w + 0.08, y + len, z], [x + w + 0.08, y + len, z], [x, y, z - w], [x, y, z + w], [x + 0.08, y + len, z - w], [x + 0.08, y + len, z + w]]);
+            indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 4, base + 5, base + 6, base + 5, base + 7, base + 6]);
+        }
+        let count = positions.len();
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; count]);
+        mesh.insert_indices(bevy::mesh::Indices::U32(indices));
+        commands.spawn((
+            Rain,
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgba(0.75, 0.8, 0.85, 0.3), unlit: true, alpha_mode: AlphaMode::Blend, cull_mode: None, double_sided: true, ..default() })),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            bevy::light::NotShadowCaster,
+        ));
+        // The tower of cloud that marks the high island: heaped cumulus, kilometres tall
+        let puff = meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap());
+        let white = materials.add(StandardMaterial { base_color: Color::srgb(0.96, 0.96, 0.97), perceptual_roughness: 1.0, reflectance: 0.0, fog_enabled: false, ..default() });
+        let tower = commands.spawn((Tower, Transform::IDENTITY, Visibility::Hidden)).id();
+        // (turrets of small puffs heaped on one another: a few large balls read as balls)
+        for n in 0..420u32 {
+            let h = |q: u32| { let mut v = (n * 131 + q).wrapping_mul(0x9E37_79B9); v ^= v >> 15; v = v.wrapping_mul(0x2C1B_3C6D); (v >> 8) as f32 / (1u32 << 24) as f32 };
+            let turret = n % 16;
+            let ht = |q: u32| { let mut v = (turret * 977 + q).wrapping_mul(0x9E37_79B9); v ^= v >> 15; v = v.wrapping_mul(0x2C1B_3C6D); (v >> 8) as f32 / (1u32 << 24) as f32 };
+            // (each turret its own place and height; the tallest in the middle, spreading
+            // into an anvil at the top)
+            let a = ht(1) * std::f32::consts::TAU;
+            let out = 4200.0 * ht(2).sqrt();
+            let tall = 3200.0 + 5200.0 * (1.0 - out / 4200.0) * (0.6 + 0.4 * ht(3));
+            let level = h(1).powf(0.8);
+            let width = 900.0 + 1300.0 * (1.0 - level) + 2600.0 * ((level - 0.85).max(0.0) / 0.15) * (1.0 - out / 4200.0);
+            let b = h(2) * std::f32::consts::TAU;
+            let r = width * h(3).sqrt();
+            let size = 480.0 + 520.0 * h(4);
+            commands.spawn((
+                ChildOf(tower),
+                Mesh3d(puff.clone()),
+                MeshMaterial3d(white.clone()),
+                Transform::from_xyz(a.cos() * out + b.cos() * r, 1500.0 + level * tall, a.sin() * out + b.sin() * r).with_scale(Vec3::new(size, size * 0.8, size)),
+                bevy::light::NotShadowCaster,
+            ));
+        }
+        // The cloud's floor, seen from above
+        commands.spawn((
+            CloudFloor,
+            Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(90_000.0)).mesh())),
+            MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.93, 0.94, 0.96), perceptual_roughness: 1.0, reflectance: 0.0, cull_mode: None, double_sided: true, ..default() })),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            bevy::light::NotShadowCaster,
+        ));
+        // The squall: a wall of rain from the sea to the cloud, a white line at its foot
+        let wall = commands
+            .spawn((
+                SquallWall,
+                Mesh3d(meshes.add(Plane3d::new(Vec3::Z, Vec2::new(40_000.0, 2600.0)).mesh())),
+                MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgba(0.045, 0.055, 0.07, 0.96), unlit: true, alpha_mode: AlphaMode::Blend, cull_mode: None, double_sided: true, ..default() })),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                bevy::light::NotShadowCaster,
+            ))
+            .id();
+        commands.spawn((
+            ChildOf(wall),
+            Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::new(40_000.0, 60.0)).mesh())),
+            MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.92, 0.93), unlit: true, ..default() })),
+            Transform::from_xyz(0.0, -2598.0, 70.0),
+            bevy::light::NotShadowCaster,
+        ));
+    }
+    let now_s = time.elapsed_secs();
+    for (_, mut t, mut visible, rain, tower, floor, wall) in &mut extras {
+        if rain.is_some() {
+            *visible = if sky.rain > 0.05 { Visibility::Inherited } else { Visibility::Hidden };
+            t.translation = eye.translation + Vec3::new(0.0, 8.0 - (now_s * 17.0) % 16.0, 0.0);
+            t.rotation = Quat::from_rotation_y(0.4);
+        } else if tower.is_some() {
+            *visible = if sky.tower { Visibility::Inherited } else { Visibility::Hidden };
+            if let Some(p) = j.places.as_ref() {
+                t.translation = origin.render(p.tahiti_top.with_y(0.0));
+            }
+        } else if floor.is_some() {
+            let show = sky.floor.is_some_and(|y| origin.map(eye.translation).y > y - 60.0);
+            *visible = if show { Visibility::Inherited } else { Visibility::Hidden };
+            t.translation = Vec3::new(eye.translation.x, sky.floor.unwrap_or(0.0), eye.translation.z);
+        } else if wall.is_some() {
+            *visible = if sky.wall.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+            if let Some((at, dir)) = sky.wall {
+                t.translation = origin.render(Vec3::new(eye.translation.x + origin.offset.x, 2600.0, at.y));
+                t.rotation = Quat::from_rotation_y(if dir.y > 0.0 { 0.0 } else { std::f32::consts::PI });
+                let _ = at;
+            }
+        }
+    }
+}
+
+#[derive(Component)]
+struct Fade;
+#[derive(Component)]
+struct Card;
+#[derive(Component)]
+struct Prompt;
+#[derive(Component)]
+struct Title;
+
+/// The fade between chapters, the chapter's card, first-use prompts and the title. Nothing
+/// else is ever on the screen.
+fn interface(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut j: ResMut<Journey>,
+    roots: Query<(), With<Fade>>,
+    mut fades: Query<&mut BackgroundColor, With<Fade>>,
+    mut cards: Query<(&mut Text, &mut TextColor), (With<Card>, Without<Prompt>, Without<Title>)>,
+    mut prompts: Query<(&mut Text, &mut TextColor), (With<Prompt>, Without<Card>, Without<Title>)>,
+    mut titles: Query<(&mut Text, &mut TextColor), (With<Title>, Without<Card>, Without<Prompt>)>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    if roots.is_empty() {
+        let thin = |size: f32| TextFont { font_size: bevy::text::FontSize::Px(size), ..default() };
+        commands
+            .spawn((Hud, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }))
+            .with_children(|h| {
+                h.spawn((Fade, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
+                h.spawn((Card, Node { position_type: PositionType::Absolute, left: Val::Percent(5.0), bottom: Val::Percent(8.0), ..default() }, Text::new(""), thin(30.0), TextColor(Color::WHITE)));
+                h.spawn((
+                    Prompt,
+                    Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), bottom: Val::Percent(7.0), justify_content: JustifyContent::Center, ..default() },
+                    Text::new(""),
+                    thin(24.0),
+                    TextColor(Color::WHITE),
+                    TextLayout::justify(Justify::Center),
+                ));
+                h.spawn((
+                    Title,
+                    Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(40.0), justify_content: JustifyContent::Center, ..default() },
+                    Text::new(""),
+                    thin(64.0),
+                    TextColor(Color::WHITE),
+                    TextLayout::justify(Justify::Center),
+                ));
+            });
+        return;
+    }
+    for mut colour in &mut fades {
+        colour.0 = Color::srgba(0.0, 0.0, 0.0, j.fade.clamp(0.0, 1.0));
+    }
+    let ease = |left: f32, whole: f32| (left.min(1.0)).min((whole - left).max(0.0) / 1.0).clamp(0.0, 1.0);
+    for (mut text, mut colour) in &mut cards {
+        match j.card.as_mut() {
+            Some((words, left)) => {
+                if text.0 != *words {
+                    text.0 = words.clone();
+                }
+                colour.0 = Color::srgba(1.0, 1.0, 1.0, ease(*left, 5.0) * 0.95);
+                *left -= dt;
+            }
+            None => colour.0 = Color::NONE,
+        }
+    }
+    if j.card.as_ref().is_some_and(|c| c.1 <= 0.0) {
+        j.card = None;
+    }
+    for (mut text, mut colour) in &mut prompts {
+        match j.prompt.as_mut() {
+            Some((words, left)) => {
+                if text.0 != *words {
+                    text.0 = (*words).to_string();
+                }
+                colour.0 = Color::srgba(1.0, 1.0, 1.0, ease(*left, 5.0) * 0.9);
+                *left -= dt;
+            }
+            None => colour.0 = Color::NONE,
+        }
+    }
+    if j.prompt.as_ref().is_some_and(|p| p.1 <= 0.0) {
+        j.prompt = None;
+    }
+    for (mut text, mut colour) in &mut titles {
+        if j.title > 0.0 {
+            if text.0.is_empty() {
+                text.0 = "T R A D E   W I N D".into();
+            }
+            colour.0 = Color::srgba(1.0, 1.0, 1.0, (j.title.min(1.5) / 1.5).min(1.0) * 0.95);
+            j.title -= dt;
+        } else {
+            colour.0 = Color::NONE;
+        }
+    }
+}

@@ -22,6 +22,15 @@ use bevy::{
 };
 use std::f32::consts::TAU;
 
+/// The journey (`docs/trade_wind/journey.md`): the story mode. Child modules, so they share
+/// this file's bird, controls and perches.
+#[path = "journey.rs"]
+mod journey;
+#[path = "journey_air.rs"]
+mod journey_air;
+#[path = "journey_life.rs"]
+mod journey_life;
+
 /// The game replaces the free camera when `GAME=1`.
 pub fn enabled() -> bool {
     env_or("GAME", 0u8) != 0
@@ -57,6 +66,53 @@ pub enum Screen {
 pub enum Mode {
     Free,
     TimeAttack,
+    /// The story: see `journey.rs`.
+    Journey,
+}
+
+/// The air around the bird in the journey, worked out each frame by `journey_air`, and what
+/// the flight model keeps of it: its stamina.
+#[derive(Resource)]
+struct Air {
+    /// Rising air, metres per second (negative: sinking).
+    lift: f32,
+    /// What the wind carries the bird along by, metres per second (render axes).
+    wind: Vec3,
+    /// Sink relative to still, dry air (rain adds to it).
+    sink: f32,
+    /// 0 to 100. Flapping spends it; gliding, rising air, a perch and a fish give it back.
+    stamina: f32,
+}
+
+impl Default for Air {
+    fn default() -> Self {
+        Self { lift: 0.0, wind: Vec3::ZERO, sink: 1.0, stamina: 100.0 }
+    }
+}
+
+/// Somewhere the journey's bird can perch that is not a beach: a branch, a ledge, the canoe's
+/// mast. `at` in map coordinates (the bird's body centre when on it), kept current every frame
+/// by whoever owns it (the canoe moves).
+#[derive(Clone, Copy)]
+struct PerchSpot {
+    id: u32,
+    at: Vec3,
+    heading: Vec3,
+}
+
+#[derive(Resource, Default)]
+struct PerchSpots(Vec<PerchSpot>);
+
+/// What the journey asks of the chase camera.
+#[derive(Resource, Default)]
+struct CameraCue {
+    /// Where the look button turns the camera to (render coordinates).
+    goal: Option<Vec3>,
+    /// A reveal: the camera leaves the bird to hold this point (render coordinates), by this
+    /// share (0 to 1).
+    reveal: Option<(Vec3, f32)>,
+    /// The camera held at a place of its own (the epilogue): position and what it looks at.
+    fixed: Option<(Vec3, Vec3)>,
 }
 
 #[derive(Resource)]
@@ -100,6 +156,17 @@ struct Controls {
     left: bool,
     right: bool,
     held: [bool; 10],
+    /// The journey's own layout (design section 16): flap on the right trigger (or R1, Space),
+    /// tuck and dive on the left (Shift), flare and brake (Circle, L1, Ctrl), call (Cross, E;
+    /// `call_held` while down), skim or perch (Square, F), look at the goal (Triangle, Q).
+    trigger: f32,
+    dive: f32,
+    slow: f32,
+    call: bool,
+    call_held: bool,
+    act: bool,
+    goal: bool,
+    held_more: [bool; 2],
 }
 
 #[derive(Resource)]
@@ -135,11 +202,13 @@ struct Bird {
     push: f32,
     pushed: f32,
     hollow_due: bool,
+    /// The journey's perch it is on or coming down to ([`PerchSpot::id`]), if not a beach.
+    hold: Option<u32>,
 }
 
 impl Bird {
     fn new(speed: f32, flapping: f32) -> Self {
-        Bird { speed, roll_left: 0.0, roll_dir: 0.0, flap_phase: 0.0, flapping, perch: Perch::Flying, fold: 0.0, flare: 0.0, legs: 0.0, can_land: false, push: 0.0, pushed: 0.0, hollow_due: false }
+        Bird { speed, roll_left: 0.0, roll_dir: 0.0, flap_phase: 0.0, flapping, perch: Perch::Flying, fold: 0.0, flare: 0.0, legs: 0.0, can_land: false, push: 0.0, pushed: 0.0, hollow_due: false, hold: None }
     }
 }
 
@@ -435,6 +504,10 @@ impl Plugin for GamePlugin {
             .init_resource::<Flight>()
             .init_resource::<Controls>()
             .init_resource::<Selected>()
+            .init_resource::<Air>()
+            .init_resource::<PerchSpots>()
+            .init_resource::<CameraCue>()
+            .add_plugins(journey::JourneyPlugin)
             .add_audio_source::<sounds::Wind>()
             .add_audio_source::<sounds::Music>()
             .add_audio_source::<sounds::BirdCall>()
@@ -645,6 +718,9 @@ fn read_controls(
     let mut stick = Vec2::ZERO;
     let mut look = Vec2::ZERO;
     let (mut flap, mut brake) = (0.0f32, 0.0f32);
+    let (mut trigger, mut dive, mut slow, mut goal) = (0.0f32, 0.0f32, 0.0f32, false);
+    // Held this frame: call, skim or perch
+    let mut held_more = [false; 2];
     // Held this frame: roll left, roll right, confirm, back, pause, up, down, left, right, land
     let mut held = [false; 10];
     // (Apple's GameController sees the pad: Bevy's reader is then not asked, or a centred stick
@@ -659,6 +735,11 @@ fn read_controls(
         flap = if p.a || p.r1 { 1.0 } else { 0.0 };
         brake = if p.b || p.l1 { 1.0 } else { 0.0 };
         held = [p.l2 > 0.5, p.r2 > 0.5, p.a, p.b, p.menu, p.up, p.down, p.dpad_left, p.dpad_right, p.y];
+        trigger = p.r2.max(if p.r1 { 1.0 } else { 0.0 });
+        dive = p.l2;
+        slow = if p.b || p.l1 { 1.0 } else { 0.0 };
+        goal = p.y;
+        held_more = [p.a, p.x];
     }
     if !apple_pad
         && let Some(g) = gamepads.iter().next()
@@ -681,6 +762,11 @@ fn read_controls(
         held[7] |= g.pressed(GamepadButton::DPadLeft);
         held[8] |= g.pressed(GamepadButton::DPadRight);
         held[9] |= g.pressed(GamepadButton::North);
+        trigger = g.get(GamepadButton::RightTrigger2).unwrap_or(0.0).max(if g.pressed(GamepadButton::RightTrigger) { 1.0 } else { 0.0 });
+        dive = g.get(GamepadButton::LeftTrigger2).unwrap_or(0.0);
+        slow = if g.pressed(GamepadButton::East) || g.pressed(GamepadButton::LeftTrigger) { 1.0 } else { 0.0 };
+        goal = g.pressed(GamepadButton::North);
+        held_more = [g.pressed(GamepadButton::South), g.pressed(GamepadButton::West)];
     }
     let key = |k: &[KeyCode]| k.iter().any(|k| keys.pressed(*k));
     let axis = |neg: &[KeyCode], pos: &[KeyCode]| (key(pos) as i32 - key(neg) as i32) as f32;
@@ -705,7 +791,20 @@ fn read_controls(
     held[7] |= key(&[KeyCode::ArrowLeft, KeyCode::KeyA]);
     held[8] |= key(&[KeyCode::ArrowRight, KeyCode::KeyD]);
     held[9] |= key(&[KeyCode::KeyL]);
+    if key(&[KeyCode::Space]) {
+        trigger = 1.0;
+    }
+    if key(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        dive = 1.0;
+    }
+    if key(&[KeyCode::ControlLeft, KeyCode::ControlRight]) {
+        slow = 1.0;
+    }
+    goal |= key(&[KeyCode::KeyQ]);
+    held_more[0] |= key(&[KeyCode::KeyE]);
+    held_more[1] |= key(&[KeyCode::KeyF]);
     let pressed = |i: usize| held[i] && !c.held[i];
+    let pressed_more = |i: usize| held_more[i] && !c.held_more[i];
     // (a dead zone: a resting stick drifts by a few percent)
     let dead = |v: f32| if v.abs() < 0.08 { 0.0 } else { (v - 0.08 * v.signum()) / 0.92 };
     *c = Controls {
@@ -724,6 +823,14 @@ fn read_controls(
         left: pressed(7),
         right: pressed(8),
         held,
+        trigger,
+        dive,
+        slow,
+        call: pressed_more(0),
+        call_held: held_more[0],
+        act: pressed_more(1),
+        goal,
+        held_more,
     };
 }
 
@@ -1077,6 +1184,10 @@ fn build_course(
         "time" => flight.pending = Some(Mode::TimeAttack),
         _ => {}
     }
+    // `JOURNEY=chapter[,beat]`: straight into the journey there
+    if std::env::var("JOURNEY").is_ok() {
+        flight.pending = Some(Mode::Journey);
+    }
     // (the loading screen then goes to the menu, or straight into that flight)
 }
 
@@ -1095,7 +1206,7 @@ impl Course {
 fn flight_start(mode: Mode, course: &Course) -> Transform {
     match mode {
         Mode::Free => course.spots.get(course.spot).map_or(course.start, |s| s.1),
-        Mode::TimeAttack => course.start,
+        Mode::TimeAttack | Mode::Journey => course.start,
     }
 }
 
@@ -1123,6 +1234,7 @@ fn spawn_takeoff(
     let place = match mode {
         Mode::Free => course.spots.get(course.spot).map_or(String::new(), |s| s.0.clone()),
         Mode::TimeAttack => course.tracks.get(course.current).map_or(String::new(), |t| t.name.clone()),
+        Mode::Journey => String::new(),
     };
     commands
         .spawn((
@@ -1311,6 +1423,10 @@ fn menu_items(screen: Screen, flight: &Flight, settings: &GameSettings, course: 
             let mut items = Vec::new();
             if flight.active.is_some() {
                 items.push("Resume".to_string());
+            }
+            items.push(if journey::saved_chapter() > 0 { "Continue the journey" } else { "The journey" }.to_string());
+            if journey::saved_chapter() > 0 {
+                items.push("The journey, from the start".to_string());
             }
             items.extend(["Free flight", "Time attack", "Settings", "Quit"].map(String::from));
             items
@@ -1530,6 +1646,15 @@ fn menu_input(
         }
         _ => match label {
             "Resume" => next.set(Screen::Playing),
+            "The journey" | "Continue the journey" => {
+                flight.pending = Some(Mode::Journey);
+                next.set(Screen::Playing);
+            }
+            "The journey, from the start" => {
+                journey::forget_save();
+                flight.pending = Some(Mode::Journey);
+                next.set(Screen::Playing);
+            }
             "Free flight" => next.set(Screen::Spots),
             "Time attack" => next.set(Screen::Tracks),
             "Settings" => next.set(Screen::Settings),
@@ -1610,6 +1735,9 @@ fn start_flight(
         return;
     };
     flight.active = Some(mode);
+    if mode == Mode::Journey {
+        commands.insert_resource(journey::Begin);
+    }
     if let Ok(track) = std::env::var("GAME_TRACK") {
         if let Ok(i) = track.parse::<usize>() {
             course.select(i);
@@ -1728,9 +1856,13 @@ fn fly(
     mut birds: Query<(&mut Bird, &mut Transform)>,
     origin: Res<MapOrigin>,
     mut marks: ResMut<tahiti::SandMarks>,
+    flight: Res<Flight>,
+    mut air: ResMut<Air>,
+    spots: Res<PerchSpots>,
 ) {
     let island = island.as_ref().map(|i| Land::new(i, &origin));
     let dt = time.delta_secs().min(0.05);
+    let journey = flight.active == Some(Mode::Journey);
     // What it leaves in the sand at `p` (render coordinates), heading along `h`
     // (off unless `SAND_MARKS=1`, with the shuffle that makes most of them: set aside for now.
     // The marks are shapes drawn into the sand's shading, not sand that is moved)
@@ -1744,6 +1876,9 @@ fn fly(
         return;
     };
     let rest_y = rest.map_or(0.075, |r| r.0);
+    // The journey's perch it holds, where that is now (the canoe moves)
+    let hold = bird.hold.and_then(|id| spots.0.iter().find(|s| s.id == id).copied());
+    let take_off = controls.land || (journey && (controls.act || controls.trigger > 0.5));
     // The wings fold a moment after touching down, held up first as the body settles, and open
     // in the crouch before a takeoff; eased both ways
     bird.fold = match bird.perch {
@@ -1772,7 +1907,11 @@ fn fly(
     };
     let above_ground = |p: Vec3| p.with_y(island.as_ref().map_or(p.y, |i| p.y.max(i.ground(p.x, p.z) + rest_y)));
     match bird.perch {
-        Perch::Landing { t: elapsed, duration, curve, start } => {
+        Perch::Landing { t: elapsed, duration, mut curve, start } => {
+            if let Some(h) = hold {
+                curve[2] = origin.render(h.at);
+                curve[3] = h.heading * 1.5;
+            }
             // Down the curve to the touchdown point: a glide, then the flare (nose up, wings
             // spread forward), braking beats, and the belly set down on the ground
             let elapsed = elapsed + dt;
@@ -1788,7 +1927,7 @@ fn fly(
             let pitch = slope * (1.0 - smoothstep(0.5, 0.9, s)) + 0.6 * bird.flare * (1.0 - smoothstep(0.88, 1.0, s));
             let target = Transform::IDENTITY.looking_to(level, Vec3::Y).rotation * Quat::from_rotation_x(pitch);
             t.rotation = start.slerp(target, smoothstep(0.0, 0.35, s));
-            if s >= 1.0 {
+            if s >= 1.0 && hold.is_none() {
                 // (the feet took the weight a little behind where the belly comes to rest)
                 press(t.translation - level * 0.06, level, tahiti::SandMarks::FEET);
                 bird.hollow_due = true;
@@ -1798,6 +1937,32 @@ fn fly(
             return;
         }
         Perch::Resting { heading, since, turn } => {
+            air.stamina = (air.stamina + 10.0 * dt).min(100.0);
+            // On one of the journey's perches: carried with it, facing as it faces
+            if let Some(h) = hold {
+                let since = since + dt;
+                bird.speed = 0.0;
+                bird.flare *= (-6.0 * dt).exp();
+                bird.flapping *= (-6.0 * dt).exp();
+                bird.can_land = false;
+                let at = origin.render(h.at);
+                t.translation = t.translation.lerp(at, 1.0 - (-18.0 * dt).exp());
+                if t.translation.distance(at) > 6.0 {
+                    t.translation = at;
+                }
+                let face = Transform::IDENTITY.looking_to(h.heading.with_y(0.0).normalize_or(Vec3::NEG_Z), Vec3::Y).rotation;
+                t.rotation = t.rotation.slerp(face, 1.0 - (-6.0 * dt).exp());
+                bird.perch = Perch::Resting { heading: h.heading, since, turn: 0.0 };
+                if take_off && since > 0.8 {
+                    let p = t.translation;
+                    let level = h.heading.with_y(0.0).normalize_or(Vec3::NEG_Z);
+                    let away = (level + Vec3::Y * 0.35).normalize();
+                    bird.perch = Perch::TakingOff { t: -TAKEOFF_CROUCH, duration: 1.5, curve: [p, Vec3::Y * 3.0 + level * 1.0, p + level * 12.0 + Vec3::Y * 5.0, away * 15.0] };
+                    bird.hold = None;
+                }
+                sounds.wind_speed.set(0.0);
+                return;
+            }
             // On its belly, lying with the ground, breathing; the stick turns it round on the
             // spot, the turn easing in and out
             let since = since + dt;
@@ -1858,7 +2023,7 @@ fn fly(
             let lie = Transform::IDENTITY.looking_to(heading.reject_from(normal).normalize_or(heading), normal).rotation;
             t.rotation = t.rotation.slerp(lie, 1.0 - (-6.0 * dt).exp());
             bird.perch = Perch::Resting { heading, since, turn };
-            if controls.land {
+            if take_off {
                 // A crouch while the wings open, then a hop and a few strong beats up and away,
                 // calling
                 let p = t.translation;
@@ -1915,10 +2080,28 @@ fn fly(
         }
         Perch::Flying => {}
     }
+    // The journey's perches: the nearest within reach, ahead or not
+    if journey && controls.act {
+        let here = origin.map(t.translation);
+        let near = spots
+            .0
+            .iter()
+            .filter(|s| (s.at.xz() - here.xz()).length() < 90.0 && (s.at.y - here.y).abs() < 60.0)
+            .min_by(|a, b| a.at.distance(here).total_cmp(&b.at.distance(here)));
+        if let Some(spot) = near {
+            let p = t.translation;
+            let to = origin.render(spot.at);
+            let duration = (2.0 * p.distance(to) / (bird.speed + 1.5)).clamp(1.4, 5.0);
+            bird.perch = Perch::Landing { t: 0.0, duration, curve: [p, *t.forward() * bird.speed, to, spot.heading * 1.5], start: t.rotation };
+            bird.hold = Some(spot.id);
+            bird.roll_left = 0.0;
+            return;
+        }
+    }
     // Landing: low over a beach, the land button brings the bird down a little way ahead
     let spot = island.as_ref().and_then(|i| touchdown(*i, t.translation, *t.forward(), bird.speed));
     bird.can_land = spot.is_some();
-    if controls.land {
+    if controls.land || (journey && controls.act && spot.is_some()) {
         if let Some(to) = spot {
             let p = t.translation;
             let level = t.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
@@ -1927,7 +2110,7 @@ fn fly(
             bird.perch = Perch::Landing { t: 0.0, duration, curve: [p, *t.forward() * bird.speed, to, level * 1.5], start: t.rotation };
             bird.roll_left = 0.0;
             return;
-        } else if let Some(c) = course.as_mut() {
+        } else if let Some(c) = course.as_mut().filter(|_| !journey) {
             let high = island.as_ref().is_some_and(|i| t.translation.y - i.ground(t.translation.x, t.translation.z).max(0.0) > LAND_REACH);
             let why = if high { "Too high to land: come down below 40 m" } else { "No beach ahead to land on" };
             c.message = Some((why.into(), 1.5));
@@ -1937,7 +2120,7 @@ fn fly(
     let roll_in = controls.stick.x;
     let forward = *t.forward();
     // Barrel roll
-    if bird.roll_left <= 0.0 && (controls.roll_left || controls.roll_right) {
+    if !journey && bird.roll_left <= 0.0 && (controls.roll_left || controls.roll_right) {
         bird.roll_left = TAU;
         bird.roll_dir = if controls.roll_right { 1.0 } else { -1.0 };
     }
@@ -1953,6 +2136,24 @@ fn fly(
         t.translation += right * bird.roll_dir * 6.0 * dt;
     }
     let mut pitch_rate = pitch_in * 1.5;
+    // The journey's flight (design section 4): flapping is paid for in stamina, a tuck noses
+    // down, and the air itself rises and sinks
+    let ceiling = if journey { 2700.0 } else { CEILING };
+    let (flap_in, brake_in, tuck) = if journey {
+        (if air.stamina > 0.0 { controls.trigger } else { 0.0 }, controls.slow, controls.dive)
+    } else {
+        (controls.flap, controls.brake, 0.0)
+    };
+    if journey {
+        if tuck > 0.0 && forward.y > -0.75 {
+            pitch_rate -= tuck * 0.9;
+        }
+        if flap_in > 0.0 {
+            air.stamina = (air.stamina - 4.0 * flap_in * dt).max(0.0);
+        } else {
+            air.stamina = (air.stamina + if air.lift > 0.5 { 3.0 } else { 1.0 } * dt).min(100.0);
+        }
+    }
     // No loops: the nose stops short of straight up or down
     if (forward.y > 0.94 && pitch_rate > 0.0) || (forward.y < -0.94 && pitch_rate < 0.0) {
         pitch_rate = 0.0;
@@ -1962,8 +2163,8 @@ fn fly(
         pitch_rate -= (10.0 - bird.speed) * 0.25;
     }
     // Near the ceiling, the nose is pushed down
-    if t.translation.y > CEILING - 150.0 {
-        pitch_rate -= ((t.translation.y - (CEILING - 150.0)) / 150.0).min(1.0) * 1.2 * forward.y.max(0.0).sqrt().max(0.3);
+    if t.translation.y > ceiling - 150.0 {
+        pitch_rate -= ((t.translation.y - (ceiling - 150.0)) / 150.0).min(1.0) * 1.2 * forward.y.max(0.0).sqrt().max(0.3);
     }
     let right = *t.right();
     t.rotate(Quat::from_axis_angle(forward, roll_rate * dt));
@@ -1976,14 +2177,22 @@ fn fly(
     }
     // Speed
     let forward = *t.forward();
-    let thrust = 2.2 + controls.flap * 9.0;
-    let drag = 0.0045 * bird.speed * bird.speed * (1.0 + controls.brake * 2.5);
+    let thrust = 2.2 + flap_in * if journey { 5.0 } else { 9.0 };
+    let drag = 0.0045 * bird.speed * bird.speed * (1.0 + brake_in * 2.5) * (1.0 - 0.45 * tuck);
     bird.speed += (thrust - drag - 9.81 * forward.y * 0.9) * dt;
     bird.speed = bird.speed.clamp(7.0, 80.0);
-    bird.flapping += ((controls.flap.max(if bird.speed < 14.0 { 0.8 } else { 0.0 })) - bird.flapping) * (4.0 * dt).min(1.0);
+    // (a tired bird beats slowly; one with nothing left holds its wings out)
+    let beat = if journey { flap_in * (0.55 + 0.45 * (air.stamina / 30.0).min(1.0)) } else { flap_in };
+    bird.flapping += ((beat.max(if bird.speed < 14.0 && (!journey || air.stamina > 0.0) { 0.8 } else { 0.0 })) - bird.flapping) * (4.0 * dt).min(1.0);
     t.translation += forward * bird.speed * dt;
+    if journey {
+        // Gliding sinks 1.4 m/s (14 to 1 at cruise), more in rain; flapping climbs 3; the
+        // air's own rise or fall and the wind's drift on top
+        t.translation.y += (air.lift - 1.4 * air.sink + 3.0 * flap_in) * dt;
+        t.translation += air.wind * dt;
+    }
     // Bounds: the ceiling, the canopy and the sea (brushing them slows and lifts the bird)
-    t.translation.y = t.translation.y.min(CEILING);
+    t.translation.y = t.translation.y.min(ceiling);
     if let Some(island) = island {
         let (x, z) = (t.translation.x, t.translation.z);
         // Over land, clear of the canopy; over the sea, the bird may skim to 60 cm off the water (the swell)
@@ -2417,6 +2626,9 @@ fn chase_camera(
     time: Res<Time>,
     controls: Res<Controls>,
     scale: Option<Res<CameraScale>>,
+    flight: Res<Flight>,
+    cue: Res<CameraCue>,
+    mut cued: Local<f32>,
     mut rolling: Local<f32>,
     mut orbit: Local<Vec2>,
     island: Option<Res<tahiti::Island>>,
@@ -2431,6 +2643,17 @@ fn chase_camera(
     let dt = time.delta_secs().min(0.05);
     let forward = *b.forward();
     let k_cam = scale.map_or(1.0, |s| s.0);
+    let journey = flight.active == Some(Mode::Journey);
+    // The epilogue's camera stands where it is put
+    if let Some((eye, target)) = cue.fixed.filter(|_| journey) {
+        let look = Transform::from_translation(eye).looking_at(target, Vec3::Y);
+        c.translation = c.translation.lerp(eye, 1.0 - (-3.0 * dt).exp());
+        c.rotation = c.rotation.slerp(look.rotation, 1.0 - (-3.0 * dt).exp());
+        if let Projection::Perspective(p) = projection.as_mut() {
+            p.fov = 50.0_f32.to_radians();
+        }
+        return;
+    }
     // `BIRD_CAM=side|front|top|close`: a still view framing the bird, to look at the model
     let debug = env_or("BIRD_CAM", String::new());
     if !debug.is_empty() {
@@ -2450,7 +2673,9 @@ fn chase_camera(
     orbit.x = (orbit.x + controls.look.x * 2.2 * dt).rem_euclid(std::f32::consts::TAU);
     orbit.y = (orbit.y + controls.look.y * 1.4 * dt).clamp(-0.6, 1.1);
     // (high enough to see the bird's back and spread wings, not their edges)
-    let behind = (-forward * 5.5 + Vec3::Y * 2.6) * k_cam;
+    // (the journey's camera sits closer and lower, and drops back as the bird gathers speed)
+    let fast = ((bird.speed - 22.0) / 30.0).clamp(0.0, 1.0);
+    let behind = if journey { -forward * (4.4 + 3.6 * fast) + Vec3::Y * (1.7 + 0.6 * fast) } else { -forward * 5.5 + Vec3::Y * 2.6 } * k_cam;
     let level = forward.with_y(0.0).normalize_or(Vec3::NEG_Z);
     let side = level.cross(Vec3::Y);
     let offset = Quat::from_rotation_y(-orbit.x) * Quat::from_axis_angle(side, -orbit.y) * behind;
@@ -2471,7 +2696,24 @@ fn chase_camera(
     // Behind, it looks ahead of the bird; swung round, at the bird
     let round = orbit.x.min(std::f32::consts::TAU - orbit.x);
     let swung = (round / 1.2).max(orbit.y.abs() / 0.6).min(1.0);
-    let target = (b.translation + (forward * 10.0 - Vec3::Y * 0.6) * k_cam).lerp(b.translation, swung);
+    let mut target = (b.translation + (forward * 10.0 - Vec3::Y * 0.6) * k_cam).lerp(b.translation, swung);
+    // The journey's cues: the look button swings the view to the goal; a reveal lifts the
+    // camera off the bird to hold what it has come upon. The bird stays in hand throughout
+    let wanted = if !journey {
+        None
+    } else if let Some((point, share)) = cue.reveal {
+        Some((point, share))
+    } else {
+        cue.goal.filter(|_| controls.goal).map(|g| (g, 1.0))
+    };
+    *cued += (wanted.map_or(0.0, |w| w.1) - *cued) * (1.0 - (-2.5 * dt).exp());
+    if let Some((point, _)) = wanted.or(cue.goal.map(|g| (g, 0.0)).filter(|_| *cued > 0.01)) {
+        let towards = (point - b.translation).normalize_or(forward);
+        let flat = towards.with_y(0.0).normalize_or(forward);
+        let lifted = b.translation - flat * (6.0 * k_cam) + Vec3::Y * (2.6 * k_cam);
+        c.translation = c.translation.lerp(lifted, *cued * k);
+        target = target.lerp(b.translation + towards * 200.0, *cued);
+    }
     let look = Transform::from_translation(c.translation).looking_at(target, up);
     c.rotation = c.rotation.slerp(look.rotation, (1.0 - (-10.0 * dt).exp()).min(1.0));
     if let Projection::Perspective(p) = projection.as_mut() {
@@ -2591,6 +2833,17 @@ fn hud(
         return;
     };
     let mut line = format!("{:>3.0} km/h   {:>4.0} m", bird.speed * 3.6, t.translation.y);
+    // The journey shows no numbers (`JOURNEY_HUD=1`: the debug overlay)
+    if flight.active == Some(Mode::Journey) {
+        let text_now = if journey::debug_hud() { format!("{line}\n{}", journey::debug_line()) } else { String::new() };
+        for mut tx in &mut text {
+            tx.0 = text_now.clone();
+        }
+        for mut tx in &mut centre {
+            tx.0 = String::new();
+        }
+        return;
+    }
     if let (Some(Mode::TimeAttack), Some(c)) = (flight.active, course.as_deref()) {
         let to_next = c.rings.get(c.next).map_or(0.0, |r| r.0.distance(t.translation));
         line = format!(
