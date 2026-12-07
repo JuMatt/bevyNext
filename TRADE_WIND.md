@@ -791,6 +791,66 @@ far-terrain proxies for the 10 million tree test on the island itself.
   Metal (`GPU_TIMES=1` lists CPU encoding times only): what a pass costs is found by
   switching it off. Still over budget at times: worst frames of 45 to 55 ms.
 
+## Rivers and beaches up close (2026-12-07)
+
+Asked for: rivers and beaches that hold up from 3 m, no pop-in, photographic assets only.
+
+- **Props** (`meshlet_forest/props.rs`, `PROPS=0` off, `PROPS_LOG=1`): rocks, driftwood,
+  shells, ferns and broad-leaved plants as cells of meshlet instances, streamed like the
+  trees and planted on background threads. Three tiers by size, each planted from where its
+  pieces are about two pixels tall (800, 300 and 140 m), so nothing pops. Rules: boulders in
+  and beside rivers (most in small steep ones), cobbles along the water's edge and on gravel
+  bars, plants thick on the banks and thinning over 50 m into the jungle's floor (larger
+  further in). Beaches get only driftwood, branches and shells: rocks and rubble on sand
+  looked dumped and were taken off. The pieces use the trees' material (the lighting bake:
+  the mountains' shadow and the canopy's shade fall on them), with `flags.z` for things on
+  the ground: the ground's own sky visibility and a darker foot where they meet it (no
+  ambient occlusion pass: 15 ms here).
+- **The kit** (`assets/trade_wind/props/`, git-ignored, 131 MB): Poly Haven CC0 scans,
+  downloaded as glTF and converted in Blender (through its MCP add-on's socket, port 9876:
+  `{"type": "execute_code", "params": {"code": ...}}`) by `docs/trade_wind/props_kit.py`
+  into `<piece>.mesh` (positions, normals, UVs, triangles) and three PNG maps per set.
+  Leaves drawn as alpha cut-outs are cut into real geometry there (subdivide to 3.5 to 5 mm,
+  drop what the separate `Alpha` map hides, merge what stays flat): the cluster renderer
+  draws no cut-outs. Sets: `rock_moss_set_01`/`02` (13 boulders), `rock_07`, `rock_09`,
+  `stone_01`, `sand_rocks_small_01`, `dead_tree_trunk`, `dry_branches_medium_01`,
+  `lambis_shell`, `fern_02`, `anthurium_botany_01`, `calathea_orbifolia_01`. `shrub_02`
+  lost its thin stems in the cut and is left out. Meshlet bakes are cached in `cache/`.
+- **Moss** (`docs/trade_wind/moss_bake.py`, offline): the rock scans carry little moss. Each
+  texel of their atlases is given its place and normal on its rock, then Poly Haven's
+  scanned `mossy_rock` (three-sided projection) replaces the scan's colour, keeping the
+  scan's own light and dark, and its `aerial_grass_rock` moss carpet covers a quarter of
+  each rock, on what faces up, taken to a rainforest's dark green. A procedural moss in the
+  shader was tried first and looked painted: Julien's verdict, rightly. Nothing is coloured
+  by formula now, only placed.
+- **River water** (`trade_wind_river.wesl`): a body (half a metre hides most of the bed; it
+  was a clear film that read as a wet stain), the sky mirrored from the environment map (a
+  fixed blue glowed at dusk) and the banks' forest mirrored where the reflected ray meets a
+  16 m wall of crowns a few metres back from each edge: dark along both banks, sky down the
+  middle. Fades out later (900 m to 3 km; streams under the canopy 150 to 400 m).
+- **Coconut palms** (`palm_meshes`): 12 to 20 m (one in five a young one), slender trunk
+  with a swollen foot and Poly Haven's scanned `palm_tree_bark`, fronds arching from upright
+  to hanging with 84 pairs of long drooping leaflets in a deep glossy green, five
+  individuals. The dead fronds drawn down the trunk in the bark's colour read as frayed
+  ropes and are gone.
+- **Sand** (`trade_wind_terrain_fragment.wesl`): up close the photograph again at a hand's
+  scale for its grain, flecks of pale coral and dark basalt, a sharp line where the last
+  wave soaked it and damp sand fading out above.
+- **Sea**: contrast-adaptive sharpening after the temporal anti-aliasing (`SHARPEN`, 0.7
+  on the island: the 720p render's softness showed most on the water); the surf's foam
+  broken into lace near the camera (finer octaves and a ridged one, fading out by 260 m);
+  a flat floor 400 m down under the camera where the map has none (`DeepFloor`).
+- **Shadows**: two cascades over 300 m (the same cost as over 160 m).
+- Views for this work: `VIEW_RIVER=x,z,up` (stands in the river whose mouth is nearest,
+  `up` metres upstream), `VIEW_BEACH=x,z`. Frame times at the end of the day: forest
+  flight 30.4 ms, default start 34.2, river view 36.9 (35.4 before the props), beach 24,
+  channel 13.
+- Still to do: the water's dimming at dusk from the lighting bake (it follows the sun's
+  height by rule); finer cut for the ferns (stair-stepped edges from 1.5 m); a swash on the
+  beaches (asked for "only if it looks great"); the lawn-like grass with buttercups on banks
+  and behind beaches (temperate, and it glows at dusk); grass radius (70 m; 140 m costs
+  1.3 ms); waterfalls and peaks.
+
 ## The valley shot
 
 `LAYOUT=valley FLY=1` reproduces `../targets/target_valley_meadow.png` and is budgeted at

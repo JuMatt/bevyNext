@@ -255,8 +255,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             textureSample(sand_albedo, sand_albedo_sampler, uv_b).rgb,
             0.4,
         ) * SAND_TINT * (0.9 + 0.2 * value_noise(p / 9.0));
+        // Up close (the bird resting on it, a low pass along the shore): the same photograph
+        // again at a hand's scale, where its grains are grains, sharpening the first; the
+        // contrast the brightening to coral sand had flattened; and what real sand is flecked
+        // with here, pale chips of coral and shell and dark grains of the island's basalt
+        let near = 1.0 - smoothstep(4.0, 14.0, distance);
+        let uv_c = mat2x2<f32>(0.6, -0.8, 0.8, 0.6) * p / 0.5;
+        let grain = textureSample(sand_albedo, sand_albedo_sampler, uv_c).rgb;
+        // (its tone against the photograph's own mean: light and dark grains, no overall shift)
+        let grain_mean = dot(textureSampleLevel(sand_albedo, sand_albedo_sampler, uv_c, 9.0).rgb, vec3<f32>(0.33));
+        let grain_tone = dot(grain, vec3<f32>(0.33)) / max(grain_mean, 0.02);
+        var albedo_near = albedo * mix(1.0, clamp(grain_tone, 0.6, 1.5), 0.8 * near);
+        let cell = floor(p * 260.0);
+        let fleck = hash2(cell).x;
+        let fleck_near = 1.0 - smoothstep(1.5, 7.0, distance);
+        albedo_near = mix(albedo_near, vec3<f32>(0.95, 0.93, 0.88), step(0.988, fleck) * fleck_near * 0.8);
+        albedo_near = mix(albedo_near, vec3<f32>(0.08, 0.08, 0.09), step(fleck, 0.022) * fleck_near * 0.85);
         let arm = textureSample(sand_arm, sand_albedo_sampler, uv_a).rgb;
-        let tangent_normal = textureSample(sand_normal, sand_albedo_sampler, uv_a).rgb * 2.0 - 1.0;
+        let tangent_coarse = textureSample(sand_normal, sand_albedo_sampler, uv_a).rgb * 2.0 - 1.0;
+        let tangent_fine = textureSample(sand_normal, sand_albedo_sampler, uv_c).rgb * 2.0 - 1.0;
+        let tangent_normal = vec3<f32>(tangent_coarse.xy * 1.3 + tangent_fine.xy * 1.4 * near, tangent_coarse.z);
         // Wind ripples, a few centimetres apart, wavering
         let along = dot(p, WIND) + value_noise(p / 1.7) * 0.5;
         // Faded out where they shrink under a few pixels, or they turn to moire
@@ -266,7 +284,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let height = in.world_position.y;
         // (a few cm only: a wider swash read as the water level changing)
         let lap = 0.03 * sin(globals.time * 0.7 + value_noise(p / 12.0) * 6.0);
-        let wet = 1.0 - smoothstep(0.3 + lap, 1.8 + lap, height);
+        // (soaked below the last wave's line, a sharp edge; damp well above it, fading out)
+        let soaked = 1.0 - smoothstep(0.32 + lap, 0.5 + lap, height + (value_noise(p / 1.3) - 0.5) * 0.12);
+        let wet = max(soaked, 0.45 * (1.0 - smoothstep(0.5, 1.7, height)));
         let N0 = pbr_input.world_normal;
         let T = normalize(vec3<f32>(1.0, 0.0, 0.0) - N0 * N0.x);
         let B = cross(T, N0);
@@ -275,9 +295,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let sand_n = normalize(T * detail.x + B * detail.y + N0 * detail.z);
         let w = broken;
         pbr_input.N = normalize(mix(pbr_input.N, sand_n, w));
-        let sand_colour = albedo * mix(1.0, 0.5, wet);
+        let sand_colour = albedo_near * mix(1.0, 0.5, wet);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, sand_colour, w), 1.0);
-        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(arm.g, 0.22, wet), w);
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(arm.g, 0.2, soaked * 0.9 + wet * 0.1), w);
         pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, arm.r, w));
     }
 

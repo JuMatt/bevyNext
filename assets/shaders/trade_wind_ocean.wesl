@@ -491,10 +491,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let band = smoothstep(0.0, 0.12, front) * (1.0 - smoothstep(0.12, 0.5, front));
     let rolling = (1.0 - smoothstep(-4.0, 10.0, reef_fine)) * exp(min(reef_fine, 0.0) / 30.0) * band;
     let tear = value_noise(xz / 3.1 + globals.time * 0.3) * 0.55 + value_noise(xz / 1.2 - globals.time * 0.2) * 0.45;
-    let foam_texture = smoothstep(0.45, 0.65, tear * 0.7 + streaks * 0.3);
-    var foam = reef_closed * saturate(lip * (0.8 + 0.2 * foam_texture) + rolling * foam_texture * 0.9);
+    // Near the camera the foam is lace, not cloud: bubbles and strings down to a hand's width
+    // (two finer octaves and a ridged one, cut hard), fading out where they shrink under a
+    // pixel. Without them the whitewater was the smooth blobs of its metre-wide noise.
+    let lace_near = 1.0 - smoothstep(70.0, 260.0, distance);
+    let fine = value_noise(xz / 0.47 + globals.time * 0.22) * 0.6 + value_noise(xz / 0.19 - globals.time * 0.31) * 0.4;
+    let strings = 1.0 - abs(2.0 * value_noise(xz / 0.85 + vec2<f32>(globals.time * 0.13, -globals.time * 0.09)) - 1.0);
+    let lace = mix(1.0, smoothstep(0.3, 0.62, fine * 0.55 + strings * 0.45), 0.8 * lace_near);
+    let foam_texture = smoothstep(0.45, 0.65, tear * 0.7 + streaks * 0.3) * lace;
+    var foam = reef_closed * saturate(lip * (0.8 + 0.2 * foam_texture) * mix(1.0, 0.45 + 0.55 * lace, lace_near) + rolling * foam_texture * 0.9);
     let lap = 0.5 + 0.5 * sin(globals.time * 1.4 - coast * 0.6);
-    let shore = exp(-coast / 5.0) * smoothstep(0.35, 0.75, lap * (0.4 + 0.6 * streaks));
+    let shore = exp(-coast / 5.0) * smoothstep(0.35, 0.75, lap * (0.4 + 0.6 * streaks)) * mix(1.0, lace, 0.85);
     foam = saturate(foam + shore);
     // Whitecaps where the wind sea's crests pinch, sparse out at sea
     foam = saturate(foam + smoothstep(0.5, 0.9, compression) * 0.6 * scale);

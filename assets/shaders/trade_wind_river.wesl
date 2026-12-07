@@ -151,14 +151,44 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let stones = 0.035 + 0.03 * value_noise(p.xz * 1.3) + 0.02 * value_noise(p.xz * 4.1);
     let bed = vec3<f32>(stones, stones * 1.05, stones * 1.0);
     // A lake's water is darker than a stream's (tannins, silt): its bed fades within metres
-    let absorption = select(vec3<f32>(0.5, 0.12, 0.09), vec3<f32>(1.1, 0.55, 0.42), lake);
+    let absorption = select(vec3<f32>(0.9, 0.45, 0.5), vec3<f32>(1.1, 0.55, 0.42), lake);
     let transmittance = exp(-absorption * depth * 2.2);
     let sun = lights.directional_lights[0].color.rgb * view.exposure;
     let towards_sun = lights.directional_lights[0].direction_to_light;
-    let light_in = sun * max(towards_sun.y, 0.0) + sun * vec3<f32>(0.14, 0.18, 0.25);
+    let light_in = sun * max(towards_sun.y, 0.0) + sun * vec3<f32>(0.14, 0.18, 0.25) * (0.12 + 0.88 * smoothstep(0.0, 0.4, towards_sun.y));
     // (clear but dark mountain water, a faint green from the forest above)
-    let column = select(vec3<f32>(0.002, 0.008, 0.006), vec3<f32>(0.0012, 0.005, 0.0085), lake);
+    let column = select(vec3<f32>(0.0006, 0.0016, 0.0009), vec3<f32>(0.0012, 0.005, 0.0085), lake);
     let in_water = bed / 3.14159 * light_in * transmittance + column * light_in * (1.0 - transmittance.g);
+
+    let n_water = normalize(mix(normal, vec3<f32>(0.0, 1.0, 0.0), foam * 0.6));
+    let r = reflect(-v, n_water);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(n_water, v)), 5.0);
+    // What the mirror shows: the forest standing on the banks where the reflected ray meets
+    // it, the sky above it. The banks' trees are a wall some 16 m tall a few metres back from
+    // each edge; a ray leaving the water towards a bank at `across` clears it or not by its
+    // elevation, so the forest lies dark along both banks and the sky down the middle, as on
+    // any calm river, and wider water shows more sky. Down the valley the far forest and the
+    // hills stand a few degrees over the horizon. (A constant share of forest, as before,
+    // gave one flat tone from bank to bank.)
+    let dpx = dpdx(p);
+    let dpy = dpdy(p);
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let gradient = dpdx(across) * cross(dpy, up) + dpdy(across) * cross(up, dpx);
+    let to_right = normalize(gradient * sign(dot(dpx, cross(dpy, up))) + vec3<f32>(1e-6, 0.0, 0.0));
+    let flat = max(length(r.xz), 1e-3);
+    let sideways = dot(r, to_right) / flat;
+    let to_bank = half_width * (1.0 - across * sign(sideways)) / max(abs(sideways), 0.02) + 3.0;
+    // (crowns of uneven height along the bank, and gaps between them)
+    let along_bank = along + to_bank * sqrt(max(1.0 - sideways * sideways, 0.0)) * sign(dot(r.xz, cross(up, to_right).xz));
+    let crowns = 16.0 * (0.55 + 0.75 * value_noise(vec2<f32>(along_bank * 0.11, sign(sideways) * 7.0))
+        + 0.2 * value_noise(vec2<f32>(along_bank * 0.6, 3.0)));
+    let tree_line = max(crowns / to_bank, 0.1 + 0.06 * value_noise(vec2<f32>(atan2(r.z, r.x) * 6.0, 1.0)));
+    let rise = max(r.y, 0.0) / flat;
+    let forest = select(1.0 - smoothstep(tree_line * 0.85, tree_line * 1.1, rise), 0.3 * (1.0 - smoothstep(0.1, 0.3, rise)), lake);
+    // (sunlit crowns and their shaded depths)
+    let leaves = vec3<f32>(0.022, 0.045, 0.016) * (0.6 + 0.9 * value_noise(vec2<f32>(along_bank * 0.35, rise * 9.0)));
+    // (at dusk the banks' forest is in the mountains' shade long before the sky dims)
+    let mirrored_forest = leaves * sun * 0.05 * (0.7 + 1.3 * max(towards_sun.y, 0.0)) * (0.15 + 0.85 * smoothstep(0.0, 0.35, towards_sun.y)) * forest;
 
     var pbr_input = pbr_types::pbr_input_new();
     pbr_input.flags = 0u;
@@ -167,36 +197,34 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.frag_coord = in.position;
     pbr_input.world_position = in.world_position;
     pbr_input.world_normal = in.world_normal;
-    pbr_input.N = normalize(mix(normal, vec3<f32>(0.0, 1.0, 0.0), foam * 0.6));
+    pbr_input.N = n_water;
     pbr_input.material.base_color = vec4<f32>(vec3<f32>(0.92, 0.95, 0.96) * foam, 1.0);
     pbr_input.material.perceptual_roughness = mix(0.08, 0.75, foam);
-    pbr_input.material.reflectance = vec3<f32>(mix(0.0, 0.5, foam));
-    // The sky's reflection is added below, by Fresnel: none from the flat ambient light
-    pbr_input.specular_occlusion = 0.0;
+    pbr_input.material.reflectance = vec3<f32>(mix(0.35, 0.5, foam));
+    // The sky mirrored where the banks' forest leaves it in view: the environment map, so a
+    // sunset's colours lie on the water (a fixed blue stood there before, glowing at dusk)
+    pbr_input.specular_occlusion = 1.0 - forest;
     var colour = pbr_functions::apply_pbr_lighting(pbr_input).rgb;
 
-    let r = reflect(-v, pbr_input.N);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(pbr_input.N, v)), 5.0);
-    let sky = mix(vec3<f32>(0.62, 0.72, 0.86), vec3<f32>(0.22, 0.40, 0.78), pow(saturate(r.y), 0.5)) * sun * 0.05;
-    // In a forested valley much of the sky is trees: a darker, greener reflection
-    // A stream narrower than the crowns over it mirrors their dark undersides, almost no sky
-    // (a sky reflection there read as a hole in the forest floor); open rivers see more sky
-    let under_trees = select(mix(0.97, 0.7, smoothstep(3.0, 8.0, half_width)), 0.3, lake);
-    let mirrored = mix(sky * 0.85, vec3<f32>(0.025, 0.05, 0.025) * sun * 0.05, under_trees);
-    colour += (in_water * (1.0 - fresnel) + mirrored * fresnel) * (1.0 - foam);
+    // (the sky's own reflection came with the lighting above, from the environment map, where
+    // the forest leaves it in view)
+    colour += (in_water * (1.0 - fresnel) + mirrored_forest * fresnel) * (1.0 - foam);
 
     // Clear water: mostly the bed seen through it, the reflection taking over at grazing
     // angles; white water is opaque. The edge thins out over the stones, and from afar the
     // water all but vanishes (falls keep a faint white thread)
     let edge = 1.0 - smoothstep(0.7, 1.0, abs(across));
-    let clear = mix(0.18, 0.6, fresnel);
+    // (and a body: half a metre of this water already hides most of its bed, as dark forest
+    // rivers do; the thin clear film it was before read as a wet stain on the ground)
+    let body = mix(0.2, 0.93, saturate(depth / 0.9));
+    let clear = max(mix(0.18, 0.6, fresnel), max(body, fresnel));
     var alpha = max(clear, foam * 0.9) * max(edge, falls);
     // (streams vanish under the canopy from the air; the big rivers' water glints in their
     // gravel beds for kilometres, as from a plane)
     let big = smoothstep(5.0, 9.0, half_width);
-    alpha *= max(1.0 - smoothstep(mix(350.0, 1500.0, big), mix(1500.0, 5000.0, big), distance), falls * 0.12);
+    alpha *= max(1.0 - smoothstep(mix(900.0, 2500.0, big), mix(3000.0, 7000.0, big), distance), falls * 0.12);
     // Streams under the canopy: from more than a stone's throw only the trees show
-    alpha *= mix(1.0 - smoothstep(60.0, 160.0, distance), 1.0, smoothstep(2.5, 6.0, half_width));
+    alpha *= mix(1.0 - smoothstep(150.0, 400.0, distance), 1.0, smoothstep(2.5, 6.0, half_width));
     // A lake: the bed shows through where it shoals, deep water is dark and opaque
     // (with the depth measured, shallows fade to nothing: the real shore shows through)
     let shallow_alpha = select(0.55, 0.0, measured >= 0.0);

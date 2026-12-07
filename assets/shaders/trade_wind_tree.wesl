@@ -33,7 +33,7 @@ const BOUNCE_LIGHT: f32 = 1.0;
 
 /// The crown in the model's space: centre x, y, z and horizontal radius.
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var<uniform> crown: vec4<f32>;
-/// x: 1 for leaves.
+/// x: 1 for leaves; y: 1 for a rock; z: 1 for what stands on the ground.
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> tree_flags: vec4<f32>;
 
 fn hash2(p: vec2<f32>) -> f32 {
@@ -114,7 +114,8 @@ fn fragment(
     let self_shade = mix(1.0, crown_shade, smoothstep(30.0, 140.0, length(vertex_output.world_position.xz - view.world_position.xz)));
     let sun_seen = smoothstep(0.15, 0.85, baked.b) * self_shade;
     // Crowns stand 20 to 30 m above the ground the bake measured: they see more of the sky
-    let sky_seen = mix(baked.a, 1.0, 0.35);
+    // (things on the ground see what the ground sees: `tree_flags.z`)
+    let sky_seen = mix(baked.a, 1.0, select(0.35, 0.0, tree_flags.z > 0.5));
     let bounce = bounce_sample.rgb * BOUNCE_LIGHT;
     let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0));
     let lit = select((sun_seen + SKY_SHARE * (sky_seen + bounce)) / (1.0 + SKY_SHARE), vec3<f32>(1.0), outside);
@@ -123,6 +124,19 @@ fn fragment(
     // leaves' diffuse light, while their glint (specular, bright facing a low sun) stayed, and
     // past the near shadow maps the forest sparkled gold where it should be in shade
     pbr_input.directional_shadow_factor *= select(sun_seen, 1.0, outside);
+
+@if(MESHLET_MESH_MATERIAL_PASS) {
+    // Where a plant or a rock meets the ground little light gets in: its foot is darker, and
+    // a plant's lower leaves are under its upper ones. (No ray is traced for this: the
+    // screen-space ambient occlusion that would give it costs 15 ms here.)
+    if tree_flags.z > 0.5 {
+        let above = vertex_output.world_position.y - vertex_output.instance_origin.y;
+        let reach = mix(0.45, 0.28, step(0.001, tree_flags.y)) * vertex_output.instance_origin.w;
+        let contact = mix(0.62, 1.0, smoothstep(-0.05, reach, above));
+        pbr_input.diffuse_occlusion *= contact;
+        pbr_input.specular_occlusion *= contact;
+    }
+}
 
     var out: FragmentOutput;
 @if(PREPASS_PIPELINE) {

@@ -2599,19 +2599,58 @@ fn wanted_lod(distance: f32) -> usize {
         .unwrap_or(LOD_DISTANCE.len())
 }
 
-/// Picks each chunk's level by its distance to the camera, starts building missing fine levels
-/// on background threads (nearest first, a few at a time), shows the finest ready level up to
-/// the wanted one, and drops fine meshes of chunks that are far again.
+/// The flat floor of the deep sea (see [`follow_ocean`]).
+#[derive(Component)]
+pub struct DeepFloor;
+
 /// Keeps the ocean's grid centred under the camera (its waves are fixed in the world).
 pub fn follow_ocean(
+    mut commands: Commands,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut oceans: Query<&mut Transform, (With<OceanSurface>, Without<SurfLayer>)>,
     mut layers: Query<&mut Transform, With<SurfLayer>>,
+    island: Option<Res<Island>>,
+    mut floor: Local<Option<Entity>>,
+    mut floors: Query<&mut Transform, (With<DeepFloor>, Without<OceanSurface>, Without<SurfLayer>)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let Some(camera) = cameras.iter().next() else {
         return;
     };
     let eye = camera.translation();
+    // The deep sea's floor: flat, 400 m down, under the camera, wherever the map has none (the
+    // terrain's chunks stop a few kilometres off the reefs). The water over it is as dark as
+    // over no floor at all, but the water's optics measure their depth against something.
+    if island.is_some() {
+        match *floor {
+            None => {
+                *floor = Some(
+                    commands
+                        .spawn((
+                            DeepFloor,
+                            Mesh3d(meshes.add(Plane3d::default().mesh().size(1.0, 1.0))),
+                            MeshMaterial3d(materials.add(StandardMaterial {
+                                base_color: Color::srgb(0.02, 0.03, 0.045),
+                                perceptual_roughness: 1.0,
+                                reflectance: 0.0,
+                                ..default()
+                            })),
+                            Transform::from_xyz(eye.x, -400.0, eye.z).with_scale(Vec3::new(160_000.0, 1.0, 160_000.0)),
+                            NotShadowCaster,
+                            bevy::camera::visibility::NoFrustumCulling,
+                        ))
+                        .id(),
+                );
+            }
+            Some(_) => {
+                for mut transform in &mut floors {
+                    // (in steps of a kilometre: nothing on it to see slide)
+                    transform.translation = Vec3::new((eye.x / 1000.0).round() * 1000.0, -400.0, (eye.z / 1000.0).round() * 1000.0);
+                }
+            }
+        }
+    }
     for mut transform in &mut oceans {
         transform.translation = Vec3::new(eye.x, transform.translation.y, eye.z);
     }
@@ -3073,34 +3112,42 @@ pub fn stream_trees(
     }
 }
 
+/// Height in metres of the palm `palm_meshes` makes from `seed`.
+pub fn palm_height(seed: u32) -> f32 {
+    let h1 = hash2(seed as i32 * 31 + 1, 7 - seed as i32);
+    if seed % 5 == 4 { 6.0 + h1 * 3.0 } else { 12.0 + h1 * 8.0 }
+}
+
 /// A coconut palm, trunk and fronds (one unit = one metre at scale 1), from `seed`.
 pub fn palm_meshes(seed: u32) -> (Mesh, Mesh) {
     let h = |k: u32| hash2(seed as i32 * 31 + k as i32, k as i32 * 7 - seed as i32);
     let mut trunk = super::MeshBuilder::default();
     let mut fronds = super::MeshBuilder::default();
-    let height = 9.0 + h(1) * 5.0;
+    // (coconut palms stand 12 to 20 m; one seed in five is a young one, half that)
+    let height = if seed % 5 == 4 { 6.0 + h(1) * 3.0 } else { 12.0 + h(1) * 8.0 };
     // The trunk leans and curves back up towards the light
     let lean_dir = {
         let a = h(2) * std::f32::consts::TAU;
         Vec3::new(a.cos(), 0.0, a.sin())
     };
-    let lean = 0.12 + h(3) * 0.25;
+    let lean = 0.06 + h(3) * 0.22;
     let spine = |t: f32| Vec3::Y * (height * t) + lean_dir * (height * lean * (t * 1.6 - t * t * 0.8));
-    const RINGS: usize = 14;
-    const SIDES: usize = 8;
+    const RINGS: usize = 40;
+    const SIDES: usize = 12;
     for r in 0..=RINGS {
         let t = r as f32 / RINGS as f32;
         let centre = spine(t);
-        let radius = 0.2 - 0.07 * t + 0.08 * (1.0 - (t * 6.0).min(1.0));
+        // (slender, a swollen foot, a slight bulge under the crown)
+        let foot = 1.0 - (t * height / 1.2).min(1.0);
+        let radius = 0.17 - 0.04 * t + 0.13 * foot * foot + 0.03 * (1.0 - ((1.0 - t) * height / 0.8).min(1.0));
         let up = (spine((t + 0.01).min(1.0)) - spine((t - 0.01).max(0.0))).normalize();
         let side = up.cross(Vec3::Z).normalize_or(Vec3::X);
         let other = up.cross(side);
         for s in 0..=SIDES {
             let a = s as f32 / SIDES as f32 * std::f32::consts::TAU;
             let n = side * a.cos() + other * a.sin();
-            // Ring scars every half metre
-            let scar = 1.0 + 0.04 * ((t * height * 12.0).sin());
-            trunk.vertex(centre + n * radius * scar, n, [s as f32 / SIDES as f32, t * height]);
+            // (the leaf scars' rings are the bark texture's: a photographed coconut trunk)
+            trunk.vertex(centre + n * radius, n, [s as f32 / SIDES as f32, t * height / 1.1]);
         }
     }
     for r in 0..RINGS {
@@ -3114,7 +3161,7 @@ pub fn palm_meshes(seed: u32) -> (Mesh, Mesh) {
     // narrow leaflets on both sides (the feathery look of a coconut palm), young fronds upright,
     // old ones drooping, a few dead ones hanging brown against the trunk, coconuts under them
     let crown = spine(1.0);
-    let count = 22 + (h(4) * 7.0) as u32;
+    let count = 24 + (h(4) * 9.0) as u32;
     for f in 0..count {
         let fh = |k: u32| h(100 + f * 13 + k);
         // Spread round the crown by the golden angle, as fronds grow
@@ -3122,12 +3169,8 @@ pub fn palm_meshes(seed: u32) -> (Mesh, Mesh) {
         let age = (f as f32 + fh(3) * 2.0) / count as f32;
         palm_frond(&mut fronds, crown, azimuth, age, false, &fh);
     }
-    // Dead fronds, folded and hanging along the trunk (bark-coloured, with the trunk)
-    for f in 0..(2 + (h(5) * 3.0) as u32) {
-        let fh = |k: u32| h(500 + f * 17 + k);
-        let azimuth = fh(1) * std::f32::consts::TAU;
-        palm_frond(&mut trunk, crown - Vec3::Y * 0.2, azimuth, 1.0, true, &fh);
-    }
+    // (dead fronds hanging down the trunk were drawn once, in the bark's colour: from any
+    // distance they read as frayed ropes)
     // Coconuts: a cluster under the fronds
     for c in 0..(5 + (h(6) * 7.0) as u32) {
         let ch = |k: u32| h(700 + c * 11 + k);
@@ -3163,8 +3206,9 @@ pub fn palm_meshes(seed: u32) -> (Mesh, Mesh) {
 /// frond texture's columns), v from the leaflet's base (0) to its tip (1); the midrib at u 0.02.
 fn palm_frond(b: &mut super::MeshBuilder, crown: Vec3, azimuth: f32, age: f32, dead: bool, fh: &dyn Fn(u32) -> f32) {
     let out = Vec3::new(azimuth.cos(), 0.0, azimuth.sin());
-    let length = if dead { 3.2 + fh(2) * 1.0 } else { 3.0 + (1.0 - (age - 0.45).abs()) * 2.2 + fh(2) * 0.8 };
-    let (rise, droop) = if dead { (-2.4, 0.3) } else { (1.1 - age * 1.4, 0.45 + age * 0.55) };
+    let length = if dead { 3.2 + fh(2) * 1.0 } else { 4.0 + (1.0 - (age - 0.45).abs()) * 1.9 + fh(2) * 0.8 };
+    // (young fronds stand, the oldest hang below the crown: a ball of fronds, not a rosette)
+    let (rise, droop) = if dead { (-2.4, 0.3) } else { (1.45 - age * 1.9, 0.5 + age * 0.65) };
     let reach = if dead { 0.25 } else { 1.0 };
     let point = |t: f32| crown + out * (length * t * reach) + Vec3::Y * (length * (rise * t - droop * t * t));
     let tangent = |t: f32| (point((t + 0.01).min(1.0)) - point((t - 0.01).max(0.0))).normalize();
@@ -3184,7 +3228,7 @@ fn palm_frond(b: &mut super::MeshBuilder, crown: Vec3, azimuth: f32, age: f32, d
         b.indices.extend_from_slice(&[a, d, c, c, d, e]);
     }
     // Leaflets
-    let pairs = if dead { 30 } else { 64 };
+    let pairs = if dead { 30 } else { 84 };
     for k in 0..pairs {
         let t = 0.1 + 0.88 * k as f32 / (pairs - 1) as f32;
         let p = point(t);
@@ -3192,14 +3236,14 @@ fn palm_frond(b: &mut super::MeshBuilder, crown: Vec3, azimuth: f32, age: f32, d
         let across = along.cross(Vec3::Y).normalize_or(Vec3::X);
         let frond_up = across.cross(along).normalize_or(Vec3::Y);
         let frond_up = if frond_up.y < 0.0 { -frond_up } else { frond_up };
-        let mut size = 1.15 * (1.0 - (t - 0.35).powi(2) * 2.3).clamp(0.18, 1.0);
+        let mut size = 1.35 * (1.0 - (t - 0.35).powi(2) * 2.3).clamp(0.18, 1.0);
         if dead {
             size *= 0.75;
         }
         for (si, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let j = |q: u32| fh(1000 + k * 7 + si as u32 * 3 + q);
             // The V: up near the base, down towards the tip; a little random per leaflet
-            let lift = if dead { -1.2 } else { 0.55 - 1.05 * t - age * 0.35 } + (j(1) - 0.5) * 0.25;
+            let lift = if dead { -1.2 } else { 0.4 - 1.2 * t - age * 0.55 } + (j(1) - 0.5) * 0.25;
             let dir = (across * side * lift.cos() + frond_up * lift.sin() + along * (0.35 + 0.15 * j(2))).normalize();
             let length = size * (0.85 + 0.3 * j(3));
             let tone = 0.1 + 0.88 * j(4);
@@ -3208,12 +3252,12 @@ fn palm_frond(b: &mut super::MeshBuilder, crown: Vec3, azimuth: f32, age: f32, d
             let mut prev: Option<(u32, u32)> = None;
             for s in 0..=STEPS {
                 let f = s as f32 / STEPS as f32;
-                let centre = p + dir * (length * f) - Vec3::Y * (length * 0.32 * f * f);
-                let width = 0.042 * (1.0 - f).powf(0.7) + 0.003;
-                let flat = (dir - Vec3::Y * (0.64 * f)).normalize().cross(along).normalize_or(Vec3::Y);
+                let centre = p + dir * (length * f) - Vec3::Y * (length * 0.5 * f * f);
+                let width = 0.027 * (1.0 - f).powf(0.6) + 0.002;
+                let flat = (dir - Vec3::Y * (1.0 * f)).normalize().cross(along).normalize_or(Vec3::Y);
                 let flat = if flat.y < 0.0 { -flat } else { flat };
                 // Normals lean up, so the crown lights as a mass rather than as edge-on paper
-                let n = (flat + Vec3::Y * 0.6).normalize();
+                let n = (flat + Vec3::Y * 0.3).normalize();
                 let a = b.vertex(centre - along * width, n, [tone, f]);
                 let c = b.vertex(centre + along * width, n, [tone, f]);
                 if let Some((pa, pc)) = prev {
@@ -3237,14 +3281,15 @@ pub fn palm_frond_texture() -> Image {
             let along = y as f32 / (n - 1) as f32;
             let h = hash2(x as i32 * 13 + 7, 3);
             // Mostly green, some leaflets lighter or yellowing
-            let green = Vec3::new(0.11, 0.22, 0.04).lerp(Vec3::new(0.26, 0.36, 0.08), tone);
-            let yellowed = Vec3::new(0.55, 0.50, 0.20);
-            let mut c = green.lerp(yellowed, if h > 0.9 { 0.6 } else { 0.0 });
+            // (the deep, glossy green of coconut leaflets: the first palette was a fern's)
+            let green = Vec3::new(0.03, 0.075, 0.012).lerp(Vec3::new(0.1, 0.17, 0.03), tone);
+            let yellowed = Vec3::new(0.32, 0.3, 0.09);
+            let mut c = green.lerp(yellowed, if h > 0.93 { 0.6 } else { 0.0 });
             // Paler at the base, a dry brown tip
             c = c.lerp(c * 1.25, (1.0 - along * 4.0).max(0.0) * 0.5);
-            c = c.lerp(Vec3::new(0.40, 0.32, 0.18), ((along - 0.82) / 0.18).clamp(0.0, 1.0) * 0.7);
+            c = c.lerp(Vec3::new(0.25, 0.2, 0.09), ((along - 0.9) / 0.1).clamp(0.0, 1.0) * 0.5);
             if x < 3 {
-                c = Vec3::new(0.42, 0.45, 0.18);
+                c = Vec3::new(0.22, 0.26, 0.08);
             }
             let to_srgb = |v: f32| ((v.clamp(0.0, 1.0)).powf(1.0 / 2.2) * 255.0) as u8;
             data[(y * n + x) * 4..(y * n + x) * 4 + 4].copy_from_slice(&[to_srgb(c.x), to_srgb(c.y), to_srgb(c.z), 255]);

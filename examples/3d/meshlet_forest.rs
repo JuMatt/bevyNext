@@ -87,6 +87,8 @@ mod tahiti;
 // The moving origin that keeps positions small on a map 209 km wide.
 #[path = "meshlet_forest/origin.rs"]
 mod origin;
+#[path = "meshlet_forest/props.rs"]
+mod props;
 #[cfg(target_os = "macos")]
 #[path = "meshlet_forest/metalfx.rs"]
 mod metalfx;
@@ -346,12 +348,12 @@ impl Config {
                     .filter_map(|stage| stage.trim().parse().ok())
                     .collect()
             }),
-            // (the island: two cascades over 160 m, 1024 texels, the second every third frame, 10 px
+            // (the island: two cascades over 300 m (160 m cost the same), 1024 texels, the second every third frame, 10 px
             // of error: its trees take their shade from the bake beyond 140 m, and three
             // cascades over 450 m at 2048 cost 21 ms of a 47 ms frame low over the forest;
             // these cost 5)
             cascades: env_or("CASCADES", if valley || island { 2 } else { 4 }),
-            shadow_distance: env_or("SHADOW_DIST", if valley { 200.0 } else if island { 160.0 } else { 600.0 }),
+            shadow_distance: env_or("SHADOW_DIST", if valley { 200.0 } else if island { 300.0 } else { 600.0 }),
             shadow_map: env_or("SHADOW_MAP", if island { 1024 } else { 2048 }),
             terrain_shadows: env_or("TERRAIN_SHADOWS", 1u8) != 0,
             cascade_every: env_or("CASCADE_EVERY", if island { 3 } else { 2 }),
@@ -683,6 +685,67 @@ struct Sweep {
 #[derive(Component)]
 struct BenchCamera;
 
+/// `VIEW_RIVER=x,z,up`: stands in the river whose mouth is nearest to map position `x`, `z`
+/// (the mouths are logged at load), `up` metres upstream of it, `VIEW_HEIGHT` (3 m) above the
+/// water and `VIEW_SIDE` (0) of its half width towards the right bank, looking upstream.
+fn river_view(dem: &tahiti::Dem) -> Option<Transform> {
+    let text = std::env::var("VIEW_RIVER").ok()?;
+    let v: Vec<f32> = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    let (near, up) = (Vec2::new(*v.first()?, *v.get(1)?), *v.get(2)?);
+    let river = dem
+        .rivers
+        .rivers
+        .iter()
+        .filter(|r| r.points.len() > 4)
+        .min_by(|a, b| a.points.last().unwrap().xz.distance(near).total_cmp(&b.points.last().unwrap().xz.distance(near)))?;
+    // Walk upstream from the mouth
+    let mut left = up;
+    let mut k = river.points.len() - 1;
+    while k > 1 && left > 0.0 {
+        left -= river.points[k].xz.distance(river.points[k - 1].xz);
+        k -= 1;
+    }
+    let (here, ahead) = (river.points[k], river.points[k.saturating_sub(6)]);
+    let upstream = (ahead.xz - here.xz).normalize_or(Vec2::X);
+    let right = Vec2::new(-upstream.y, upstream.x);
+    let at = here.xz + right * here.half_width * env_or("VIEW_SIDE", 0.0_f32);
+    info!("VIEW_RIVER: at {at} (map), level {:.1} m, half width {:.1} m, catchment {:.1} km2.", here.level, here.half_width, here.area);
+    Some(
+        Transform::from_xyz(at.x, here.level + env_or("VIEW_HEIGHT", 3.0_f32), at.y)
+            .looking_to(Vec3::new(upstream.x, 0.0, upstream.y), Vec3::Y)
+            .with_rotation_local_x(env_or("FLY_PITCH", -4.0_f32).to_radians()),
+    )
+}
+
+/// `VIEW_BEACH=x,z`: stands on the beach nearest to map position `x`, `z` towards the sea,
+/// where the sand is a metre above it, `VIEW_HEIGHT` (2 m) up, looking along the shore with
+/// the sea on the right (`VIEW_TURN` degrees further right).
+fn beach_view(dem: &tahiti::Dem) -> Option<Transform> {
+    let text = std::env::var("VIEW_BEACH").ok()?;
+    let v: Vec<f32> = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    let mut p = Vec2::new(*v.first()?, *v.get(1)?);
+    let seaward = |p: Vec2| {
+        let d = |q: Vec2| dem.inland_distance(q.x, q.y);
+        Vec2::new(d(p - Vec2::X * 20.0) - d(p + Vec2::X * 20.0), d(p - Vec2::Y * 20.0) - d(p + Vec2::Y * 20.0)).normalize_or(Vec2::X)
+    };
+    for _ in 0..4000 {
+        if dem.ground(p.x, p.y) < 1.0 {
+            break;
+        }
+        p += seaward(p) * 2.0;
+    }
+    let out = seaward(p);
+    let along = Vec2::new(out.y, -out.x);
+    let turn = env_or("VIEW_TURN", 20.0_f32).to_radians();
+    let look = along * turn.cos() + out * turn.sin();
+    info!("VIEW_BEACH: at {p} (map), ground {:.1} m.", dem.ground(p.x, p.y));
+    Some(
+        Transform::from_xyz(p.x, dem.ground(p.x, p.y).max(0.0) + env_or("VIEW_HEIGHT", 2.0_f32), p.y)
+            .looking_to(Vec3::new(look.x, 0.0, look.y), Vec3::Y)
+            .with_rotation_local_x(env_or("FLY_PITCH", -6.0_f32).to_radians()),
+    )
+}
+
 /// `GPU_TIMES=1`: every three seconds, the time the GPU spent in each render pass that took
 /// more than 0.3 ms (smoothed), to find what a slow frame is made of.
 struct GpuTimes;
@@ -842,7 +905,7 @@ fn main() {
                 .chain()
                 .before(bevy::transform::TransformSystems::Propagate),
         )
-        .add_systems(Startup, (setup, cpu_light_clustering))
+        .add_systems(Startup, (setup, cpu_light_clustering, props::load_kit))
         .add_systems(
             Update,
             gamepad_flight.after(bevy::camera_controller::free_camera::run_freecamera_controller),
@@ -863,6 +926,8 @@ fn main() {
                 update_hlod,
                 tahiti::stream_terrain,
                 tahiti::stream_trees,
+                props::finish_kit,
+                props::stream_props,
                 tahiti::follow_ocean,
                 tahiti::spawn_fft_surface,
             )
@@ -976,7 +1041,7 @@ fn setup(
                     .looking_to(flat, Vec3::Y)
                     .with_rotation_local_x(env_or("FLY_PITCH", -26.0_f32).to_radians())
             }
-            _ => view,
+            _ => river_view(dem).or_else(|| beach_view(dem)).unwrap_or(view),
         }
     } else if config.valley {
         let (x, z) = (env_or("VIEW_X", 12.0_f32), env_or("VIEW_Z", 0.0_f32));
@@ -1083,6 +1148,17 @@ fn setup(
         match env_or("AA", if config.tahiti.is_some() { "taa" } else { "smaa" }.to_string()).as_str() {
             "taa" => {
                 camera.insert(TemporalAntiAliasing::default());
+                // Temporal anti-aliasing softens what the 720p render already has little of:
+                // the sea's fine waves and the foam's edges most. Contrast-adaptive sharpening
+                // after it gives the edges back (`SHARPEN`, 0 to 1; 0 = off).
+                let sharpen = env_or("SHARPEN", if config.tahiti.is_some() { 0.7_f32 } else { 0.0 });
+                if sharpen > 0.0 {
+                    camera.insert(bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening {
+                        enabled: true,
+                        sharpening_strength: sharpen,
+                        denoise: false,
+                    });
+                }
             }
             "fxaa" => {
                 camera.insert(bevy::anti_alias::fxaa::Fxaa::default());
@@ -2295,21 +2371,29 @@ fn plant_forest(
                 palm: false,
             })
             .collect();
+        // (a photographed coconut trunk: Poly Haven's CC0 `palm_tree_bark`)
+        let mut bark = |map: &str, srgb: bool| images.add(texture_with_mips(&format!("trade_wind/pbr/textures/palm_tree_bark_{map}_1k.png"), srgb));
+        let bark_arm = bark("arm", false);
         let trunk_material = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.36, 0.32, 0.27),
-            perceptual_roughness: 0.95,
+            base_color: Color::srgb(0.8, 0.78, 0.74),
+            base_color_texture: Some(bark("diff", true)),
+            normal_map_texture: Some(bark("nor_gl", false)),
+            metallic_roughness_texture: Some(bark_arm.clone()),
+            occlusion_texture: Some(bark_arm),
+            perceptual_roughness: 1.0,
+            metallic: 1.0,
             ..default()
         });
         let frond_material = materials.add(StandardMaterial {
             // (tones per leaflet and dry tips from the texture)
             base_color: Color::WHITE,
             base_color_texture: Some(images.add(tahiti::palm_frond_texture())),
-            perceptual_roughness: 0.6,
-            reflectance: 0.35,
-            diffuse_transmission: 0.35,
+            perceptual_roughness: 0.5,
+            reflectance: 0.36,
+            diffuse_transmission: 0.3,
             ..default()
         });
-        for seed in 0..3 {
+        for seed in 0..5 {
             let (trunk, fronds) = tahiti::palm_meshes(seed);
             let bake = |mesh: &Mesh| {
                 MeshletMesh::from_mesh(mesh, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR)
@@ -2321,7 +2405,7 @@ fn plant_forest(
                 bark_material: trunk_material.clone(),
                 leaf_material: frond_material.clone(),
                 // (the fronds' head, about 9 to 14 m up)
-                crown: Vec4::new(0.0, 11.5, 0.0, 4.0),
+                crown: Vec4::new(0.0, tahiti::palm_height(seed), 0.0, 4.5),
                 scale: (0.85, 1.15),
                 widen: (1.0, 1.0),
                 weight: 1.0,

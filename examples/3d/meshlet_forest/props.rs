@@ -1,0 +1,608 @@
+//! The island's props: rocks, driftwood, shells and low plants along the rivers and on the
+//! beaches, as cells of meshlet instances streamed around the camera like the trees.
+//!
+//! The pieces are photogrammetry from Poly Haven (CC0), converted by
+//! `docs/trade_wind/props_kit.py` into `assets/trade_wind/props/<piece>.mesh` and three maps per
+//! set (`<set>_diff.png`, `_nor.png`, `_arm.png`). Plants' leaves are cut out of their cards
+//! into real geometry there: the cluster renderer draws no alpha cut-outs.
+//!
+//! No pop-in: a piece is planted from the distance where it is about two pixels tall (three
+//! tiers by size, each with its own cells and reach), against ground of its own colour.
+//!
+//! `PROPS=0` switches the layer off; `PROPS_LOG=1` logs what each tier holds.
+
+use super::origin::MapOrigin;
+use super::tahiti::{Dem, Island, TreeBake, TreeBakeExtension, TreeMaterial};
+use bevy::{
+    light::NotShadowCaster,
+    mesh::{Indices, PrimitiveTopology},
+    pbr::experimental::meshlet::{
+        MeshletCell, MeshletMesh, MeshletMesh3d, MeshletTwoSided, MeshletWindSway,
+        MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
+    },
+    platform::collections::HashMap,
+    prelude::*,
+    tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
+};
+use std::{
+    fs::File,
+    io::{BufReader, BufWriter},
+    path::PathBuf,
+    sync::Arc,
+};
+
+/// What a piece is, for the planting rules.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Class {
+    /// A mossy boulder, 1 to 3 m.
+    Boulder,
+    /// A small scan of dark rock, scaled up into boulders and down into cobbles.
+    Rock,
+    /// A plate of beach rubble, 4.6 m across.
+    Rubble,
+    Log,
+    Branch,
+    Shell,
+    Fern,
+    Broadleaf,
+}
+
+/// (piece, texture set, class)
+const PIECES: &[(&str, &str, Class)] = &[
+    ("moss_rock_01", "moss_rocks_1", Class::Boulder),
+    ("moss_rock_02", "moss_rocks_1", Class::Boulder),
+    ("moss_rock_03", "moss_rocks_1", Class::Boulder),
+    ("moss_rock_04", "moss_rocks_1", Class::Boulder),
+    ("moss_rock_05", "moss_rocks_1", Class::Boulder),
+    ("moss_rock_06", "moss_rocks_1", Class::Boulder),
+    ("moss_rock_07", "moss_rocks_2", Class::Boulder),
+    ("moss_rock_08", "moss_rocks_2", Class::Boulder),
+    ("moss_rock_09", "moss_rocks_2", Class::Boulder),
+    ("moss_rock_10", "moss_rocks_2", Class::Boulder),
+    ("moss_rock_11", "moss_rocks_2", Class::Boulder),
+    ("moss_rock_12", "moss_rocks_2", Class::Boulder),
+    ("moss_rock_13", "moss_rocks_2", Class::Boulder),
+    ("rock_07", "rock_07", Class::Rock),
+    ("rock_09", "rock_09", Class::Rock),
+    ("stone_01", "stone_01", Class::Rock),
+    ("sand_rocks", "sand_rocks", Class::Rubble),
+    ("driftwood_trunk", "driftwood", Class::Log),
+    ("branch_a", "branches", Class::Branch),
+    ("branch_b", "branches", Class::Branch),
+    ("branch_c", "branches", Class::Branch),
+    ("shell", "shell", Class::Shell),
+    ("fern_a", "fern", Class::Fern),
+    ("fern_b", "fern", Class::Fern),
+    ("fern_c", "fern", Class::Fern),
+    ("fern_d", "fern", Class::Fern),
+    ("anthurium_a", "anthurium", Class::Broadleaf),
+    ("anthurium_b", "anthurium", Class::Broadleaf),
+    ("anthurium_c", "anthurium", Class::Broadleaf),
+    ("anthurium_d", "anthurium", Class::Broadleaf),
+    ("calathea_a", "calathea", Class::Broadleaf),
+    ("calathea_b", "calathea", Class::Broadleaf),
+    ("calathea_c", "calathea", Class::Broadleaf),
+];
+
+/// A tier of props: pieces of one size, in cells of `cell` metres out to `reach` metres.
+#[derive(Clone, Copy)]
+struct Tier {
+    cell: f32,
+    reach: f32,
+    /// Metres between the points tried.
+    spacing: f32,
+    shadows: bool,
+}
+
+/// Boulders, logs and rubble; low plants; cobbles, branches and shells.
+// (reach: where a piece of the tier's size is about two pixels tall at 720p)
+const TIERS: [Tier; 3] = [
+    Tier { cell: 128.0, reach: 800.0, spacing: 3.0, shadows: true },
+    Tier { cell: 64.0, reach: 300.0, spacing: 0.9, shadows: true },
+    Tier { cell: 32.0, reach: 140.0, spacing: 0.7, shadows: false },
+];
+
+/// A piece ready to plant.
+#[derive(Clone)]
+struct Piece {
+    mesh: Handle<MeshletMesh>,
+    set: usize,
+    class: Class,
+    /// Its size in metres as modelled.
+    size: Vec3,
+}
+
+/// What the planting threads know of a piece.
+#[derive(Clone, Copy)]
+struct PieceInfo {
+    class: Class,
+    size: Vec3,
+}
+
+#[derive(Resource)]
+pub struct Kit {
+    pieces: Vec<Piece>,
+    info: Arc<Vec<PieceInfo>>,
+    /// Each set's plain material, and its material with the island's lighting bake (made once
+    /// the bake exists).
+    sets: Vec<(Handle<StandardMaterial>, bool, f32)>,
+    baked: Vec<Handle<TreeMaterial>>,
+    cells: [HashMap<(i32, i32), Vec<Entity>>; 3],
+    pending: [HashMap<(i32, i32), Task<Vec<Vec<Transform>>>>; 3],
+}
+
+/// The kit being read and baked on background threads.
+#[derive(Resource)]
+pub struct KitLoading {
+    meshes: Vec<Option<Task<(MeshletMesh, Vec3)>>>,
+    done: Vec<Option<(MeshletMesh, Vec3)>>,
+    textures: Vec<Option<Task<[Image; 3]>>>,
+    images: Vec<Option<[Image; 3]>>,
+    sets: Vec<&'static str>,
+}
+
+fn root() -> PathBuf {
+    PathBuf::from(std::env::var("BEVY_ASSET_ROOT").unwrap_or_else(|_| ".".into())).join("assets/trade_wind")
+}
+
+/// Reads a `.mesh` written by `props_kit.py`: the mesh and its size.
+fn read_mesh(path: &std::path::Path) -> Option<(Mesh, Vec3, u64)> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 12 || &bytes[..4] != b"TWPM" {
+        return None;
+    }
+    let count = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let (vertices, indices) = (count(4), count(8));
+    if bytes.len() < 12 + vertices * 32 + indices * 4 {
+        return None;
+    }
+    let float = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let (mut positions, mut normals, mut uvs) = (Vec::with_capacity(vertices), Vec::with_capacity(vertices), Vec::with_capacity(vertices));
+    let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+    for v in 0..vertices {
+        let at = 12 + v * 32;
+        let p = [float(at), float(at + 4), float(at + 8)];
+        lo = lo.min(Vec3::from(p));
+        hi = hi.max(Vec3::from(p));
+        positions.push(p);
+        normals.push([float(at + 12), float(at + 16), float(at + 20)]);
+        uvs.push([float(at + 24), float(at + 28)]);
+    }
+    let start = 12 + vertices * 32;
+    let indices: Vec<u32> = (0..indices).map(|i| count(start + i * 4) as u32).collect();
+    let mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(indices));
+    Some((mesh, hi - lo, bytes.len() as u64))
+}
+
+/// Starts reading the kit, if the island has one (`assets/trade_wind/props`).
+pub fn load_kit(mut commands: Commands) {
+    if super::env_or("PROPS", 1u8) == 0 || !root().join("props/moss_rock_01.mesh").exists() {
+        return;
+    }
+    let pool = AsyncComputeTaskPool::get();
+    let meshes = PIECES
+        .iter()
+        .map(|&(name, _, _)| {
+            Some(pool.spawn(async move {
+                let path = root().join(format!("props/{name}.mesh"));
+                let (mesh, size, bytes) = read_mesh(&path).unwrap_or_else(|| panic!("could not read {}", path.display()));
+                // (the cache is named after the source's size: a new conversion bakes again)
+                let cache = root().join(format!("cache/prop_{name}_{bytes}.meshlet"));
+                if let Some(baked) = File::open(&cache).ok().and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok()) {
+                    return (baked, size);
+                }
+                let baked = MeshletMesh::from_mesh(&mesh, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR)
+                    .unwrap_or_else(|e| panic!("{name} does not convert to a meshlet mesh: {e:?}"));
+                if let Ok(file) = File::create(&cache) {
+                    let _ = baked.write_to(&mut BufWriter::new(file));
+                }
+                (baked, size)
+            }))
+        })
+        .collect::<Vec<_>>();
+    let mut sets: Vec<&'static str> = Vec::new();
+    for &(_, set, _) in PIECES {
+        if !sets.contains(&set) {
+            sets.push(set);
+        }
+    }
+    let textures = sets
+        .iter()
+        .map(|&set| {
+            Some(pool.spawn(async move {
+                [("diff", true), ("nor", false), ("arm", false)]
+                    .map(|(map, srgb)| super::texture_with_mips(&format!("trade_wind/props/{set}_{map}.png"), srgb))
+            }))
+        })
+        .collect::<Vec<_>>();
+    commands.insert_resource(KitLoading {
+        done: vec![None; meshes.len()],
+        images: (0..textures.len()).map(|_| None).collect(),
+        meshes,
+        textures,
+        sets,
+    });
+}
+
+/// Collects the kit as its pieces finish, and makes the [`Kit`] when all have.
+pub fn finish_kit(
+    mut commands: Commands,
+    loading: Option<ResMut<KitLoading>>,
+    mut meshlets: ResMut<Assets<MeshletMesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Some(mut loading) = loading else {
+        return;
+    };
+    let loading = &mut *loading;
+    for (slot, done) in loading.meshes.iter_mut().zip(&mut loading.done) {
+        if let Some(task) = slot
+            && let Some(result) = block_on(future::poll_once(task))
+        {
+            *done = Some(result);
+            *slot = None;
+        }
+    }
+    for (slot, done) in loading.textures.iter_mut().zip(&mut loading.images) {
+        if let Some(task) = slot
+            && let Some(result) = block_on(future::poll_once(task))
+        {
+            *done = Some(result);
+            *slot = None;
+        }
+    }
+    if loading.done.iter().any(Option::is_none) || loading.images.iter().any(Option::is_none) {
+        return;
+    }
+    let sets: Vec<(Handle<StandardMaterial>, bool, f32)> = loading
+        .sets
+        .iter()
+        .zip(loading.images.iter_mut())
+        .map(|(&set, maps)| {
+            let [diff, nor, arm] = maps.take().unwrap();
+            let plant = matches!(set, "fern" | "anthurium" | "calathea");
+            let arm = images.add(arm);
+            // The scans as photographed, a little darker under the forest's light. (A
+            // procedural moss and a recolouring to basalt in the shader were tried and
+            // dropped: they flattened what makes a scan look real. The river's rocks are the
+            // mossy scans, moss and all; the bare ones are the beaches'.)
+            let tint = match set {
+                "moss_rocks_1" | "moss_rocks_2" => Color::srgb(0.82, 0.84, 0.8),
+                "rock_07" | "stone_01" => Color::srgb(0.5, 0.5, 0.53),
+                "rock_09" | "sand_rocks" => Color::srgb(0.7, 0.7, 0.72),
+                "fern" | "anthurium" | "calathea" => Color::srgb(0.8, 0.86, 0.72),
+                "driftwood" | "branches" => Color::srgb(0.7, 0.68, 0.64),
+                _ => Color::WHITE,
+            };
+            let material = materials.add(StandardMaterial {
+                base_color: tint,
+                base_color_texture: Some(images.add(diff)),
+                normal_map_texture: Some(images.add(nor)),
+                metallic_roughness_texture: Some(arm.clone()),
+                occlusion_texture: Some(arm),
+                perceptual_roughness: 1.0,
+                metallic: 1.0,
+                reflectance: if plant { 0.3 } else { 0.25 },
+                diffuse_transmission: if plant { 0.25 } else { 0.0 },
+                ..default()
+            });
+            let moss = if matches!(set, "moss_rocks_1" | "moss_rocks_2" | "rock_07" | "rock_09" | "stone_01" | "sand_rocks") { 1.0 } else { 0.0 };
+            (material, plant, moss)
+        })
+        .collect();
+    let pieces: Vec<Piece> = PIECES
+        .iter()
+        .zip(loading.done.iter_mut())
+        .map(|(&(_, set, class), done)| {
+            let (mesh, size) = done.take().unwrap();
+            Piece { mesh: meshlets.add(mesh), set: loading.sets.iter().position(|s| *s == set).unwrap(), class, size }
+        })
+        .collect();
+    info!("Props: {} pieces in {} sets ready.", pieces.len(), sets.len());
+    let info = Arc::new(pieces.iter().map(|p| PieceInfo { class: p.class, size: p.size }).collect());
+    commands.insert_resource(Kit { pieces, info, sets, baked: Vec::new(), cells: default(), pending: default() });
+    commands.remove_resource::<KitLoading>();
+}
+
+fn hash(a: i32, b: i32, k: u32) -> f32 {
+    let mut h = (a as u32).wrapping_mul(0x9E37_79B1) ^ (b as u32).wrapping_mul(0x85EB_CA77) ^ k.wrapping_mul(0xC2B2_AE3D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297A_2D39);
+    h ^= h >> 15;
+    (h >> 8) as f32 / 16_777_216.0
+}
+
+/// Smooth noise in 0..1 with features `scale` metres across.
+fn noise(x: f32, z: f32, scale: f32, k: u32) -> f32 {
+    let (u, v) = (x / scale, z / scale);
+    let (i, j) = (u.floor(), v.floor());
+    let (fu, fv) = (u - i, v - j);
+    let (su, sv) = (fu * fu * (3.0 - 2.0 * fu), fv * fv * (3.0 - 2.0 * fv));
+    let (i, j) = (i as i32, j as i32);
+    let a = hash(i, j, k) + (hash(i + 1, j, k) - hash(i, j, k)) * su;
+    let b = hash(i, j + 1, k) + (hash(i + 1, j + 1, k) - hash(i, j + 1, k)) * su;
+    a + (b - a) * sv
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Plants cell `key` of tier `tier`: each piece's instances, in map coordinates.
+fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<Vec<Transform>> {
+    let t = TIERS[tier];
+    let mut out = vec![Vec::new(); pieces.len()];
+    let of = |class: Class| -> Vec<usize> { (0..pieces.len()).filter(|&k| pieces[k].class == class).collect() };
+    let (boulders, rocks, rubble, logs, branches, shells, ferns, broadleaves) = (
+        of(Class::Boulder),
+        of(Class::Rock),
+        of(Class::Rubble),
+        of(Class::Log),
+        of(Class::Branch),
+        of(Class::Shell),
+        of(Class::Fern),
+        of(Class::Broadleaf),
+    );
+    let origin = Vec2::new(key.0 as f32, key.1 as f32) * t.cell;
+    // Where anything can stand, at 8 m: by a river, or on the shore. Most cells have neither.
+    const COARSE: f32 = 8.0;
+    let side = (t.cell / COARSE) as i32;
+    let per = (COARSE / t.spacing).ceil() as i32;
+    let area = (COARSE / per as f32).powi(2);
+    for cj in 0..side {
+        for ci in 0..side {
+            let c = origin + (Vec2::new(ci as f32, cj as f32) + 0.5) * COARSE;
+            let by_river = dem.rivers.nearest(c.x, c.y).is_some_and(|(d, _, half, _)| d - half < 60.0);
+            let shore = dem.model(c.x, c.y) > -4.0 && dem.sand(c.x, c.y) > 0.02 && dem.inland_distance(c.x, c.y) < 70.0;
+            if !by_river && !shore {
+                continue;
+            }
+            for pj in 0..per {
+                for pi in 0..per {
+                    let (gi, gj) = (
+                        ((origin.x / COARSE) as i32 + ci) * per + pi,
+                        ((origin.y / COARSE) as i32 + cj) * per + pj,
+                    );
+                    let seed = tier as u32 * 16;
+                    let h = |k: u32| hash(gi, gj, seed + k);
+                    let p = origin
+                        + Vec2::new(ci as f32, cj as f32) * COARSE
+                        + (Vec2::new(pi as f32, pj as f32) + Vec2::new(h(0), h(1))) * (COARSE / per as f32);
+                    let (x, z) = (p.x, p.y);
+                    let chance = h(2);
+                    // (the cheapest tests first: most points are turned down by them)
+                    let river = dem.rivers.nearest(x, z).map(|(d, level, half, _)| (d - half, level, half));
+                    let edge = river.map_or(f32::MAX, |r| r.0);
+                    let sand = if shore { dem.sand(x, z) } else { 0.0 };
+                    if edge > 52.0 && sand < 0.05 {
+                        continue;
+                    }
+                    // What stands here, if anything: (piece, height wanted in metres, share sunk)
+                    let mut choice: Option<(usize, f32, f32)> = None;
+                    let pick = |group: &[usize], u: f32| group[((u * group.len() as f32) as usize).min(group.len() - 1)];
+                    let rocky_shore = noise(x, z, 110.0, 7) > 0.6;
+                    match tier {
+                        0 => {
+                            // Boulders in and beside rivers, most in the small steep ones
+                            if let Some((edge, _, half)) = river
+                                && edge < 5.0
+                            {
+                                let density = 0.03 + (0.004 - 0.03) * smoothstep(2.0, 10.0, half);
+                                let mid = if edge < -half * 0.4 && half > 4.0 { 0.4 } else { 1.0 };
+                                if chance < density * mid * area {
+                                    choice = Some((pick(&boulders, h(4)), 0.45 + 1.1 * h(5) * h(5), 0.3));
+                                } else if chance > 1.0 - 0.0012 * area && edge < 2.0 {
+                                    choice = Some((pick(&logs, h(4)), 0.0, 0.25));
+                                }
+                            }
+                            // (no rocks or rubble on the beaches: the scans that fit a river
+                            // bed looked dumped on sand)
+                            if choice.is_none() && sand > 0.6 && chance > 1.0 - 0.0006 * area {
+                                choice = Some((pick(&logs, h(4)), 0.0, 0.3));
+                            }
+                        }
+                        1 => {
+                            // Low plants: thick on the banks, thinning over 50 m into the
+                            // jungle's floor, in clumps; small at the water, the broad-leaved
+                            // ones waist-high further in, under the trees
+                            if (0.25..50.0).contains(&edge) && sand < 0.4 {
+                                let clump = 0.3 + 1.4 * smoothstep(0.3, 0.75, noise(x, z, 7.0, 3));
+                                let inland = smoothstep(4.0, 20.0, edge);
+                                let density = (1.1 * (1.0 - smoothstep(3.0, 16.0, edge)) + 0.3 * (1.0 - smoothstep(30.0, 50.0, edge))) * clump;
+                                if chance < density * area {
+                                    choice = Some(if h(3) < 0.55 - 0.15 * inland {
+                                        (pick(&ferns, h(4)), 0.5 + 0.7 * h(5) + 0.5 * inland * h(13), 0.03)
+                                    } else {
+                                        (pick(&broadleaves, h(4)), 0.45 + 0.8 * h(5) + 0.9 * inland * h(13), 0.03)
+                                    });
+                                }
+                            }
+                        }
+                        _ => {
+                            // Cobbles along the water's edge and on gravel bars; branches on
+                            // the banks; cobbles, branches and shells on the beaches
+                            let bar = if edge < 8.0 { dem.rivers.sediment(x, z) } else { 0.0 };
+                            if edge.abs() < 2.5 || bar > 0.3 {
+                                if chance < 0.55 * area {
+                                    choice = Some((pick(&boulders, h(4)), 0.1 + 0.32 * h(5) * h(5), 0.35));
+                                } else if chance > 1.0 - 0.02 * area {
+                                    choice = Some((pick(&branches, h(4)), 0.0, 0.2));
+                                }
+                            } else if sand > 0.6 {
+                                if chance > 1.0 - 0.012 * area {
+                                    choice = Some((pick(&branches, h(4)), 0.0, 0.25));
+                                } else if chance > 1.0 - 0.03 * area {
+                                    choice = Some((pick(&shells, h(4)), 0.0, 0.3));
+                                }
+                            }
+                        }
+                    }
+                    let Some((piece, height, sunk)) = choice else {
+                        continue;
+                    };
+                    let ground = dem.ground(x, z);
+                    let class = pieces[piece].class;
+                    // Not out at sea, and plants not in the water; things of the beach above
+                    // the swash
+                    if ground < -0.5 {
+                        continue;
+                    }
+                    if let Some((edge, level, _)) = river
+                        && matches!(class, Class::Fern | Class::Broadleaf)
+                        && (ground < level + 0.05 || edge < 0.0)
+                    {
+                        continue;
+                    }
+                    if edge > 52.0 && matches!(class, Class::Log | Class::Branch | Class::Shell) && !(0.25..2.2).contains(&ground) {
+                        continue;
+                    }
+                    let size = pieces[piece].size;
+                    let scale = if height > 0.0 { height / size.y.max(0.01) } else { 0.8 + 0.5 * h(6) };
+                    // Rocks lie as they fell: any heading, a little tilted, wider or flatter
+                    let (tilt, squash) = match class {
+                        Class::Boulder | Class::Rock => (0.25, Vec3::new(0.85 + 0.4 * h(9), 0.8 + 0.4 * h(10), 0.85 + 0.4 * h(11))),
+                        Class::Log | Class::Branch => (0.08, Vec3::ONE),
+                        Class::Rubble | Class::Shell => (0.03, Vec3::ONE),
+                        Class::Fern | Class::Broadleaf => (0.1, Vec3::new(1.0, 0.85 + 0.3 * h(9), 1.0)),
+                    };
+                    let rotation = Quat::from_rotation_y(h(7) * std::f32::consts::TAU)
+                        * Quat::from_rotation_x((h(8) - 0.5) * 2.0 * tilt)
+                        * Quat::from_rotation_z((h(12) - 0.5) * 2.0 * tilt);
+                    out[piece].push(
+                        Transform::from_xyz(x, ground - size.y * scale * sunk, z)
+                            .with_rotation(rotation)
+                            .with_scale(squash * scale),
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Cells planted at once on background threads, per tier.
+const PLANTING_AT_ONCE: usize = 24;
+
+/// Keeps each tier's cells within its reach of the camera.
+pub fn stream_props(
+    mut commands: Commands,
+    kit: Option<ResMut<Kit>>,
+    island: Option<Res<Island>>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    tree_bake: Option<Res<TreeBake>>,
+    standard: Res<Assets<StandardMaterial>>,
+    mut tree_materials: ResMut<Assets<TreeMaterial>>,
+    origin: Res<MapOrigin>,
+    time: Res<Time<Real>>,
+    mut next_log: Local<f32>,
+) {
+    let (Some(mut kit), Some(island), Some(camera), Some(tree_bake)) = (kit, island, cameras.iter().next(), tree_bake) else {
+        return;
+    };
+    let kit = &mut *kit;
+    if kit.baked.is_empty() {
+        // (the trees' material: the mountains' baked shadows and the canopy's shade fall on
+        // the props as on everything else)
+        kit.baked = kit
+            .sets
+            .iter()
+            .map(|(material, _, moss)| {
+                tree_materials.add(TreeMaterial {
+                    base: standard.get(material).cloned().unwrap_or_default(),
+                    extension: TreeBakeExtension {
+                        bake: tree_bake.bake.clone(),
+                        bake_grid: tree_bake.grid,
+                        bounce: tree_bake.bounce.clone(),
+                        crown: Vec4::ZERO,
+                        flags: Vec4::new(0.0, *moss, 1.0, 0.0),
+                    },
+                })
+            })
+            .collect();
+    }
+    let eye3 = origin.map(camera.translation());
+    let eye = eye3.xz();
+    let pool = AsyncComputeTaskPool::get();
+    for (tier, t) in TIERS.iter().enumerate() {
+        let distance = |key: (i32, i32)| {
+            let lo = Vec2::new(key.0 as f32, key.1 as f32) * t.cell;
+            eye.clamp(lo, lo + Vec2::splat(t.cell)).distance(eye)
+        };
+        kit.cells[tier].retain(|key, entities| {
+            if distance(*key) <= t.reach + t.cell {
+                return true;
+            }
+            for &entity in entities.iter() {
+                commands.entity(entity).despawn();
+            }
+            false
+        });
+        kit.pending[tier].retain(|key, _| distance(*key) <= t.reach);
+        let mut finished = Vec::new();
+        for (&key, task) in kit.pending[tier].iter_mut() {
+            if let Some(planted) = block_on(future::poll_once(task)) {
+                finished.push((key, planted));
+            }
+        }
+        for (key, planted) in finished {
+            kit.pending[tier].remove(&key);
+            let mut entities = Vec::new();
+            for (piece, transforms) in planted.into_iter().enumerate() {
+                if transforms.is_empty() {
+                    continue;
+                }
+                let p = &kit.pieces[piece];
+                let plant = kit.sets[p.set].1;
+                let mut entity = commands.spawn((
+                    ChildOf(origin.root),
+                    MeshletMesh3d(p.mesh.clone()),
+                    MeshMaterial3d(kit.baked[p.set].clone()),
+                    MeshletCell::new(transforms),
+                ));
+                if plant {
+                    // (leaves from both sides; they move in the wind as the trees' do, far
+                    // more for their height)
+                    entity.insert((MeshletTwoSided, MeshletWindSway(super::TREE_SWAY * 60.0)));
+                }
+                if !t.shadows || (tier as u32) >= super::env_or("PROP_SHADOWS", 3u32) {
+                    entity.insert(NotShadowCaster);
+                }
+                entities.push(entity.id());
+            }
+            kit.cells[tier].insert(key, entities);
+        }
+        let room = PLANTING_AT_ONCE.saturating_sub(kit.pending[tier].len());
+        if room == 0 {
+            continue;
+        }
+        let reach = (t.reach / t.cell).ceil() as i32 + 1;
+        let centre = ((eye.x / t.cell).floor() as i32, (eye.y / t.cell).floor() as i32);
+        let mut wanted: Vec<((i32, i32), f32)> = (-reach..=reach)
+            .flat_map(|di| (-reach..=reach).map(move |dj| (centre.0 + di, centre.1 + dj)))
+            .filter(|key| !kit.cells[tier].contains_key(key) && !kit.pending[tier].contains_key(key))
+            .map(|key| (key, distance(key)))
+            .filter(|(_, d)| *d <= t.reach)
+            .collect();
+        if wanted.len() > room {
+            wanted.select_nth_unstable_by(room, |a, b| a.1.total_cmp(&b.1));
+            wanted.truncate(room);
+        }
+        for (key, _) in wanted {
+            let (dem, info) = (island.dem.clone(), kit.info.clone());
+            kit.pending[tier].insert(key, pool.spawn(async move { plant(&dem, &info, tier, key) }));
+        }
+    }
+    if std::env::var("PROPS_LOG").is_ok() && time.elapsed_secs() >= *next_log {
+        *next_log = time.elapsed_secs() + 3.0;
+        let count = |tier: usize| (kit.cells[tier].len(), kit.cells[tier].values().map(Vec::len).sum::<usize>(), kit.pending[tier].len());
+        info!("PROPS_LOG: (cells, entities, pending) boulders {:?}, plants {:?}, small {:?}", count(0), count(1), count(2));
+    }
+}
