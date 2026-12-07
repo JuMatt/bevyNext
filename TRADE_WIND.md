@@ -1010,3 +1010,39 @@ Each step gets a number from the bench or a scene like it before the next one st
 - Bakes are not bit-identical between machines, so judge the builder by the per-distance
   table it prints here, not by numbers from elsewhere.
 - The cluster path needs `Msaa::Off` and opaque materials.
+
+## Beaches, sand and the shore break (2026-12-07, evening)
+
+- **Sand** (`trade_wind_terrain_fragment.wesl`). Poly Haven's `sand_03` at its real size (2 m a
+  tile, a millimetre a texel) replaces `coast_sand_01`, whose ripples striped every beach. Only
+  its tone and relief are used; the colour is the beach's. Per-grain tone, tilt and sun-catching
+  facets come from an integer hash in cells sized to the pixel. No parallax on sand.
+- **Precision.** On Tahiti render and map coordinates are the same numbers, tens of kilometres
+  from the origin, where a float steps by 2 mm. The terrain's vertex shader now puts in `uv` the
+  position relative to a point near the camera (a multiple of 64 m), and the sand uses that. What
+  is drawn with it must repeat over 64 m (texture tiles, grain cells, foam cells do).
+- **Black and white sand** (`Dem::sand_zones`, `Dem::white_sand`). Tahiti's own beaches are black
+  basalt sand; white coral sand from Punaauia to Paea and at Maui beach; Moorea, Tetiaroa and
+  Maiao white. Sources: Air Tahiti Nui's and Les Deux Pieds Dehors' beach guides.
+- **Marks in the sand** (`SandMarks`, `sand_marks` in the shader; the bird's belly shuffle in
+  `game.rs`). Written, then set aside at the user's request: off unless `SAND_MARKS=1`. They are
+  shapes in the sand's shading, not displaced sand.
+- **Palms.** Leaflets as wide as they are spaced (the crown was a see-through comb), fronds'
+  gloss as the forest's leaves, grey trunks. Odd seeds lean hard (`palm_lean`) and are planted
+  only within 45 m of the water, turned to lean out over it.
+- **Grass** on the island is tinted to the forest edge's green (it was a lime lawn).
+- **Shore break** (`swash`, `foam_cells`, `foam_lace`, the same code in the sea's and the
+  terrain's shaders). A bore every 6.5 s comes in over the last 13 m of water, runs up the sand
+  as a sheet with a foam front, drains back leaving lace. Strong only where a pass lets the
+  swell in (`Dem::surf`, carried in the sand vertices' colour alpha; the sea takes it from its
+  texture's pass channel), a lap of thin foam inside the lagoons.
+  The sea texture's coast distance is 16 m at the waterline (30 m cells).
+- **Lidar** (`docs/trade_wind/lidar_shore.py` mosaics the tiles). SHOM/Litto3D 2015, 5 x 5 km off
+  Faa'a, 1 m and 5 m grids, kept outside the repository (7.8 GB, in the user's Downloads).
+  Measured and applied to every island's made-up shore: reef flat 0.8 to 1.7 m deep, crest 0.3
+  to 0.8 m; the channel a trough 18 to 25 m deep with walls 50 m wide; the fore reef 4 m down
+  at 55 m, 15 at 125, 30 at 170, 46 at 250; natural shores rising 1 in 9, 1.5 m up 12 m in
+  (`sea_depth`, and the foreshore ceiling in `land_ground`). The survey's own shore is mostly
+  the airport's, so its grids are not used as terrain.
+
+Not done: waterfalls and peaks; the river water's dimming from the bake; the ferns' cut edges.

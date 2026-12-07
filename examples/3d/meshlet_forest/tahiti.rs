@@ -24,7 +24,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     platform::collections::HashMap,
     prelude::*,
-    render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
+    render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat},
     shader::ShaderRef,
     tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
 };
@@ -227,6 +227,48 @@ impl Dem {
         Vec2::new(((lon - lon0) / dlon) as f32 * self.east, ((lat0 - lat) / dlat) as f32 * self.south) + self.corner
     }
 
+    /// Where the sand is white. Tahiti is a young volcano and its own beaches are black basalt
+    /// sand (Lafayette, Pointe Venus, Papenoo and the east coast, Taharuu at Papara, Teahupoo,
+    /// Tautira); coral sand, white, lies where a wide lagoon feeds the shore: the west coast
+    /// from Punaauia to Paea (Toaroto, Vaiava at PK 18, Rohotu) and Maui beach on the south
+    /// coast. Moorea, Tetiaroa and Maiao are white. Returns Tahiti's rectangle (min x, min z,
+    /// max x, max z) and the white stretches inside it as circles (x, z, radius; 0 unused).
+    pub fn sand_zones(&self) -> SandZones {
+        let nw = self.world_at(-17.47, -149.66);
+        let se = self.world_at(-17.93, -149.10);
+        let spots: [(f64, f64, f32); 6] = [
+            (-17.615, -149.618, 1900.0),
+            (-17.640, -149.614, 1900.0),
+            (-17.665, -149.602, 1900.0),
+            (-17.690, -149.592, 1900.0),
+            (-17.712, -149.586, 1700.0),
+            (-17.776, -149.297, 900.0),
+        ];
+        let mut white = [Vec4::ZERO; 8];
+        for (slot, (lat, lon, radius)) in white.iter_mut().zip(spots) {
+            let p = self.world_at(lat, lon);
+            *slot = Vec4::new(p.x, p.y, radius, 0.0);
+        }
+        SandZones { tahiti: Vec4::new(nw.x, nw.y, se.x, se.y), white }
+    }
+
+    /// 1 where the sand at `x`, `z` is white coral sand, 0 where it is black (as the terrain's
+    /// shader works it out from [`Dem::sand_zones`]).
+    pub fn white_sand(&self, x: f32, z: f32) -> f32 {
+        let zones = self.sand_zones();
+        let t = zones.tahiti;
+        let inside = |a: f32, b: f32, v: f32| ((v - a) / 400.0).clamp(0.0, 1.0).min(((b - v) / 400.0).clamp(0.0, 1.0));
+        let mut black = inside(t.x, t.z, x) * inside(t.y, t.w, z);
+        for w in zones.white {
+            if w.z > 0.0 {
+                let d = Vec2::new(x - w.x, z - w.y).length() / w.z;
+                let k = ((1.0 - d) / 0.35).clamp(0.0, 1.0);
+                black *= 1.0 - k * k * (3.0 - 2.0 * k);
+            }
+        }
+        1.0 - black
+    }
+
     /// The grid's size in metres (x, z).
     pub fn size(&self) -> Vec2 {
         Vec2::new(self.width as f32 * self.east, self.height as f32 * self.south)
@@ -406,6 +448,14 @@ impl Dem {
         // Never below 30 cm on land (the swash zone excepted), or the sea shows through
         let g = ((model * (0.35 + 0.65 * beach) + detail).max(0.3 * beach) + shore_detail + swash * (1.0 - beach))
             .max(0.3 * beach + 0.1);
+        // The foreshore, as the lidar survey of Tahiti's north-west shore has it (Litto3D 2015,
+        // the natural stretches): the ground climbs about 1 in 9 from the waterline, a metre
+        // and a half up some 12 m in, whatever stands behind. The elevation model's 30 m cells
+        // know nothing of that: where a hill reaches the coast they made a bank of sand
+        // several metres high falling straight into the sea, with no beach for a wave to run
+        // up. So a ceiling over the first metres, lifting off steeply behind them
+        let foreshore = 0.35 + 0.11 * inland.min(12.0) + (inland - 12.0).max(0.0) * 0.45 + berm * 0.5;
+        let g = g.min(foreshore.max(0.4));
         // River beds and lake floors cut in last
         let carved = self.rivers.carve(x, z, g);
         // Land stays above the sea, or the ocean shows through it in the sea texture's square
@@ -441,22 +491,36 @@ impl Dem {
             // - the back reef: a broad flat of pale sand and coral heads a metre or two
             //   down, the bright turquoise band, shoaling to the crest;
             // - passes: deep cuts from the open sea into the channel and the bays.
+            // Depths from the lidar survey of the lagoon off Faa'a (Litto3D 2015): the reef
+            // flat lies 0.8 to 1.7 m down (1.2 at its middle), its crest 0.3 to 0.8 m under
+            // the surface; the channel is a trough, not a bowl: 18 m deep (to 25), its floor
+            // nearly level, its walls dropping from the flat in some 50 m.
             let t = d / reef;
-            let flat = 0.5 + 1.3 * smooth(0.0, 0.12, t) - 1.0 * smooth(0.7, 1.0, t);
+            let inside = reef - d;
+            let flat = 0.5 + 0.9 * smooth(0.0, 0.12, t) + 0.3 * smooth(0.3, 0.6, t) - 1.1 * smooth(-160.0, -25.0, -inside);
             let wide = smooth(380.0, 850.0, reef);
             let along = 0.35 + 0.65 * smooth(-0.25, 0.25, fbm(x / 1300.0 + 3.0, z / 1300.0 - 8.0, 2));
-            let bell = (-((t - 0.34) / 0.17).powi(2)).exp();
-            let channel = bell * wide * along * 20.0;
+            // (its edges wander: bays and spurs of the flat, tens of metres across)
+            let across = d + fbm(x / 170.0 - 6.0, z / 170.0 + 2.0, 3) * 70.0 * wide;
+            let wall = 55.0;
+            let trough = smooth(0.13 * reef, 0.13 * reef + wall, across) * (1.0 - smooth(0.47 * reef - wall, 0.47 * reef, across));
+            let floor = 19.0 + 4.0 * fbm(x / 420.0 + 1.0, z / 420.0 + 9.0, 2);
+            let channel = trough * wide * along * floor;
             // Coral heads standing off the sand, and holes in it
-            let heads = fbm(x / 38.0 + 4.0, z / 38.0, 3) * 0.7 * smooth(0.15, 0.5, t);
+            let heads = fbm(x / 38.0 + 4.0, z / 38.0, 3) * 0.7 * smooth(0.15, 0.5, t) * (1.0 - trough);
             let lagoon = (flat + channel + heads).max(0.3);
             lagoon + (22.0 - lagoon).max(0.0) * pass * smooth(0.02, 0.2, t)
         } else {
-            // The crest, just awash, then the fore reef: a slope of coral down to 20 m over
-            // 150 m (the paler band outside the breakers), then the island's flank falling
-            // away. A pass cuts a deep channel through the crest
+            // Outside the crest, as the same survey has the fore reef: a ramp of spurs down
+            // to 4 m over the first 55 m, then steepening, 8 m down at 90 m, 15 at 125, 30 at
+            // 170, 46 at 250; then the island's flank falling away. A pass cuts a deep
+            // channel through the crest
             let out = d - reef;
-            let slope = 0.4 + out * 0.13 + (out / 260.0).powi(2) * 70.0;
+            let ramp = 0.5 + 3.5 * (out / 55.0).min(1.0).powf(1.4);
+            let o = (out - 55.0).max(0.0);
+            let fore = 0.05 * o.min(120.0) + (o.min(120.0) / 120.0).powi(2) * 20.0 + (o - 120.0).max(0.0) * 0.2
+                + ((o - 200.0).max(0.0) / 400.0).powi(2) * 60.0;
+            let slope = ramp + fore;
             slope.max(26.0 * pass.max(self.known_pass(x, z)))
         }
     }
@@ -485,6 +549,13 @@ impl Dem {
         let n = fbm(x / 1800.0 - 11.0, z / 1800.0 + 4.0, 2);
         let made_up = ((n - 0.32) / 0.1).clamp(0.0, 1.0);
         1.0 + 4.0 * made_up.max(self.known_pass(x, z))
+    }
+
+    /// How hard the sea breaks on the shore at `x`, `z`, 0.22 to 1: a lap behind a barrier
+    /// reef, surf where a pass lets the swell in (the river mouths, where Tahiti's black
+    /// surf beaches are). The sea's shader takes the same from its texture's pass channel.
+    pub fn surf(&self, x: f32, z: f32) -> f32 {
+        0.22 + 0.78 * (self.pass_factor(x, z) - 1.0) / 4.0
     }
 
     /// How much `x`, `z` lies in one of the real passes (1 in its channel).
@@ -563,7 +634,10 @@ impl Dem {
             let width = self.reef_distance(x, z);
             let reef = coast - width;
             let t = (coast / width.max(1.0)).clamp(0.0, 1.0);
-            let sand = Vec3::new(0.56, 0.53, 0.44) * (0.9 + 0.2 * fbm(x / 25.0, z / 25.0, 2));
+            // (off a black beach the floor is the same basalt sand, paler out in the lagoon
+            // where the reef's own sand takes over)
+            let white = self.white_sand(x, z).max(((coast - 60.0) / 240.0).clamp(0.0, 1.0));
+            let sand = Vec3::new(0.2, 0.2, 0.19).lerp(Vec3::new(0.56, 0.53, 0.44), white) * (0.9 + 0.2 * fbm(x / 25.0, z / 25.0, 2));
             let coral = Vec3::new(0.13, 0.11, 0.07) * (0.7 + 0.6 * fbm(x / 9.0 + 3.0, z / 9.0, 3));
             let rock = Vec3::new(0.05, 0.055, 0.05);
             // Coral heads: scattered on the back reef, denser towards the crest
@@ -584,7 +658,7 @@ impl Dem {
         // Bare faces are mossy basalt, not grey stone
         let rock = Vec3::new(0.17, 0.20, 0.12);
         // The mean of the shader's sand texture, so the far beach matches the near one
-        let sand = Vec3::new(0.70, 0.62, 0.50);
+        let sand = Vec3::new(0.21, 0.2, 0.19).lerp(Vec3::new(0.74, 0.70, 0.62), self.white_sand(x, z));
         // (an olive tropical grass, not lawn green)
         let grass = Vec3::new(0.16, 0.27, 0.07) * (0.9 + 0.2 * fbm(x / 60.0, z / 60.0, 2));
         // Rainforest canopy: a bright, yellowish green in the sun (the shader adds the crowns)
@@ -1174,6 +1248,10 @@ fn grid_mesh(
                     colour[3] = ((ground - fan.level) / 1.5).clamp(0.0, 1.0);
                 }
             }
+            // (on sand: how hard the sea breaks on this shore, for the shader's shore break)
+            if share > 0.0 {
+                colour[3] = dem.surf(p.x, p.y);
+            }
             colours.push(colour);
             uvs.push([p.x / 32.0, p.y / 32.0]);
         }
@@ -1239,7 +1317,7 @@ pub struct TerrainExtension {
     /// x, y: [`canopy_fade`]; z, w: [`UNDER_CANOPY_FADE`].
     #[uniform(100)]
     pub fade: Vec4,
-    /// Beach sand (Poly Haven's CC0 `coast_sand_01`): albedo, OpenGL normal, AO/roughness/metal.
+    /// Beach sand (Poly Haven's CC0 `sand_03`): albedo, OpenGL normal, AO/roughness/metal.
     #[texture(101)]
     #[sampler(102)]
     pub sand_albedo: Handle<Image>,
@@ -1282,6 +1360,91 @@ pub struct TerrainExtension {
     /// x, y: map coordinates of the render origin (see `origin.rs`), for what is fixed to the map.
     #[uniform(124)]
     pub origin: Vec4,
+    /// What the bird left in the sand ([`SandMarks`]).
+    #[uniform(125)]
+    pub marks: SandMarkList,
+    /// Where the sand is white and where black ([`Dem::sand_zones`]), in map coordinates.
+    #[uniform(126)]
+    pub sand_zones: SandZones,
+}
+
+/// See [`Dem::sand_zones`].
+#[derive(Clone, ShaderType)]
+pub struct SandZones {
+    pub tahiti: Vec4,
+    pub white: [Vec4; 8],
+}
+
+/// The most marks the sand keeps: the oldest go as new ones are made.
+pub const SAND_MARKS: usize = 64;
+
+/// [`SandMarks`] as the terrain's shader reads them, in render coordinates: `bounds` a circle
+/// round them all (x, z, radius) and their number; each x, z, heading angle, kind.
+#[derive(Clone, ShaderType)]
+pub struct SandMarkList {
+    pub bounds: Vec4,
+    pub items: [Vec4; SAND_MARKS],
+}
+
+impl Default for SandMarkList {
+    fn default() -> Self {
+        Self { bounds: Vec4::ZERO, items: [Vec4::ZERO; SAND_MARKS] }
+    }
+}
+
+/// What the bird leaves in the sand, drawn by the terrain's shader (`sand_marks` there): map
+/// x, z, the angle of the bird's heading, and the kind (1 the hollow where it lay, 2 a push
+/// along on its belly with the feet's prints either side, 3 the feet's prints of a landing or
+/// a takeoff).
+#[derive(Resource, Default)]
+pub struct SandMarks {
+    marks: std::collections::VecDeque<Vec4>,
+    changed: bool,
+}
+
+impl SandMarks {
+    pub const HOLLOW: f32 = 1.0;
+    pub const PUSH: f32 = 2.0;
+    pub const FEET: f32 = 3.0;
+
+    /// A mark at map position `at` (x, z), the bird heading along `heading` (x, z).
+    pub fn press(&mut self, at: Vec2, heading: Vec2, kind: f32) {
+        if self.marks.len() == SAND_MARKS {
+            self.marks.pop_front();
+        }
+        self.marks.push_back(Vec4::new(at.x, at.y, heading.y.atan2(heading.x), kind));
+        self.changed = true;
+    }
+}
+
+/// Hands the marks to the terrain's material when one was made or the origin moved.
+pub fn apply_sand_marks(
+    mut marks: ResMut<SandMarks>,
+    origin: Res<MapOrigin>,
+    mut terrain: ResMut<Assets<TerrainMaterial>>,
+    mut applied: Local<Option<Vec2>>,
+) {
+    if marks.marks.is_empty() || (!marks.changed && *applied == Some(origin.offset)) {
+        return;
+    }
+    marks.changed = false;
+    *applied = Some(origin.offset);
+    let mut list = SandMarkList::default();
+    let o = origin.offset;
+    let mut centre = Vec2::ZERO;
+    for (slot, m) in list.items.iter_mut().zip(&marks.marks) {
+        *slot = Vec4::new(m.x - o.x, m.y - o.y, m.z, m.w);
+        centre += slot.xy();
+    }
+    centre /= marks.marks.len() as f32;
+    let radius = list.items[..marks.marks.len()].iter().map(|m| m.xy().distance(centre)).fold(0.0, f32::max) + 0.7;
+    list.bounds = Vec4::new(centre.x, centre.y, radius, marks.marks.len() as f32);
+    let ids: Vec<_> = terrain.ids().collect();
+    for id in ids {
+        if let Some(mut m) = terrain.get_mut(id) {
+            m.extension.marks = list.clone();
+        }
+    }
 }
 
 impl MaterialExtension for TerrainExtension {
@@ -2262,6 +2425,8 @@ pub fn spawn(
             floor_albedo: sediment[5].clone(),
             floor_normal: sediment[6].clone(),
             origin: Vec4::ZERO,
+            marks: SandMarkList::default(),
+            sand_zones: dem.sand_zones(),
         },
     });
     let chunks_x = dem.width.div_ceil(CHUNK);
@@ -2942,8 +3107,10 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
                 continue;
             }
             let cover = dem.forest_cover(x, z);
+            let near_shore = dem.inland_distance(x, z) < 45.0;
             let (kind, chance) = if h(3) < palm_density(dem, x, z) && !palms.is_empty() {
-                (pick(&palms, h(4)), 1.0)
+                // (the hard leaners, the odd seeds, only at the water's edge)
+                (if near_shore { pick(&palms, h(4)) } else { palms[((h(4) * 3.0) as usize).min(2) * 2 % palms.len()] }, 1.0)
             } else if !broadleaf.is_empty() {
                 // Closed forest: every point with real cover gets a tree
                 (pick(&broadleaf, h(4)), cover.sqrt())
@@ -2967,7 +3134,14 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
             let wide = scale * (wlo + (whi - wlo) * h(8)) * [1.0, 1.1, 1.3, 1.5][band as usize];
             out[kind].push(
                 Transform::from_xyz(x, dem.ground(x, z) - 0.3, z)
-                    .with_rotation(Quat::from_rotation_y(h(7) * std::f32::consts::TAU))
+                    .with_rotation(Quat::from_rotation_y(if kinds[kind].palm && near_shore {
+                        // Leaning out over the water (the mesh leans towards +x)
+                        let d = |qx: f32, qz: f32| dem.inland_distance(qx, qz);
+                        let sea = Vec2::new(d(x - 20.0, z) - d(x + 20.0, z), d(x, z - 20.0) - d(x, z + 20.0));
+                        (-sea.y).atan2(sea.x) + (h(7) - 0.5) * 1.2
+                    } else {
+                        h(7) * std::f32::consts::TAU
+                    }))
                     .with_scale(Vec3::new(wide, scale, wide)),
             );
         }
@@ -3118,6 +3292,12 @@ pub fn palm_height(seed: u32) -> f32 {
     if seed % 5 == 4 { 6.0 + h1 * 3.0 } else { 12.0 + h1 * 8.0 }
 }
 
+/// How far the palm of `seed` leans: its crown stands 0.8 times this times its height to the
+/// side (+x) of its foot. Odd seeds lean hard, the palms of the water's edge.
+pub fn palm_lean(seed: u32) -> f32 {
+    [0.1, 0.42, 0.2, 0.62, 0.14][seed as usize % 5]
+}
+
 /// A coconut palm, trunk and fronds (one unit = one metre at scale 1), from `seed`.
 pub fn palm_meshes(seed: u32) -> (Mesh, Mesh) {
     let h = |k: u32| hash2(seed as i32 * 31 + k as i32, k as i32 * 7 - seed as i32);
@@ -3126,11 +3306,10 @@ pub fn palm_meshes(seed: u32) -> (Mesh, Mesh) {
     // (coconut palms stand 12 to 20 m; one seed in five is a young one, half that)
     let height = if seed % 5 == 4 { 6.0 + h(1) * 3.0 } else { 12.0 + h(1) * 8.0 };
     // The trunk leans and curves back up towards the light
-    let lean_dir = {
-        let a = h(2) * std::f32::consts::TAU;
-        Vec3::new(a.cos(), 0.0, a.sin())
-    };
-    let lean = 0.06 + h(3) * 0.22;
+    // (always towards +x: the planting turns that out to sea along the shore, where coconut
+    // palms lean over the water for its light)
+    let lean_dir = Vec3::X;
+    let lean = palm_lean(seed);
     let spine = |t: f32| Vec3::Y * (height * t) + lean_dir * (height * lean * (t * 1.6 - t * t * 0.8));
     const RINGS: usize = 40;
     const SIDES: usize = 12;
@@ -3252,8 +3431,10 @@ fn palm_frond(b: &mut super::MeshBuilder, crown: Vec3, azimuth: f32, age: f32, d
             let mut prev: Option<(u32, u32)> = None;
             for s in 0..=STEPS {
                 let f = s as f32 / STEPS as f32;
-                let centre = p + dir * (length * f) - Vec3::Y * (length * 0.5 * f * f);
-                let width = 0.027 * (1.0 - f).powf(0.6) + 0.002;
+                let centre = p + dir * (length * f) - Vec3::Y * (length * 0.65 * f * f);
+                // (as wide as they are spaced, so a frond is a blade along its rib and a comb only at
+                // its edge: narrower, the crown was a see-through tangle of threads from any distance)
+                let width = 0.044 * (1.0 - f).powf(0.55) + 0.003;
                 let flat = (dir - Vec3::Y * (1.0 * f)).normalize().cross(along).normalize_or(Vec3::Y);
                 let flat = if flat.y < 0.0 { -flat } else { flat };
                 // Normals lean up, so the crown lights as a mass rather than as edge-on paper
@@ -3282,7 +3463,7 @@ pub fn palm_frond_texture() -> Image {
             let h = hash2(x as i32 * 13 + 7, 3);
             // Mostly green, some leaflets lighter or yellowing
             // (the deep, glossy green of coconut leaflets: the first palette was a fern's)
-            let green = Vec3::new(0.03, 0.075, 0.012).lerp(Vec3::new(0.1, 0.17, 0.03), tone);
+            let green = Vec3::new(0.03, 0.075, 0.013).lerp(Vec3::new(0.1, 0.17, 0.032), tone);
             let yellowed = Vec3::new(0.32, 0.3, 0.09);
             let mut c = green.lerp(yellowed, if h > 0.93 { 0.6 } else { 0.0 });
             // Paler at the base, a dry brown tip

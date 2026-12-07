@@ -94,10 +94,141 @@ fn parallax(tex: texture_2d<f32>, samp: sampler, uv: vec2<f32>, view_ts: vec3<f3
     return mix(cur, cur + delta, saturate(w));
 }
 
-/// Brightens the texture (a darker, browner sand) to the pale coral sand of the island's beaches.
-const SAND_TINT: vec3<f32> = vec3<f32>(1.9, 2.0, 2.15);
-/// Wind direction over the beach (the trade wind), for the ripples.
-const WIND: vec2<f32> = vec2<f32>(0.958, 0.287);
+/// The sand photograph's mean colour (linear), and the colour of the island's coral sand.
+const SAND_MEAN: vec3<f32> = vec3<f32>(0.150, 0.117, 0.078);
+const SAND_COLOUR: vec3<f32> = vec3<f32>(0.50, 0.44, 0.35);
+/// The black sand of Tahiti's own beaches: ground basalt, a warm dark grey.
+const BLACK_SAND: vec3<f32> = vec3<f32>(0.04, 0.037, 0.034);
+
+/// The smallest grain drawn, metres (a power of two: grains repeat over the 64 m the fine
+/// coordinates are anchored to).
+const GRAIN: f32 = 0.0009765625;
+
+/// Three random numbers for the grain in cell `c` (an integer hash: cells are a millimetre,
+/// far too many for one made of sines).
+fn grain(c: vec2<i32>) -> vec3<f32> {
+    var v = vec3<u32>(vec3<i32>(c.x, c.y, c.x * 31 + c.y));
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v = v ^ (v >> vec3<u32>(16u));
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return vec3<f32>(v) * (1.0 / 4294967296.0);
+}
+
+/// A grain's shade from its random number: most near the middle, few at the ends.
+fn grain_shade(h: f32) -> f32 {
+    let t = fract(h * 13.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+/// What the bird leaves in the sand (`SandMarks` in `tahiti.rs`). `bounds`: x, z (render
+/// coordinates) and radius of a circle round all of them, and their number. Each: x, z, the
+/// angle of its heading, and its kind (1 the hollow where it lay, 2 a push along on its
+/// belly, the feet's prints on either side, 3 the feet's prints of a landing or a takeoff).
+struct SandMarks {
+    bounds: vec4<f32>,
+    items: array<vec4<f32>, 64>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(125) var<uniform> sand_mark_list: SandMarks;
+
+/// Where the sand is white coral sand and where black basalt sand (`Dem::sand_zones` in
+/// `tahiti.rs`), in map coordinates: Tahiti's rectangle (black but for the circles in `white`).
+struct SandZones {
+    tahiti: vec4<f32>,
+    white: array<vec4<f32>, 8>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(126) var<uniform> sand_zones: SandZones;
+
+/// 1 on white sand, 0 on black, at map position `pm` (the edge between them a few hundred
+/// metres of mixed sand).
+fn white_sand(pm: vec2<f32>) -> f32 {
+    let t = sand_zones.tahiti;
+    let inside = saturate(min(pm - t.xy, t.zw - pm) / 400.0);
+    var black = inside.x * inside.y;
+    for (var i = 0; i < 8; i++) {
+        let w = sand_zones.white[i];
+        if w.z > 0.0 {
+            black *= 1.0 - smoothstep(0.0, 0.35, 1.0 - length(pm - w.xy) / w.z);
+        }
+    }
+    return 1.0 - black;
+}
+
+/// A webbed foot's print at `u` (from the heel towards the toes), `v` (across), metres: depth
+/// 0 to 1. Three toes, the web between them scalloped at the front, the toes pressed deeper.
+fn web_print(u: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let len = 0.075;
+    let half = max(u, vec3<f32>(0.0)) * 0.75 + 0.012;
+    let across = v / half;
+    let front = len * (0.86 + 0.14 * cos(clamp(across, vec3<f32>(-1.0), vec3<f32>(1.0)) * 6.2831853));
+    // (soft edges: sand does not hold a sharp one, and a sharp one shades as a drawn line)
+    let inside = smoothstep(vec3<f32>(-0.012), vec3<f32>(0.01), u) * (1.0 - smoothstep(front - 0.014, front + 0.004, u))
+        * (1.0 - smoothstep(vec3<f32>(0.55), vec3<f32>(1.15), abs(across)));
+    let middle = 1.0 - smoothstep(vec3<f32>(0.0), vec3<f32>(0.3), abs(across));
+    let outer = 1.0 - smoothstep(vec3<f32>(0.0), vec3<f32>(0.3), abs(abs(across) - 0.8));
+    return inside * (0.65 + 0.35 * max(middle, outer));
+}
+
+const MARK_SCALE: f32 = 0.6;
+
+/// The marks at `p`, a position relative to `anchor` (render coordinates): the slope they give the sand (xy, along world x and z) and their depth
+/// (z, metres, negative in a hollow).
+fn sand_marks(p: vec2<f32>, anchor: vec2<f32>) -> vec3<f32> {
+    let count = i32(sand_mark_list.bounds.w);
+    let from_all = p - (sand_mark_list.bounds.xy - anchor);
+    if count == 0 || dot(from_all, from_all) > sand_mark_list.bounds.z * sand_mark_list.bounds.z {
+        return vec3<f32>(0.0);
+    }
+    // Heights at p and a few millimetres east and south of it, for the slope
+    let e = 0.004;
+    var hollow = vec3<f32>(0.0);
+    var raised = vec3<f32>(0.0);
+    for (var i = 0; i < count; i++) {
+        let m = sand_mark_list.items[i];
+        let d = p - (m.xy - anchor);
+        if dot(d, d) > 0.3 {
+            continue;
+        }
+        let c = cos(m.z);
+        let s = sin(m.z);
+        // (x along the bird's heading, y to its side)
+        // (the shapes below are written for a bird MARK_SCALE times this one's size)
+        let qx = (vec3<f32>(d.x * c + d.y * s) + vec3<f32>(0.0, e * c, e * s)) / MARK_SCALE;
+        let qy = (vec3<f32>(-d.x * s + d.y * c) + vec3<f32>(0.0, -e * s, e * c)) / MARK_SCALE;
+        if m.w < 1.5 {
+            // Where it lay: a shallow bowl the shape of its belly, a low rim pushed up round it
+            let r = sqrt(qx * qx / (0.25 * 0.25) + qy * qy / (0.115 * 0.115));
+            hollow = min(hollow, -0.022 * (1.0 - smoothstep(vec3<f32>(0.35), vec3<f32>(1.0), r)));
+            raised = max(raised, 0.006 * smoothstep(vec3<f32>(0.85), vec3<f32>(1.1), r) * (1.0 - smoothstep(vec3<f32>(1.1), vec3<f32>(1.6), r)));
+        } else if m.w < 2.5 {
+            // A push: the belly's furrow, and the feet's prints either side of it, toes out
+            // and back
+            let along = max(abs(qx) - 0.16, vec3<f32>(0.0));
+            let r = sqrt(along * along + qy * qy) / 0.085;
+            hollow = min(hollow, -0.026 * (1.0 - smoothstep(vec3<f32>(0.2), vec3<f32>(1.0), r)));
+            raised = max(raised, 0.008 * smoothstep(vec3<f32>(0.85), vec3<f32>(1.1), r) * (1.0 - smoothstep(vec3<f32>(1.1), vec3<f32>(1.7), r)));
+            let side = abs(qy) - 0.125;
+            let back = -(qx + 0.02);
+            // (turned 35 degrees outwards)
+            let u = back * 0.82 + side * 0.57;
+            let v = -back * 0.57 + side * 0.82;
+            hollow = min(hollow, -0.016 * web_print(u, v));
+        } else {
+            // Landing or leaving: both feet take the weight, and scuff the sand behind them
+            let side = abs(qy) - 0.05;
+            let print = web_print(qx + 0.03, side);
+            hollow = min(hollow, -0.016 * print);
+            let scuff_r = sqrt((qx + 0.1) * (qx + 0.1) / (0.09 * 0.09) + side * side / (0.03 * 0.03));
+            hollow = min(hollow, -0.007 * (1.0 - smoothstep(vec3<f32>(0.3), vec3<f32>(1.0), scuff_r)));
+        }
+    }
+    let h = (hollow + raised) * MARK_SCALE;
+    return vec3<f32>((h.y - h.x) / e, (h.z - h.x) / e, h.x);
+}
 
 fn value_noise(p: vec2<f32>) -> f32 {
     let i = floor(p);
@@ -136,6 +267,79 @@ fn crowns(p: vec2<f32>, size: f32) -> vec3<f32> {
         }
     }
     return best;
+}
+
+/// Foam's lace: the distance to the nearest wall of a pattern of cells about 1 across (0 on
+/// a wall), their centres drifting with `t`, repeating every `period` cells. Bubbles pack into cells and what is left of
+/// thinning foam is their walls, so cut near 0 this gives strings, cut high a closed sheet.
+fn foam_cells(p: vec2<f32>, t: f32, period: f32) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    var d1 = 8.0;
+    var d2 = 8.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var k = -1; k <= 1; k++) {
+            let g = vec2<f32>(f32(k), f32(j));
+            // (the pattern repeats every `period` cells: small whole numbers to hash, where
+            // positions tens of kilometres out made every cell the same, a square grid)
+            let q0 = i + g;
+            let q = q0 - period * floor(q0 / period);
+            let o = fract(sin(vec2<f32>(dot(q, vec2<f32>(127.1, 311.7)), dot(q, vec2<f32>(269.5, 183.3)))) * 43758.5453);
+            let c = g + 0.5 + 0.4 * sin(t + 6.2831853 * o) - f;
+            let d = dot(c, c);
+            if d < d1 {
+                d2 = d1;
+                d1 = d;
+            } else if d < d2 {
+                d2 = d;
+            }
+        }
+    }
+    return sqrt(d2) - sqrt(d1);
+}
+
+/// Foam of `density` (0 none, 1 a closed sheet) through the lace `walls` ([`foam_cells`]):
+/// strings along the walls first, the cells filling as it thickens.
+fn foam_lace(density: f32, walls: f32) -> f32 {
+    let w = density * 1.05 - 0.14;
+    return (1.0 - smoothstep(w, w + 0.1, walls)) * smoothstep(0.02, 0.12, density);
+}
+
+/// The shore break, the same in the sea's shader and the sand's (`trade_wind_ocean.wesl`,
+/// `trade_wind_terrain_fragment.wesl`), so the foam that comes in on the water runs on up the
+/// beach. A small wave every 6.5 s, arriving at different moments along the shore. At map
+/// position `pm`: x, how high up the beach the water's edge is (metres above the still
+/// waterline, negative once it has drained back); y, where the next bore's front is (metres,
+/// negative: out at sea, coming in); z, the phase (0 as the bore reaches the sand, the
+/// up-rush to 0.22, the backwash to 0.6, the next bore from 0.5); w, how high this place's
+/// waves reach.
+fn swash_hash(i: vec2<f32>) -> f32 {
+    return fract(sin(dot(i, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+fn swash_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(swash_hash(i), swash_hash(i + vec2<f32>(1.0, 0.0)), u.x),
+        mix(swash_hash(i + vec2<f32>(0.0, 1.0)), swash_hash(i + vec2<f32>(1.0, 1.0)), u.x),
+        u.y,
+    );
+}
+
+fn swash(pm: vec2<f32>, time: f32) -> vec4<f32> {
+    let phase = fract(time / 6.5 - swash_noise(pm / 34.0) * 1.7);
+    let reach = 0.13 + 0.15 * swash_noise(pm / 11.0 + 5.0);
+    var edge = -0.2;
+    if phase < 0.22 {
+        edge = reach * sin(1.5708 * phase / 0.22);
+    } else if phase < 0.6 {
+        let s = (phase - 0.22) / 0.38;
+        edge = reach * (1.0 - s * s) - 0.2 * s;
+    }
+    let bore = -13.0 * (1.0 - saturate((phase - 0.5) / 0.5));
+    return vec4<f32>(edge, bore, phase, reach);
 }
 
 @fragment
@@ -227,9 +431,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.25), present);
     }
 
-    // Beach sand: a photographed sand texture at two scales (so it does not visibly tile), its
-    // edge with the grass broken up by noise; wind ripples; a wet band at the waterline, dark
-    // and glossy, whose edge moves with the swash
+    // Beach sand. A photographed fine sand at its real size (2 m a tile, a millimetre a texel:
+    // its grains are grains from where the bird rests) and again larger and turned, so it does
+    // not visibly tile; brought to the colour of the beach it is on. Its relief is the soft
+    // dimpling of dry sand, in the normal. Over it, grain by grain:
+    // tone (shell, coral, a few of basalt), a tilt that roughens the light, and facets that
+    // catch the sun, the glitter of a beach; grains sized to the pixel, so the glitter holds
+    // with distance instead of turning to noise. Wet at the waterline, dark and glossy, the
+    // edge moving with the swash. And what the bird leaves in it (`sand_marks`).
     // (the fine patch adds 4 to it, to tell itself apart; shares run from -1 to 1)
     let share = select(in.uv_b.y, in.uv_b.y - 4.0, in.uv_b.y > 2.5);
     let sand_share = max(share, 0.0);
@@ -237,68 +446,119 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let mud_share = max(-share, 0.0);
     if sand_share > 0.02 {
         let p = in.world_position.xz;
+        // The same position from a point near the camera, exact to a fraction of a grain (see
+        // the vertex shader); what repeats over 64 m can use it in place of `p`
+        let anchor = round(view.world_position.xz / 64.0) * 64.0;
+        let pf = in.uv * 32.0;
         // (the beach is sand; only its inland edge breaks up, in small tufts, not wide smears
         // of the untextured grass colour)
         let broken = saturate((sand_share - 0.3 + (value_noise(p / 2.0) - 0.5) * 0.18
             + (value_noise(p / 0.6) - 0.5) * 0.1) * 5.0 + 0.5);
-        let N_s = pbr_input.world_normal;
-        let T_s = normalize(vec3<f32>(1.0, 0.0, 0.0) - N_s * N_s.x);
-        let B_s = cross(T_s, N_s);
-        let view_ts = vec3<f32>(dot(pbr_input.V, T_s), dot(pbr_input.V, B_s), dot(pbr_input.V, N_s));
-        // 3 cm of relief on a 2.4 m tile, fading out by 30 m
-        let pom_depth = 0.03 / 2.4 * (1.0 - smoothstep(10.0, 30.0, distance));
-        let uv_a = parallax(sand_albedo, sand_albedo_sampler, p / 2.4, view_ts, pom_depth);
-        let rot = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
-        let uv_b = rot * p / 7.3 + vec2<f32>(0.37, 0.71);
-        let albedo = mix(
-            textureSample(sand_albedo, sand_albedo_sampler, uv_a).rgb,
-            textureSample(sand_albedo, sand_albedo_sampler, uv_b).rgb,
-            0.4,
-        ) * SAND_TINT * (0.9 + 0.2 * value_noise(p / 9.0));
-        // Up close (the bird resting on it, a low pass along the shore): the same photograph
-        // again at a hand's scale, where its grains are grains, sharpening the first; the
-        // contrast the brightening to coral sand had flattened; and what real sand is flecked
-        // with here, pale chips of coral and shell and dark grains of the island's basalt
-        let near = 1.0 - smoothstep(4.0, 14.0, distance);
-        let uv_c = mat2x2<f32>(0.6, -0.8, 0.8, 0.6) * p / 0.5;
-        let grain = textureSample(sand_albedo, sand_albedo_sampler, uv_c).rgb;
-        // (its tone against the photograph's own mean: light and dark grains, no overall shift)
-        let grain_mean = dot(textureSampleLevel(sand_albedo, sand_albedo_sampler, uv_c, 9.0).rgb, vec3<f32>(0.33));
-        let grain_tone = dot(grain, vec3<f32>(0.33)) / max(grain_mean, 0.02);
-        var albedo_near = albedo * mix(1.0, clamp(grain_tone, 0.6, 1.5), 0.8 * near);
-        let cell = floor(p * 260.0);
-        let fleck = hash2(cell).x;
-        let fleck_near = 1.0 - smoothstep(1.5, 7.0, distance);
-        albedo_near = mix(albedo_near, vec3<f32>(0.95, 0.93, 0.88), step(0.988, fleck) * fleck_near * 0.8);
-        albedo_near = mix(albedo_near, vec3<f32>(0.08, 0.08, 0.09), step(fleck, 0.022) * fleck_near * 0.85);
-        let arm = textureSample(sand_arm, sand_albedo_sampler, uv_a).rgb;
-        let tangent_coarse = textureSample(sand_normal, sand_albedo_sampler, uv_a).rgb * 2.0 - 1.0;
-        let tangent_fine = textureSample(sand_normal, sand_albedo_sampler, uv_c).rgb * 2.0 - 1.0;
-        let tangent_normal = vec3<f32>(tangent_coarse.xy * 1.3 + tangent_fine.xy * 1.4 * near, tangent_coarse.z);
-        // Wind ripples, a few centimetres apart, wavering
-        let along = dot(p, WIND) + value_noise(p / 1.7) * 0.5;
-        // Faded out where they shrink under a few pixels, or they turn to moire
-        let visible = 1.0 - smoothstep(0.015, 0.035, fwidth(along));
-        let ripple = cos(along * 6.2831853 / 0.11) * 0.25 * value_noise(p / 2.5) * visible;
-        // The swash: wet below a line that laps up and down the beach
-        let height = in.world_position.y;
-        // (a few cm only: a wider swash read as the water level changing)
-        let lap = 0.03 * sin(globals.time * 0.7 + value_noise(p / 12.0) * 6.0);
-        // (soaked below the last wave's line, a sharp edge; damp well above it, fading out)
-        let soaked = 1.0 - smoothstep(0.32 + lap, 0.5 + lap, height + (value_noise(p / 1.3) - 0.5) * 0.12);
-        let wet = max(soaked, 0.45 * (1.0 - smoothstep(0.5, 1.7, height)));
         let N0 = pbr_input.world_normal;
         let T = normalize(vec3<f32>(1.0, 0.0, 0.0) - N0 * N0.x);
         let B = cross(T, N0);
-        let detail = vec3<f32>(tangent_normal.xy * mix(1.0, 0.3, wet), 1.0)
-            + vec3<f32>(WIND.x * ripple, WIND.y * ripple, 0.0) * (1.0 - wet);
-        let sand_n = normalize(T * detail.x + B * detail.y + N0 * detail.z);
+        // (no parallax: the scan's height is grain-fine, and stepping through it smeared the
+        // grains along the view)
+        let uv_a = pf / 2.0;
+        let rot = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+        let uv_b = rot * pf / 6.4 + vec2<f32>(0.37, 0.71);
+        // (the photograph's tone about its own mean: its specks and mottling, not its colour)
+        let tone = mix(
+            textureSample(sand_albedo, sand_albedo_sampler, uv_a).rgb,
+            textureSample(sand_albedo, sand_albedo_sampler, uv_b).rgb,
+            0.35,
+        ) / SAND_MEAN;
+        // Coral sand or the island's basalt sand, by the coast (streaked together where they meet)
+        let white = smoothstep(0.3, 0.7, white_sand(p + map_origin.xy) + (value_noise(p / 5.0) - 0.5) * 0.5);
+        var albedo = mix(BLACK_SAND, SAND_COLOUR, white) * mix(vec3<f32>(1.0), tone, 1.25) * (0.94 + 0.12 * value_noise(p / 9.0));
+        let arm = textureSample(sand_arm, sand_albedo_sampler, uv_a).rgb;
+        let relief_a = textureSample(sand_normal, sand_albedo_sampler, uv_a).rgb * 2.0 - 1.0;
+        let relief_b = textureSample(sand_normal, sand_albedo_sampler, uv_b).rgb * 2.0 - 1.0;
+        var slope = relief_a.xy * 0.4 + rot * relief_b.xy * 0.25;
+
+        // The swash: wet below a line that laps up and down the beach
+        let height = in.world_position.y;
+        // (wet to where this place's waves reach, a soft, uneven line; damp well above it)
+        let sw_raw = swash(p + map_origin.xy, globals.time);
+        // (by how hard the sea breaks on this shore: the vertex colour's alpha, see `Dem::surf`)
+        let surf = clamp(in.color.a, 0.22, 1.0);
+        let sw = vec4<f32>(sw_raw.x * surf, sw_raw.y, sw_raw.z, sw_raw.w * mix(0.45, 1.0, surf));
+        let soaked = 1.0 - smoothstep(sw.w - 0.01, sw.w + 0.07, height + (value_noise(p / 1.3) - 0.5) * 0.06);
+        let wet = max(soaked, 0.45 * (1.0 - smoothstep(0.5, 1.7, height)));
+        // (water fills the dimples and packs the grains: wet sand is smooth)
+        slope *= mix(1.0, 0.25, wet);
+
+        // Grains: cells the size of a pixel (1 mm at the nearest), two sizes blended so
+        // they grow with distance without a jump
+        let px = sqrt(length(dpdx(pf)) * length(dpdy(pf)));
+        let level = log2(max(px, GRAIN) / GRAIN);
+        let size = GRAIN * exp2(floor(level));
+        let blend = fract(level);
+        let g0 = grain(vec2<i32>(floor(pf / size)));
+        let g1 = grain(vec2<i32>(floor(pf / (size * 2.0))) + vec2<i32>(7919, 104729));
+        // (single grains read to about 5 m; the glitter to about 90)
+        let fine = (1.0 - smoothstep(0.004, 0.03, px)) * (1.0 - soaked);
+        let glitter = (1.0 - smoothstep(0.02, 0.08, px)) * (1.0 - wet);
+        let tilt = mix(g0.yz, g1.yz, blend) - 0.5;
+        let pick = mix(g0.x, g1.x, blend);
+        // (one grain in thirty dark basalt, one in forty white shell, the rest a spread of tones)
+        let grain_tone = mix(0.84, 1.16, mix(grain_shade(g0.x), grain_shade(g1.x), blend));
+        let basalt = mix(step(g0.x, 0.033), step(g1.x, 0.033), blend);
+        let shell = mix(step(0.975, g0.x), step(0.975, g1.x), blend);
+        albedo *= mix(1.0, grain_tone, fine);
+        albedo = mix(albedo, vec3<f32>(0.03, 0.03, 0.033), basalt * fine * 0.8);
+        // (black sand has its pale grains too: shell, and the green of olivine)
+        albedo = mix(albedo, mix(vec3<f32>(0.3, 0.33, 0.2), vec3<f32>(0.86, 0.84, 0.78), max(white, step(0.99, max(g0.x, g1.x)))), shell * fine * 0.8);
+        slope += tilt * 0.7 * fine;
+        // Facets: grains whose flat side happens to mirror the sun
+        let facet = mix(step(0.5, g0.x) * step(g0.x, 0.535), step(0.5, g1.x) * step(g1.x, 0.535), blend) * glitter;
+        slope = mix(slope, tilt * 2.2, facet);
+
+        // What the bird left
+        let marks = sand_marks(pf, anchor);
+        slope -= clamp(marks.xy, vec2<f32>(-0.9), vec2<f32>(0.9)) * (1.0 - soaked);
+        // (sand turned over is damper and a little darker; a hollow sees less sky)
+        let dug = saturate(-marks.z / 0.008) * (1.0 - soaked);
+        albedo *= 1.0 - 0.3 * dug;
+
+        // The shore break running up the sand (`swash`, shared with the sea's shader): a
+        // sheet of water under its edge, a foam front leading it up, lace thinning behind
+        // and stretching as it drains, a line of bubbles left where it turned
+        var sheet = 0.0;
+        var froth = 0.0;
+        if height < 0.6 {
+            // (metres down the beach from the water's edge, by the slope here)
+            let steep = length(N0.xz) / max(N0.y, 0.2);
+            let behind = (sw.x - height) / clamp(steep, 0.04, 0.5);
+            // (not under the sea itself: the water there is the sea's to draw)
+            let running = step(sw.z, 0.6) * smoothstep(-0.06, 0.0, height);
+            sheet = smoothstep(0.0, 0.2, behind) * running;
+            let bent = pf + (vec2<f32>(value_noise(pf * 3.1 + 3.0), value_noise(pf * 3.1 + 31.0)) - 0.5) * 0.3;
+            let walls = min(foam_cells(bent * 4.0, globals.time * 0.6, 256.0), foam_cells(bent * 12.0, globals.time, 768.0) * 1.7);
+            // (thick at the front on the way up; behind it and on the way back it opens into
+            // lace, the holes growing until only strings are left)
+            let draining = smoothstep(0.22, 0.6, sw.z);
+            let body = smoothstep(0.0, 0.05, behind) * exp(-max(behind, 0.0) / (mix(0.8, 2.4, draining) * surf)) * mix(1.0, 0.7, draining) * mix(0.6, 1.0, surf);
+            froth = foam_lace(body, walls) * running;
+            // The line of bubbles it leaves at the top of its run
+            let left = exp(-behind * behind / 0.02) * smoothstep(0.2, 0.3, sw.z) * (1.0 - smoothstep(0.3, 0.6, sw.z));
+            froth = saturate(froth + foam_lace(left * 0.45, walls) * running);
+        }
+        slope *= 1.0 - 0.85 * max(sheet, froth);
+        albedo = mix(albedo, albedo * 0.85, sheet);
+
+        let sand_n = normalize(T * slope.x + B * slope.y + N0);
         let w = broken;
         pbr_input.N = normalize(mix(pbr_input.N, sand_n, w));
-        let sand_colour = albedo_near * mix(1.0, 0.5, wet);
+        let sand_colour = mix(albedo * mix(1.0, 0.48, max(wet, sheet)), vec3<f32>(0.92, 0.94, 0.95), froth);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, sand_colour, w), 1.0);
-        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(arm.g, 0.2, soaked * 0.9 + wet * 0.1), w);
-        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, arm.r, w));
+        // (the sheen of just-wetted sand dulls as it drains, until the next wave)
+        let drained = mix(0.22, 0.42, smoothstep(0.3, 1.0, sw.z));
+        var rough = mix(mix(max(arm.g, 0.85), drained, soaked * 0.9 + wet * 0.1), 0.22, facet);
+        rough = mix(mix(rough, 0.07, sheet), 0.75, froth);
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, rough, w);
+        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(mix(0.35, 0.9, facet)), w);
+        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, arm.r * (1.0 - 0.3 * dug), w));
     }
 
     // River sediment (fans at mouths and lake inlets, gravel bars): photographed mud and river

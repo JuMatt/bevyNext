@@ -48,7 +48,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // dark forest in fast, low flight)
     out.position.z *= 1.00002;
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
-    out.uv = vertex.uv;
+    // The canopy texture's coordinates (the map's, a tile every 32 m), from a point near the
+    // camera (a multiple of 64 m, so the tiles stay where they were): small numbers, where
+    // world positions tens of kilometres from the origin step by 2 mm, coarser than a grain
+    // of the sand the fragment shader draws with them
+    let anchor = round(view.world_position.xz / 64.0) * 64.0;
+    out.uv = (world.xz - anchor) / 32.0;
     out.uv_b = vertex.uv_b;
     // Near by: the forest floor, undergrowth a little darker and yellower than the canopy it
     // replaces; among the trees, the lower canopy, in the crowns' shade

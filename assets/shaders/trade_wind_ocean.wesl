@@ -349,6 +349,79 @@ fn deck_reflection(p: vec3<f32>, xz: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(c, saturate(a * fres * 0.38));
 }
 
+/// Foam's lace: the distance to the nearest wall of a pattern of cells about 1 across (0 on
+/// a wall), their centres drifting with `t`, repeating every `period` cells. Bubbles pack into cells and what is left of
+/// thinning foam is their walls, so cut near 0 this gives strings, cut high a closed sheet.
+fn foam_cells(p: vec2<f32>, t: f32, period: f32) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    var d1 = 8.0;
+    var d2 = 8.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var k = -1; k <= 1; k++) {
+            let g = vec2<f32>(f32(k), f32(j));
+            // (the pattern repeats every `period` cells: small whole numbers to hash, where
+            // positions tens of kilometres out made every cell the same, a square grid)
+            let q0 = i + g;
+            let q = q0 - period * floor(q0 / period);
+            let o = fract(sin(vec2<f32>(dot(q, vec2<f32>(127.1, 311.7)), dot(q, vec2<f32>(269.5, 183.3)))) * 43758.5453);
+            let c = g + 0.5 + 0.4 * sin(t + 6.2831853 * o) - f;
+            let d = dot(c, c);
+            if d < d1 {
+                d2 = d1;
+                d1 = d;
+            } else if d < d2 {
+                d2 = d;
+            }
+        }
+    }
+    return sqrt(d2) - sqrt(d1);
+}
+
+/// Foam of `density` (0 none, 1 a closed sheet) through the lace `walls` ([`foam_cells`]):
+/// strings along the walls first, the cells filling as it thickens.
+fn foam_lace(density: f32, walls: f32) -> f32 {
+    let w = density * 1.05 - 0.14;
+    return (1.0 - smoothstep(w, w + 0.1, walls)) * smoothstep(0.02, 0.12, density);
+}
+
+/// The shore break, the same in the sea's shader and the sand's (`trade_wind_ocean.wesl`,
+/// `trade_wind_terrain_fragment.wesl`), so the foam that comes in on the water runs on up the
+/// beach. A small wave every 6.5 s, arriving at different moments along the shore. At map
+/// position `pm`: x, how high up the beach the water's edge is (metres above the still
+/// waterline, negative once it has drained back); y, where the next bore's front is (metres,
+/// negative: out at sea, coming in); z, the phase (0 as the bore reaches the sand, the
+/// up-rush to 0.22, the backwash to 0.6, the next bore from 0.5); w, how high this place's
+/// waves reach.
+fn swash_hash(i: vec2<f32>) -> f32 {
+    return fract(sin(dot(i, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+fn swash_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(swash_hash(i), swash_hash(i + vec2<f32>(1.0, 0.0)), u.x),
+        mix(swash_hash(i + vec2<f32>(0.0, 1.0)), swash_hash(i + vec2<f32>(1.0, 1.0)), u.x),
+        u.y,
+    );
+}
+
+fn swash(pm: vec2<f32>, time: f32) -> vec4<f32> {
+    let phase = fract(time / 6.5 - swash_noise(pm / 34.0) * 1.7);
+    let reach = 0.13 + 0.15 * swash_noise(pm / 11.0 + 5.0);
+    var edge = -0.2;
+    if phase < 0.22 {
+        edge = reach * sin(1.5708 * phase / 0.22);
+    } else if phase < 0.6 {
+        let s = (phase - 0.22) / 0.38;
+        edge = reach * (1.0 - s * s) - 0.2 * s;
+    }
+    let bore = -13.0 * (1.0 - saturate((phase - 0.5) / 0.5));
+    return vec4<f32>(edge, bore, phase, reach);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     let p = in.world_position.xyz;
@@ -356,7 +429,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let s = sea_at(xz);
     // Over land (the depth texture holds minus the land's height): no sea at all, or low
     // ground near the coast would show it through
-    if s.x < -0.3 {
+    // (by the coast's distance too: it is 16 m at the waterline, the texture's cells being
+    // 30 m, and the depth alone cut the shore break's foam off metres from the sand wherever a
+    // hill stands behind the beach)
+    if s.x < -0.3 && s.y < 11.0 {
         discard;
     }
     let depth = max(s.x - p.y, 0.05);
@@ -365,7 +441,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let reef_open = s.w;
     // The foam overlay over the FFT ocean: nothing to draw away from the reef crest and the
     // shore, so leave before the costly part (most of the sea)
-    let near_surf = !((reef > 60.0 || reef < -260.0) && coast > 30.0);
+    let near_surf = !((reef > 60.0 || reef < -260.0) && coast > 46.0);
     // The foam overlay over the FFT ocean, away from the surf: only the high cloud deck's
     // reflection (Bevy's environment light, which the FFT water reflects, holds the sky but
     // not the clouds)
@@ -496,12 +572,37 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // pixel. Without them the whitewater was the smooth blobs of its metre-wide noise.
     let lace_near = 1.0 - smoothstep(70.0, 260.0, distance);
     let fine = value_noise(xz / 0.47 + globals.time * 0.22) * 0.6 + value_noise(xz / 0.19 - globals.time * 0.31) * 0.4;
-    let strings = 1.0 - abs(2.0 * value_noise(xz / 0.85 + vec2<f32>(globals.time * 0.13, -globals.time * 0.09)) - 1.0);
+    // (strings along the walls of drifting cells: ridges of plain noise drew rounded loops)
+    // (positions from a point near the camera, a multiple of 64 m, which is 96 and 288 cells)
+    let local_flat = p.xz - round(view.world_position.xz / 64.0) * 64.0;
+    // (bent by noise: straight cell walls drew a net of ruled lines where the foam is thin)
+    let local = local_flat + (vec2<f32>(value_noise(local_flat * 1.1 + 3.0), value_noise(local_flat * 1.1 + 31.0)) - 0.5) * 0.9
+        + (vec2<f32>(value_noise(local_flat * 3.7), value_noise(local_flat * 3.7 + 17.0)) - 0.5) * 0.25;
+    let walls = foam_cells(local * 1.5, globals.time * 0.5, 96.0);
+    let walls_fine = foam_cells(local * 4.5, globals.time * 0.8, 288.0);
+    // (and thin foam is not a whole net but scraps of one)
+    let scraps = smoothstep(0.38, 0.62, value_noise(local_flat * 0.8 + vec2<f32>(globals.time * 0.07, 0.0)) * 0.6 + value_noise(local_flat * 2.9) * 0.4);
+    let strings = 1.0 - smoothstep(0.0, 0.3, walls);
     let lace = mix(1.0, smoothstep(0.3, 0.62, fine * 0.55 + strings * 0.45), 0.8 * lace_near);
     let foam_texture = smoothstep(0.45, 0.65, tear * 0.7 + streaks * 0.3) * lace;
     var foam = reef_closed * saturate(lip * (0.8 + 0.2 * foam_texture) * mix(1.0, 0.45 + 0.55 * lace, lace_near) + rolling * foam_texture * 0.9);
-    let lap = 0.5 + 0.5 * sin(globals.time * 1.4 - coast * 0.6);
-    let shore = exp(-coast / 5.0) * smoothstep(0.35, 0.75, lap * (0.4 + 0.6 * streaks)) * mix(1.0, lace, 0.85);
+    // The shore break (`swash`): the bore coming in, a foam front with torn whitewater
+    // behind it, growing as it nears the sand; and the foam left afloat off the beach after
+    // each run-up, thinning until the next
+    let sw = swash(xz, globals.time);
+    // (metres off the waterline: see the discard above)
+    let off = coast - 16.0;
+    let bore_at = -sw.y;
+    // (its crest a solid line, a few metres of churned foam behind it thinning to lace)
+    let rising = 0.3 + 0.7 * smoothstep(0.5, 0.85, sw.z);
+    let behind_bore = off - bore_at;
+    let crest = step(0.5, sw.z) * smoothstep(-0.35, 0.0, behind_bore) * (1.0 - smoothstep(0.0, 0.7, behind_bore)) * rising;
+    let coming = step(0.5, sw.z) * smoothstep(-0.3, 0.0, behind_bore) * exp(-max(behind_bore, 0.0) / 3.2) * rising;
+    let afloat = exp(-max(off, 0.0) / 3.5) * (1.0 - smoothstep(0.05, 0.6, sw.z)) * 0.8;
+    // (a lap behind the reef, surf where a pass lets the swell in: `Dem::surf`)
+    let surf = 0.22 + 0.78 * reef_open;
+    let density = saturate((max(coming, afloat) * (0.75 + 0.5 * streaks) + crest) * surf * exp(-max(off, 0.0) * (1.0 - surf) / 2.0));
+    let shore = mix(density, foam_lace(density, min(walls, walls_fine * 1.7)) * (0.8 + 0.2 * tear) * mix(scraps, 1.0, smoothstep(0.25, 0.6, density)), lace_near);
     foam = saturate(foam + shore);
     // Whitecaps where the wind sea's crests pinch, sparse out at sea
     foam = saturate(foam + smoothstep(0.5, 0.9, compression) * 0.6 * scale);

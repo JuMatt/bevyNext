@@ -130,11 +130,16 @@ struct Bird {
     legs: f32,
     /// Low enough over a beach to land (shown on the HUD).
     can_land: bool,
+    /// On the sand: where it is in a push along on its belly (radians), how far it has gone
+    /// since the last mark it left, and whether it has yet to leave its hollow where it lies.
+    push: f32,
+    pushed: f32,
+    hollow_due: bool,
 }
 
 impl Bird {
     fn new(speed: f32, flapping: f32) -> Self {
-        Bird { speed, roll_left: 0.0, roll_dir: 0.0, flap_phase: 0.0, flapping, perch: Perch::Flying, fold: 0.0, flare: 0.0, legs: 0.0, can_land: false }
+        Bird { speed, roll_left: 0.0, roll_dir: 0.0, flap_phase: 0.0, flapping, perch: Perch::Flying, fold: 0.0, flare: 0.0, legs: 0.0, can_land: false, push: 0.0, pushed: 0.0, hollow_due: false }
     }
 }
 
@@ -1722,9 +1727,19 @@ fn fly(
     mut course: Option<ResMut<Course>>,
     mut birds: Query<(&mut Bird, &mut Transform)>,
     origin: Res<MapOrigin>,
+    mut marks: ResMut<tahiti::SandMarks>,
 ) {
     let island = island.as_ref().map(|i| Land::new(i, &origin));
     let dt = time.delta_secs().min(0.05);
+    // What it leaves in the sand at `p` (render coordinates), heading along `h`
+    // (off unless `SAND_MARKS=1`, with the shuffle that makes most of them: set aside for now.
+    // The marks are shapes drawn into the sand's shading, not sand that is moved)
+    static SAND_MARKS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| env_or("SAND_MARKS", 0u8) != 0);
+    let mut press = |p: Vec3, h: Vec3, kind: f32| {
+        if *SAND_MARKS {
+            marks.press(Vec2::new(p.x, p.z) + origin.offset, Vec2::new(h.x, h.z).normalize_or(Vec2::X), kind);
+        }
+    };
     let Ok((mut bird, mut t)) = birds.single_mut() else {
         return;
     };
@@ -1773,6 +1788,11 @@ fn fly(
             let pitch = slope * (1.0 - smoothstep(0.5, 0.9, s)) + 0.6 * bird.flare * (1.0 - smoothstep(0.88, 1.0, s));
             let target = Transform::IDENTITY.looking_to(level, Vec3::Y).rotation * Quat::from_rotation_x(pitch);
             t.rotation = start.slerp(target, smoothstep(0.0, 0.35, s));
+            if s >= 1.0 {
+                // (the feet took the weight a little behind where the belly comes to rest)
+                press(t.translation - level * 0.06, level, tahiti::SandMarks::FEET);
+                bird.hollow_due = true;
+            }
             bird.perch = if s >= 1.0 { Perch::Resting { heading: level, since: 0.0, turn: 0.0 } } else { Perch::Landing { t: elapsed, duration, curve, start } };
             sounds.wind_speed.set(bird.speed);
             return;
@@ -1787,10 +1807,49 @@ fn fly(
             bird.can_land = false;
             let turn = turn + (-controls.stick.x * 1.3 - turn) * (1.0 - (-5.0 * dt).exp());
             let heading = Quat::from_rotation_y(turn * dt) * heading;
+            // Stick forward: it pushes itself along on its belly with both feet, as
+            // tropicbirds do (their legs cannot carry them), a lunge at a time, leaving a
+            // furrow and its feet's prints either side
+            // (`GAME_SHUFFLE=1`, a test: as if the stick were held forward and a little aside)
+            static SHUFFLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| env_or("GAME_SHUFFLE", 0u8) != 0);
+            let forward = if !*SAND_MARKS { 0.0 } else if *SHUFFLE { 1.0 } else { (-controls.stick.y).max(0.0) };
+            let mut lunge = 0.0;
+            if forward > 0.2 && since > 1.3 {
+                bird.push += dt * std::f32::consts::TAU * 1.5;
+                lunge = 0.5 - 0.5 * bird.push.cos();
+                let step = heading * (0.75 * forward * lunge * dt);
+                let next = t.translation + step;
+                if island.as_ref().is_none_or(|i| landable(*i, next.x, next.z)) {
+                    if bird.hollow_due {
+                        press(t.translation, heading, tahiti::SandMarks::HOLLOW);
+                        bird.hollow_due = false;
+                    }
+                    t.translation.x = next.x;
+                    t.translation.z = next.z;
+                    bird.pushed += step.length();
+                    if bird.pushed > 0.18 {
+                        bird.pushed = 0.0;
+                        press(t.translation - heading * 0.12, heading, tahiti::SandMarks::PUSH);
+                    }
+                }
+            } else {
+                bird.push = 0.0;
+                // (once it has settled, the hollow it lies in)
+                if since > 0.7 && bird.hollow_due {
+                    press(t.translation, heading, tahiti::SandMarks::HOLLOW);
+                    bird.hollow_due = false;
+                }
+                if bird.pushed > 0.0 {
+                    bird.pushed = 0.0;
+                    bird.hollow_due = true;
+                }
+            }
+            // (the legs push back through the weight-bearing pose with each lunge)
+            bird.legs -= 0.7 * lunge * forward;
             let (x, z) = (t.translation.x, t.translation.z);
             let (ground, normal) = island.as_ref().map_or((t.translation.y - rest_y, Vec3::Y), |i| (i.ground(x, z), ground_normal(*i, x, z)));
             // (settling on touchdown: the belly sinks a little into the sand and comes back up)
-            let settle = -0.25 * rest_y * (since * 9.0).min(std::f32::consts::PI).sin() * (-since * 2.0).exp();
+            let settle = -0.25 * rest_y * (since * 9.0).min(std::f32::consts::PI).sin() * (-since * 2.0).exp() + 0.25 * rest_y * lunge * forward;
             let breath = 0.03 * rest_y * (since * 1.6).sin();
             // (straight up from the ground, not along its normal: on a slope that moved the
             // target downhill a little every frame, and the bird crept down the beach into the sea)
@@ -1806,6 +1865,12 @@ fn fly(
                 let away = (heading + Vec3::Y * 0.35).normalize();
                 let curve = [p, Vec3::Y * 3.0 + heading * 1.0, p + heading * 12.0 + Vec3::Y * 5.0, away * 15.0];
                 bird.perch = Perch::TakingOff { t: -TAKEOFF_CROUCH, duration: 1.5, curve };
+                if bird.hollow_due {
+                    press(p, heading, tahiti::SandMarks::HOLLOW);
+                    bird.hollow_due = false;
+                }
+                // (and where the feet push off)
+                press(p - heading * 0.07, heading, tahiti::SandMarks::FEET);
                 commands.spawn((
                     AudioPlayer(sounds.call.clone()),
                     PlaybackSettings::DESPAWN.with_volume(bevy::audio::Volume::Linear(settings.sfx_level as f32 / 10.0)),

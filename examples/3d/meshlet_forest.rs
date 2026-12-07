@@ -897,6 +897,8 @@ fn main() {
             bevy_fft::prelude::OceanPlugin,
         ))
         .init_resource::<origin::MapOrigin>()
+        .init_resource::<tahiti::SandMarks>()
+        .add_systems(PostUpdate, tahiti::apply_sand_marks.after(tahiti::apply_origin))
         .init_resource::<bevy::render::globals::WorldOrigin>()
         .add_message::<origin::OriginShifted>()
         .add_systems(
@@ -1353,7 +1355,7 @@ fn setup(
         // (the colour maps carry the surface's height in alpha, for parallax occlusion mapping)
         let sand = ["diffh", "nor_gl", "arm"].map(|map| {
             images.add(texture_with_mips(
-                &format!("trade_wind/pbr/textures/coast_sand_01_{map}_2k.png"),
+                &format!("trade_wind/pbr/textures/sand_03_{map}_2k.png"),
                 map == "diffh",
             ))
         });
@@ -1410,7 +1412,9 @@ fn setup(
         // rows); the materials only tint whole patches a little
         let blade_colours = images.add(grass_colour_texture());
         // The valley's meadow is a little more muted than the blade colours
-        let muted = if config.valley { (1.12, 1.08, 0.9) } else { (1.0, 1.0, 1.0) };
+        // (and the island's is the deep green of its forest's edge: the lime of a spring lawn
+        // glowed beside the rainforest and the palms)
+        let muted = if config.valley { (1.12, 1.08, 0.9) } else if config.tahiti.is_some() { (0.6, 0.66, 0.6) } else { (1.0, 1.0, 1.0) };
         let shades = [(1.0, 1.0, 1.0), (1.06, 1.04, 0.9), (0.86, 0.9, 0.92)]
             .map(|(r, g, b)| (r * muted.0, g * muted.1, b * muted.2));
         let shade_materials = shades
@@ -2375,7 +2379,8 @@ fn plant_forest(
         let mut bark = |map: &str, srgb: bool| images.add(texture_with_mips(&format!("trade_wind/pbr/textures/palm_tree_bark_{map}_1k.png"), srgb));
         let bark_arm = bark("arm", false);
         let trunk_material = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.8, 0.78, 0.74),
+            // (a coconut trunk is grey: the photograph's is a warmer brown)
+            base_color: Color::srgb(0.66, 0.67, 0.68),
             base_color_texture: Some(bark("diff", true)),
             normal_map_texture: Some(bark("nor_gl", false)),
             metallic_roughness_texture: Some(bark_arm.clone()),
@@ -2388,9 +2393,11 @@ fn plant_forest(
             // (tones per leaflet and dry tips from the texture)
             base_color: Color::WHITE,
             base_color_texture: Some(images.add(tahiti::palm_frond_texture())),
-            perceptual_roughness: 0.5,
-            reflectance: 0.36,
-            diffuse_transmission: 0.3,
+            // (as the forest's leaves: glossier, the fronds mirrored the sky and read grey-blue
+            // beside it)
+            perceptual_roughness: 0.7,
+            reflectance: 0.25,
+            diffuse_transmission: 0.2,
             ..default()
         });
         for seed in 0..5 {
@@ -2405,7 +2412,7 @@ fn plant_forest(
                 bark_material: trunk_material.clone(),
                 leaf_material: frond_material.clone(),
                 // (the fronds' head, about 9 to 14 m up)
-                crown: Vec4::new(0.0, tahiti::palm_height(seed), 0.0, 4.5),
+                crown: Vec4::new(0.8 * tahiti::palm_lean(seed) * tahiti::palm_height(seed), tahiti::palm_height(seed), 0.0, 4.5),
                 scale: (0.85, 1.15),
                 widen: (1.0, 1.0),
                 weight: 1.0,
