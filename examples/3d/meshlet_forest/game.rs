@@ -10,6 +10,7 @@
 //! WASD, Space flap, Shift brake, Q/E barrel roll, L land / take off, Escape pause; menus with
 //! the arrows and Enter.
 
+use super::origin::{MapOrigin, OriginShifted};
 use super::{bird, env_or, sounds, tahiti};
 use bevy::{
     audio::AddAudioSource,
@@ -176,7 +177,63 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 
 /// Where the bird can come down: beaches only for now. Dry sand (above the swash, so never the
 /// sea, the lagoon or a river), clear of trees, not steep.
-fn landable(dem: &tahiti::Dem, x: f32, z: f32) -> bool {
+/// The map, asked where things are drawn: in render coordinates, which the moving origin
+/// (`origin.rs`) keeps small. Everything the game holds at run time (the bird, the camera, the
+/// rings, the starting spots) is in render coordinates; the map itself is not.
+#[derive(Clone, Copy)]
+struct Land<'a> {
+    dem: &'a tahiti::Dem,
+    o: Vec2,
+}
+
+impl<'a> Land<'a> {
+    fn new(island: &'a tahiti::Island, origin: &MapOrigin) -> Self {
+        Self { dem: &island.dem, o: origin.offset }
+    }
+    fn ground(&self, x: f32, z: f32) -> f32 {
+        self.dem.ground(x + self.o.x, z + self.o.y)
+    }
+    fn sand(&self, x: f32, z: f32) -> f32 {
+        self.dem.sand(x + self.o.x, z + self.o.y)
+    }
+    fn forest_cover(&self, x: f32, z: f32) -> f32 {
+        self.dem.forest_cover(x + self.o.x, z + self.o.y)
+    }
+}
+
+/// Moves what the game holds in render coordinates when the origin moves.
+fn shift_game(mut shifted: MessageReader<OriginShifted>, mut course: Option<ResMut<Course>>, mut birds: Query<&mut Bird>) {
+    for OriginShifted(delta) in shifted.read() {
+        let d = Vec3::new(delta.x, 0.0, delta.y);
+        if let Some(course) = course.as_mut() {
+            for track in &mut course.tracks {
+                track.start.translation -= d;
+                for ring in &mut track.rings {
+                    ring.0 -= d;
+                }
+            }
+            for spot in &mut course.spots {
+                spot.1.translation -= d;
+            }
+            for ring in &mut course.rings {
+                ring.0 -= d;
+            }
+            course.start.translation -= d;
+        }
+        // (a curve is two points, 0 and 2, and their tangents)
+        for mut bird in &mut birds {
+            match &mut bird.perch {
+                Perch::Landing { curve, .. } | Perch::TakingOff { curve, .. } => {
+                    curve[0] -= d;
+                    curve[2] -= d;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn landable(dem: Land, x: f32, z: f32) -> bool {
     let g = dem.ground(x, z);
     if g < 0.3 || dem.sand(x, z) < 0.6 || dem.forest_cover(x, z) > 0.12 {
         return false;
@@ -188,7 +245,7 @@ fn landable(dem: &tahiti::Dem, x: f32, z: f32) -> bool {
 }
 
 /// The ground's normal at `x`, `z` (over a bird's length).
-fn ground_normal(dem: &tahiti::Dem, x: f32, z: f32) -> Vec3 {
+fn ground_normal(dem: Land, x: f32, z: f32) -> Vec3 {
     let d = 0.3;
     let gx = dem.ground(x + d, z) - dem.ground(x - d, z);
     let gz = dem.ground(x, z + d) - dem.ground(x, z - d);
@@ -198,7 +255,7 @@ fn ground_normal(dem: &tahiti::Dem, x: f32, z: f32) -> Vec3 {
 /// Where a landing from `p` heading `forward` at `speed` would touch down: the beach ahead
 /// nearest to a comfortable glide's reach, or none. (A beach is a band some tens of metres
 /// wide, so the way ahead is searched closely.)
-fn touchdown(dem: &tahiti::Dem, p: Vec3, forward: Vec3, speed: f32) -> Option<Vec3> {
+fn touchdown(dem: Land, p: Vec3, forward: Vec3, speed: f32) -> Option<Vec3> {
     let surface = dem.ground(p.x, p.z).max(0.0);
     if p.y - surface > LAND_REACH {
         return None;
@@ -376,7 +433,12 @@ impl Plugin for GamePlugin {
             .add_audio_source::<sounds::Wind>()
             .add_audio_source::<sounds::Music>()
             .add_audio_source::<sounds::BirdCall>()
+            .add_systems(
+                PostUpdate,
+                shift_game.after(super::origin::rebase).before(bevy::transform::TransformSystems::Propagate),
+            )
             .add_systems(Startup, (setup, trail_assets))
+            .add_systems(Last, log_pose.run_if(|| std::env::var("GAME_LOG").is_ok()))
             .add_systems(Update, (read_controls, build_course).chain())
             .add_systems(OnEnter(Screen::Loading), spawn_loading)
             .add_systems(OnExit(Screen::Loading), despawn::<LoadingRoot>)
@@ -409,7 +471,7 @@ impl Plugin for GamePlugin {
             .add_systems(OnExit(Screen::Playing), (despawn::<Hud>, quiet))
             .add_systems(
                 Update,
-                (fly, rig_bird, animate_bird, bird_clips, water_trail, chase_camera, rings, hud, pause)
+                (fly, autopilot, rig_bird, animate_bird, bird_clips, water_trail, chase_camera, rings, hud, pause)
                     .chain()
                     .after(read_controls)
                     .run_if(in_state(Screen::Playing)),
@@ -795,8 +857,10 @@ fn summit_path(dem: &tahiti::Dem) -> Vec<Vec2> {
     let half = dem.half_extent();
     let mut summit = (Vec2::ZERO, f32::MIN);
     let stride = 4;
-    for j in (0..dem.height).step_by(stride) {
-        for i in (0..dem.width).step_by(stride) {
+    // (on Tahiti, whatever other islands the map holds)
+    let (i0, j0, columns, rows) = dem.main;
+    for j in (j0..j0 + rows).step_by(stride) {
+        for i in (i0..i0 + columns).step_by(stride) {
             let x = (i as f32 + 0.5) * dem.east - half.x;
             let z = (j as f32 + 0.5) * dem.south - half.y;
             let h = dem.model(x, z);
@@ -832,12 +896,16 @@ fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Imag
     let (mut sum, mut count) = (Vec2::ZERO, 0.0f32);
     let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
     let stride = 6;
+    // (the middle is Tahiti's, the extent that of all the land on the map)
+    let (i0, j0, columns, rows) = dem.main;
     for j in (0..dem.height).step_by(stride) {
         for i in (0..dem.width).step_by(stride) {
             let p = Vec2::new((i as f32 + 0.5) * dem.east - half.x, (j as f32 + 0.5) * dem.south - half.y);
             if dem.model(p.x, p.y) > 0.5 {
-                sum += p;
-                count += 1.0;
+                if (i0..i0 + columns).contains(&i) && (j0..j0 + rows).contains(&j) {
+                    sum += p;
+                    count += 1.0;
+                }
                 lo = lo.min(p);
                 hi = hi.max(p);
             }
@@ -873,6 +941,28 @@ fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Imag
     let yaw = 21.0f32.to_radians();
     let teahupoo = Transform::from_xyz(11_700.0, START_HEIGHT, 18_450.0).looking_to(Vec3::new(yaw.sin(), 0.0, -yaw.cos()), Vec3::Y);
     spots.insert(3, ("Tahiti Iti, Teahupo'o".to_string(), teahupoo));
+    // The other islands, where the map has them: 700 m off the shore that faces Tahiti
+    for (name, lat, lon) in [("Moorea", -17.535, -149.83), ("Tetiaroa", -17.005, -149.56), ("Maiao", -17.655, -150.63)] {
+        let centre = dem.world_at(lat, lon);
+        let dir = (middle - centre).normalize_or(Vec2::X);
+        let (mut coast, mut sea_run, mut d) = (None, 0.0, 0.0);
+        while d < 15_000.0 && sea_run < 1500.0 {
+            let p = centre + dir * d;
+            if dem.model(p.x, p.y) > 0.5 {
+                coast = Some(p);
+                sea_run = 0.0;
+            } else {
+                sea_run += 100.0;
+            }
+            d += 100.0;
+        }
+        if let Some(coast) = coast {
+            let at = coast + dir * 700.0;
+            let at = Vec3::new(at.x, START_HEIGHT, at.y);
+            let spot = Transform::from_translation(at).looking_at(Vec3::new(centre.x, START_HEIGHT, centre.y), Vec3::Y);
+            spots.push((name.to_string(), spot));
+        }
+    }
     // The map: the land's extent and 2 km round it, 520 pixels wide
     let lo = lo - Vec2::splat(2000.0);
     let size = (hi + Vec2::splat(2000.0)) - lo;
@@ -926,6 +1016,7 @@ fn build_course(
     course: Option<Res<Course>>,
     mut flight: ResMut<Flight>,
     mut cameras: Query<&mut Transform, With<Camera3d>>,
+    origin: Res<MapOrigin>,
 ) {
     let (Some(island), None) = (island, course) else {
         return;
@@ -941,8 +1032,19 @@ fn build_course(
     if tracks.is_empty() {
         return;
     }
+    let (mut spots, map, map_rect) = spots_and_map(dem, tracks[0].start, &mut images);
+    // Found on the map, kept where they are drawn (see `Land`)
+    let o = origin.vec3();
+    for track in &mut tracks {
+        track.start.translation -= o;
+        for ring in &mut track.rings {
+            ring.0 -= o;
+        }
+    }
+    for spot in &mut spots {
+        spot.1.translation -= o;
+    }
     let (rings, start) = (tracks[0].rings.clone(), tracks[0].start);
-    let (spots, map, map_rect) = spots_and_map(dem, start, &mut images);
     commands.insert_resource(Course {
         tracks,
         current: 0,
@@ -1218,6 +1320,7 @@ fn spawn_menu(
     settings: Res<GameSettings>,
     course: Option<Res<Course>>,
     mut selected: ResMut<Selected>,
+    origin: Res<MapOrigin>,
 ) {
     selected.0 = 0;
     let screen = *screen.get();
@@ -1274,8 +1377,8 @@ fn spawn_menu(
                 ))
                 .with_children(|map| {
                     for (i, (_, start)) in c.spots.iter().enumerate() {
-                        let u = (start.translation.x - c.map_rect.x) / c.map_rect.z;
-                        let v = (start.translation.z - c.map_rect.y) / c.map_rect.w;
+                        let u = (start.translation.x + origin.offset.x - c.map_rect.x) / c.map_rect.z;
+                        let v = (start.translation.z + origin.offset.y - c.map_rect.y) / c.map_rect.w;
                         map.spawn((
                             SpotMarker(i),
                             Node {
@@ -1489,7 +1592,9 @@ fn start_flight(
     sounds: Res<Sounds>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    origin: Res<MapOrigin>,
 ) {
+    let island = island.as_ref().map(|i| Land::new(i, &origin));
     sounds.wind_volume.set(1.0);
     spawn_hud(&mut commands);
     let Some(mode) = flight.pending.take() else {
@@ -1508,13 +1613,20 @@ fn start_flight(
     let Ok((mut bird, mut transform, mut visibility)) = birds.single_mut() else {
         return;
     };
+    // `GAME_SPOT=n`: free flight from the n-th starting spot (5 Moorea, 6 Tetiaroa, 7 Maiao)
+    if let Ok(spot) = std::env::var("GAME_SPOT")
+        && let Ok(i) = spot.parse::<usize>()
+    {
+        course.spot = i.min(course.spots.len().saturating_sub(1));
+    }
     *transform = flight_start(mode, &course);
-    // `GAME_POSE=x,y,z,yaw`: start there, heading `yaw` degrees (0 north, 90 east), level
+    // `GAME_POSE=x,y,z,yaw`: start there (map coordinates), heading `yaw` degrees (0 north,
+    // 90 east), level
     if let Ok(pose) = std::env::var("GAME_POSE") {
         let v: Vec<f32> = pose.split(',').filter_map(|p| p.trim().parse().ok()).collect();
         if v.len() == 4 {
             let yaw = v[3].to_radians();
-            transform.translation = Vec3::new(v[0], v[1], v[2]);
+            transform.translation = origin.render(Vec3::new(v[0], v[1], v[2]));
             transform.look_to(Vec3::new(yaw.sin(), 0.0, -yaw.cos()), Vec3::Y);
         }
     }
@@ -1533,10 +1645,11 @@ fn start_flight(
         && let Some(island) = island.as_ref()
     {
         let level = transform.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
-        let found = (0..4000).map(|i| transform.translation + level * (i as f32 * 1.0)).find(|q| landable(&island.dem, q.x, q.z));
+        let found = (0..4000).map(|i| transform.translation + level * (i as f32 * 1.0)).find(|q| landable(*island, q.x, q.z));
         if let Some(q) = found {
-            transform.translation = q.with_y(island.dem.ground(q.x, q.z) + rest.as_ref().map_or(0.075, |r| r.0));
+            transform.translation = q.with_y(island.ground(q.x, q.z) + rest.as_ref().map_or(0.075, |r| r.0));
             transform.look_to(level, Vec3::Y);
+            info!("GAME_REST: resting at {} (render), ground {:.2}, sand {:.2}.", transform.translation, island.ground(q.x, q.z), island.sand(q.x, q.z));
             bird.perch = Perch::Resting { heading: level, since: 5.0, turn: 0.0 };
             bird.fold = 1.0;
             bird.legs = 2.0;
@@ -1608,7 +1721,9 @@ fn fly(
     rest: Option<Res<RestHeight>>,
     mut course: Option<ResMut<Course>>,
     mut birds: Query<(&mut Bird, &mut Transform)>,
+    origin: Res<MapOrigin>,
 ) {
+    let island = island.as_ref().map(|i| Land::new(i, &origin));
     let dt = time.delta_secs().min(0.05);
     let Ok((mut bird, mut t)) = birds.single_mut() else {
         return;
@@ -1640,7 +1755,7 @@ fn fly(
             }
         }
     };
-    let above_ground = |p: Vec3| p.with_y(island.as_ref().map_or(p.y, |i| p.y.max(i.dem.ground(p.x, p.z) + rest_y)));
+    let above_ground = |p: Vec3| p.with_y(island.as_ref().map_or(p.y, |i| p.y.max(i.ground(p.x, p.z) + rest_y)));
     match bird.perch {
         Perch::Landing { t: elapsed, duration, curve, start } => {
             // Down the curve to the touchdown point: a glide, then the flare (nose up, wings
@@ -1673,11 +1788,13 @@ fn fly(
             let turn = turn + (-controls.stick.x * 1.3 - turn) * (1.0 - (-5.0 * dt).exp());
             let heading = Quat::from_rotation_y(turn * dt) * heading;
             let (x, z) = (t.translation.x, t.translation.z);
-            let (ground, normal) = island.as_ref().map_or((t.translation.y - rest_y, Vec3::Y), |i| (i.dem.ground(x, z), ground_normal(&i.dem, x, z)));
+            let (ground, normal) = island.as_ref().map_or((t.translation.y - rest_y, Vec3::Y), |i| (i.ground(x, z), ground_normal(*i, x, z)));
             // (settling on touchdown: the belly sinks a little into the sand and comes back up)
             let settle = -0.25 * rest_y * (since * 9.0).min(std::f32::consts::PI).sin() * (-since * 2.0).exp();
             let breath = 0.03 * rest_y * (since * 1.6).sin();
-            let target = Vec3::new(x, ground, z) + normal * (rest_y + settle + breath);
+            // (straight up from the ground, not along its normal: on a slope that moved the
+            // target downhill a little every frame, and the bird crept down the beach into the sea)
+            let target = Vec3::new(x, ground + rest_y + settle + breath, z);
             t.translation = t.translation.lerp(target, 1.0 - (-14.0 * dt).exp());
             let lie = Transform::IDENTITY.looking_to(heading.reject_from(normal).normalize_or(heading), normal).rotation;
             t.rotation = t.rotation.slerp(lie, 1.0 - (-6.0 * dt).exp());
@@ -1734,7 +1851,7 @@ fn fly(
         Perch::Flying => {}
     }
     // Landing: low over a beach, the land button brings the bird down a little way ahead
-    let spot = island.as_ref().and_then(|i| touchdown(&i.dem, t.translation, *t.forward(), bird.speed));
+    let spot = island.as_ref().and_then(|i| touchdown(*i, t.translation, *t.forward(), bird.speed));
     bird.can_land = spot.is_some();
     if controls.land {
         if let Some(to) = spot {
@@ -1746,7 +1863,7 @@ fn fly(
             bird.roll_left = 0.0;
             return;
         } else if let Some(c) = course.as_mut() {
-            let high = island.as_ref().is_some_and(|i| t.translation.y - i.dem.ground(t.translation.x, t.translation.z).max(0.0) > LAND_REACH);
+            let high = island.as_ref().is_some_and(|i| t.translation.y - i.ground(t.translation.x, t.translation.z).max(0.0) > LAND_REACH);
             let why = if high { "Too high to land: come down below 40 m" } else { "No beach ahead to land on" };
             c.message = Some((why.into(), 1.5));
         }
@@ -1805,9 +1922,9 @@ fn fly(
     if let Some(island) = island {
         let (x, z) = (t.translation.x, t.translation.z);
         // Over land, clear of the canopy; over the sea, the bird may skim to 60 cm off the water (the swell)
-        let ground = island.dem.ground(x, z);
+        let ground = island.ground(x, z);
         let margin = if ground < 0.0 { SKIM_FLOOR } else { 1.5 };
-        let surface = ground.max(0.0) + 24.0 * island.dem.forest_cover(x, z) * 0.85 + margin;
+        let surface = ground.max(0.0) + 24.0 * island.forest_cover(x, z) * 0.85 + margin;
         if t.translation.y < surface {
             t.translation.y = surface;
             bird.speed *= 1.0 - 0.8 * dt;
@@ -1910,7 +2027,9 @@ fn water_trail(
     mut bits: Query<(Entity, &mut TrailBit, &mut Transform, &mut MeshMaterial3d<StandardMaterial>), Without<Bird>>,
     mut carry: Local<f32>,
     mut seed: Local<u32>,
+    origin: Res<MapOrigin>,
 ) {
+    let island = island.as_ref().map(|i| Land::new(i, &origin));
     let Some(assets) = assets else {
         return;
     };
@@ -1944,7 +2063,7 @@ fn water_trail(
         return;
     };
     let p = b.translation;
-    if island.dem.ground(p.x, p.z) >= 0.0 {
+    if island.ground(p.x, p.z) >= 0.0 {
         return;
     }
     let height = p.y - SKIM_FLOOR;
@@ -2151,8 +2270,84 @@ fn bird_clips(
     }
 }
 
+/// `GAME_AUTO=height,km/h`: the bird flies itself straight ahead at that height over the ground
+/// and the canopy and at that speed, whatever the controls say: a low, fast flight over the
+/// forest that can be repeated, for stills of what only shows in motion (with `SCREENSHOT` and
+/// `FRAMES`).
+fn autopilot(
+    time: Res<Time>,
+    mut auto: Local<Option<Option<(f32, f32)>>>,
+    island: Option<Res<tahiti::Island>>,
+    origin: Res<MapOrigin>,
+    mut birds: Query<(&mut Bird, &mut Transform)>,
+) {
+    let auto = *auto.get_or_insert_with(|| {
+        let text = std::env::var("GAME_AUTO").ok()?;
+        let mut parts = text.split(',').map(|p| p.trim().parse::<f32>().ok());
+        Some((parts.next()??, parts.next()?? / 3.6))
+    });
+    let (Some((height, speed)), Some(island), Ok((mut bird, mut t))) = (auto, island, birds.single_mut()) else {
+        return;
+    };
+    if !matches!(bird.perch, Perch::Flying) {
+        return;
+    }
+    let land = Land::new(&island, &origin);
+    let dt = time.delta_secs().min(0.05);
+    let level = t.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
+    // (`fly` has moved the bird already: only the height and the speed are taken over)
+    let ahead = t.translation + level * speed * 0.5;
+    let over = |p: Vec3| land.ground(p.x, p.z).max(0.0) + 24.0 * land.forest_cover(p.x, p.z);
+    let wanted = over(t.translation).max(over(ahead)) + height;
+    t.translation.y += (wanted - t.translation.y) * (1.0 - (-3.0 * dt).exp());
+    t.look_to(level, Vec3::Y);
+    bird.speed = speed;
+}
+
 /// The camera behind and a little above the bird, lagging slightly, keeping the horizon
 /// mostly level through rolls; wider at speed.
+/// `GAME_LOG=1`: once a second, where the bird and the camera are (render coordinates), the
+/// origin's offset and the screen, to find a frame that goes wrong without a picture of it.
+fn log_pose(
+    time: Res<Time<Real>>,
+    mut next: Local<f32>,
+    screen: Res<State<Screen>>,
+    origin: Res<MapOrigin>,
+    birds: Query<(&Bird, &Transform, &Visibility), Without<Camera3d>>,
+    cameras: Query<(&Transform, &Projection, &Camera), With<Camera3d>>,
+    all: Query<(Entity, &GlobalTransform, Option<&Name>)>,
+    mut commands: Commands,
+) {
+    if time.elapsed_secs() < *next {
+        return;
+    }
+    *next = time.elapsed_secs() + 1.0;
+    // Anything placed nowhere (a NaN in a transform becomes NaN pixels, which bloom and the
+    // temporal anti-aliasing spread over the frame)
+    let mut bad = 0;
+    for (entity, transform, name) in &all {
+        if !transform.to_matrix().is_finite() {
+            bad += 1;
+            if bad <= 4 {
+                info!("GAME_LOG: not finite: {entity} {name:?} {:?}", transform.to_matrix());
+                commands.entity(entity).log_components();
+            }
+        }
+    }
+    if bad > 0 {
+        info!("GAME_LOG: {bad} transforms not finite");
+    }
+    let bird = birds.single().ok().map(|(b, t, v)| (t.translation, t.rotation, b.speed, *v));
+    let camera = cameras.single().ok().map(|(t, p, c)| {
+        let (fov, near) = match p {
+            Projection::Perspective(p) => (p.fov, p.near),
+            _ => (f32::NAN, f32::NAN),
+        };
+        (t.translation, t.rotation, fov, near, c.is_active)
+    });
+    info!("GAME_LOG: {:?} origin {} bird {:?} camera {:?}", screen.get(), origin.offset, bird, camera);
+}
+
 fn chase_camera(
     time: Res<Time>,
     controls: Res<Controls>,
@@ -2162,7 +2357,9 @@ fn chase_camera(
     island: Option<Res<tahiti::Island>>,
     birds: Query<(&Bird, &Transform), Without<Camera3d>>,
     mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
+    origin: Res<MapOrigin>,
 ) {
+    let island = island.as_ref().map(|i| Land::new(i, &origin));
     let (Ok((bird, b)), Ok((mut c, mut projection))) = (birds.single(), cameras.single_mut()) else {
         return;
     };
@@ -2197,7 +2394,7 @@ fn chase_camera(
     c.translation = c.translation.lerp(desired, k);
     if let Some(island) = island {
         // (over land it may come down near a resting bird; over the sea it stays clear of the swell)
-        let g = island.dem.ground(c.translation.x, c.translation.z);
+        let g = island.ground(c.translation.x, c.translation.z);
         let ground = if g > 0.0 { g + 0.35 } else { 1.0 };
         c.translation.y = c.translation.y.max(ground);
     }
@@ -2227,7 +2424,14 @@ fn rings(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut next: ResMut<NextState<Screen>>,
     mut previous: Local<Option<Vec3>>,
+    mut shifted: MessageReader<OriginShifted>,
 ) {
+    // (the bird's last position is in render coordinates: it moves with the origin)
+    for OriginShifted(delta) in shifted.read() {
+        if let Some(p) = previous.as_mut() {
+            *p -= Vec3::new(delta.x, 0.0, delta.y);
+        }
+    }
     let (Some(course), Ok(b)) = (course.as_mut(), birds.single()) else {
         return;
     };

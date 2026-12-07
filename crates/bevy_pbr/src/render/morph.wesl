@@ -32,8 +32,14 @@ fn layer_count(descriptor_index: u32) -> u32 {
     let dimensions = textureDimensions(morph_targets);
 @if(SKINS_USE_UNIFORM_BUFFERS)
     return u32(dimensions.z);
-@if(!SKINS_USE_UNIFORM_BUFFERS)
+@if(!SKINS_USE_UNIFORM_BUFFERS) {
+    // A mesh with morph targets whose entity has no weights (yet) has no descriptor: its index
+    // is `u32::MAX`, and reading the list there is a GPU address fault
+    if descriptor_index >= arrayLength(&morph_descriptors) {
+        return 0u;
+    }
     return morph_descriptors[descriptor_index].weight_count;
+}
 }
 
 @if(MORPH_TARGETS && SKINS_USE_UNIFORM_BUFFERS)

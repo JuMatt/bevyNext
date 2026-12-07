@@ -9,5 +9,8 @@ struct Globals {
     frame_count: u32,
     @if(SIXTEEN_BYTE_ALIGNMENT)
     // WebGL2 structs must be 16 byte aligned.
-    _webgl2_padding: f32
+    _webgl2_padding: f32,
+    /// Map coordinates (x, z) of the point drawn at the world's origin (`WorldOrigin`): add it
+    /// to a world position for the position on a map with a moving origin. Zero unless set.
+    origin: vec2<f32>,
 };

@@ -78,6 +78,11 @@ fn cull_cells(@builtin(global_invocation_id) global_invocation_id: vec3<u32>) {
     if should_occlusion_cull_world_aabb(aabb) {
 @if(MESHLET_FIRST_CULLING_PASS) {
         let id = atomicAdd(&meshlet_second_pass_cell_count, 1u);
+        // (never past the list, whatever the count says: see `push_bvh_root`)
+        if id >= arrayLength(&meshlet_second_pass_cell_candidates) {
+            atomicSub(&meshlet_second_pass_cell_count, 1u);
+            return;
+        }
         meshlet_second_pass_cell_candidates[id] = cell_id;
         if ((id & 127u) == 0u) {
             atomicAdd(&meshlet_second_pass_cell_dispatch.x, 1u);
@@ -116,6 +121,10 @@ fn cull_instance_chunks(
     if should_occlusion_cull_aabb(aabb, instance_id) {
 @if(MESHLET_FIRST_CULLING_PASS) {
         let id = atomicAdd(&meshlet_second_pass_instance_count, 1u);
+        if id >= arrayLength(&meshlet_second_pass_instance_candidates) {
+            atomicSub(&meshlet_second_pass_instance_count, 1u);
+            return;
+        }
         meshlet_second_pass_instance_candidates[id] = instance_id;
         if ((id & 127u) == 0u) {
             atomicAdd(&meshlet_second_pass_instance_dispatch.x, 1u);

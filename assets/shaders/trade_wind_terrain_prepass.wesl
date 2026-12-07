@@ -32,7 +32,9 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // the camera-centred cascades)
     let canopy = vertex.uv_b.x;
     let distance = length(world.xz - view.world_position.xz);
-    let rise = mix(smoothstep(fade.z, fade.w, distance) * UNDER, 1.0, smoothstep(fade.x, fade.y, distance));
+    // (statement for statement as in `trade_wind_terrain.wesl`: see the note there)
+    let under_canopy = smoothstep(fade.z, fade.w, distance);
+    let rise = mix(under_canopy * UNDER, 1.0, smoothstep(fade.x, fade.y, distance));
     world.y -= canopy * (1.0 - rise);
     // Chunk vertices under the fine patch go well below it, out of sight
     let in_patch = all(world.xz > fine_patch.xy) && all(world.xz < fine_patch.zw);

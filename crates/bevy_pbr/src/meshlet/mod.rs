@@ -204,7 +204,12 @@ impl Plugin for MeshletPlugin {
                 )
                     .chain(),
             )
-            .add_systems(ExtractSchedule, extract_meshlet_mesh_entities)
+            // (after the materials' instances are known: a cell extracted before its material
+            // was given the dummy material slot for its first frame)
+            .add_systems(
+                ExtractSchedule,
+                extract_meshlet_mesh_entities.after(crate::material::MaterialExtractionSystems),
+            )
             .add_systems(
                 Render,
                 (
@@ -304,6 +309,15 @@ pub struct MeshletLodSettings {
     /// caster they cover, which is by far the largest cost of shadows on dense geometry.
     /// Zero disables this and leaves [`Self::shadow_pixel_error`] alone in charge.
     pub shadow_camera_pixel_error: f32,
+    /// Cells further than this from the camera cast no shadows, in world units.
+    ///
+    /// A directional light's shadow view draws every caster between the light and the part of
+    /// the scene the shadow map covers. Under a low sun that is a column kilometres long
+    /// through a forest, nearly all of it trees whose shadows fall short of anything the
+    /// shadow map shows: many times the work of the trees that matter. Set it to the reach of
+    /// the shadow maps plus the longest shadow worth drawing (a caster's height over the
+    /// tangent of the light's elevation). Zero disables this.
+    pub shadow_caster_distance: f32,
 }
 
 impl Default for MeshletLodSettings {
@@ -312,6 +326,7 @@ impl Default for MeshletLodSettings {
             camera_pixel_error: 1.0,
             shadow_pixel_error: 1.0,
             shadow_camera_pixel_error: 0.0,
+            shadow_caster_distance: 0.0,
         }
     }
 }

@@ -5,7 +5,7 @@
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
-    mesh_view_bindings::view,
+    mesh_view_bindings::{view, globals},
 };
 
 @if(PREPASS_PIPELINE)
@@ -98,7 +98,10 @@ fn fragment(
     }
 }
 
-    let uv = (vertex_output.world_position.xz - bake_grid.xy) / (bake_grid.zw * vec2<f32>(textureDimensions(bake)));
+    // (the bake is laid out on the map; world positions are near a moving origin, which
+    // `globals.origin` gives. Not through this material: changing a material leaves the
+    // meshlet pass without it for a frame, and the whole forest blinked when the origin moved)
+    let uv = (vertex_output.world_position.xz + globals.origin - bake_grid.xy) / (bake_grid.zw * vec2<f32>(textureDimensions(bake)));
     let baked = textureSampleLevel(bake, bake_sampler, uv, 0.0);
     // (the bake's 30 m cells: a soft edge rather than a stepped one where the shadow ends)
     let bounce_sample = textureSampleLevel(bounce_map, bake_sampler, uv, 0.0);

@@ -102,6 +102,8 @@ struct CellRecord {
     material_slot: u32,
     flags: u32,
     material_id: u32,
+    /// The material the cell was written with, when it was known.
+    material_asset: Option<UntypedAssetId>,
     /// Wind displacement per square metre of height (see `MeshletWind`).
     wind: Vec2,
     /// The entity moved when the cell was last written, so its instances still carry the
@@ -363,12 +365,22 @@ pub fn extract_meshlet_mesh_entities(
     instance_manager.material_ids_present_in_scene.clear();
 
     // Free GPU buffer space for any modified or dropped MeshletMesh assets
+    let mut assets_changed = false;
     for asset_event in asset_events.read() {
+        assets_changed = true;
         if let AssetEvent::Unused { id } | AssetEvent::Modified { id } = asset_event {
             meshlet_mesh_manager.remove(id);
         }
     }
+    // Whether a cell that has not changed can be taken as it was last frame, without looking
+    // anything up for it: nearly every cell of a streamed forest, every frame. (Looking each
+    // one up cost 10 ms a frame with 50,000 cells, and the extraction holds up both the main
+    // and the render thread.)
+    let steady = !assets_changed && !render_material_bindings.is_changed();
 
+    let debug = std::env::var("MESHLET_DEBUG").is_ok();
+    let mut unbound = 0;
+    let mut unknown = 0;
     for (
         entity,
         meshlet_mesh,
@@ -388,6 +400,42 @@ pub fn extract_meshlet_mesh_entities(
             continue;
         }
 
+        let flags = {
+            let mut flags = if not_shadow_receiver {
+                MeshFlags::empty()
+            } else {
+                MeshFlags::SHADOW_RECEIVER
+            };
+            if two_sided {
+                flags |= MeshFlags::MESHLET_TWO_SIDED;
+            }
+            flags
+        };
+        let wind = sway.map_or(Vec2::ZERO, |sway| wind_base * sway.0);
+        if steady
+            && !transform.is_changed()
+            && !meshlet_mesh.is_changed()
+            && !cell.as_ref().is_some_and(DetectChanges::is_changed)
+            && let Some(record) = instance_manager.records.get_mut(&entity)
+            && !record.moving
+            && record.mesh == meshlet_mesh.id()
+            && record.flags == flags.bits()
+            && record.wind == wind
+            && record.not_shadow_caster == not_shadow_caster
+            && match render_layers {
+                Some(layers) => record.layers == *layers,
+                None => record.layers == RenderLayers::default(),
+            }
+            && match mesh_material_ids.mesh_material(entity.into()) {
+                // (no view sees the cell: its material is not listed, and has not changed)
+                None => true,
+                material => material == record.material_asset,
+            }
+        {
+            record.last_seen = frame;
+            continue;
+        }
+
         // Skip cells with an unloaded MeshletMesh asset
         // TODO: This is a semi-expensive check
         if asset_server.is_managed(meshlet_mesh.id())
@@ -400,21 +448,33 @@ pub fn extract_meshlet_mesh_entities(
         let (root_bvh_node, mesh_aabb, bvh_depth) =
             meshlet_mesh_manager.queue_upload_if_needed(meshlet_mesh.id(), &mut assets);
 
-        let material_binding = mesh_material_ids
-            .mesh_material(entity.into())
-            .and_then(|material| render_material_bindings.get(&material).cloned())
-            // Use a dummy binding ID if the mesh has no material
-            .unwrap_or_default();
-        let material_slot = u32::from(material_binding.slot);
-
-        let mut flags = if not_shadow_receiver {
-            MeshFlags::empty()
-        } else {
-            MeshFlags::SHADOW_RECEIVER
-        };
-        if two_sided {
-            flags |= MeshFlags::MESHLET_TWO_SIDED;
+        // Where the cell's material is among its kind's. A cell's material instance is not
+        // known while no view sees the cell (`extract_mesh_materials`): the slot it had is
+        // kept then, not the dummy one (slot 0 is another material: a new cell of leaves
+        // shaded as bark, or cut out by another texture's alpha down to the clear colour,
+        // for a frame: specks of sky colour over the forest as cells stream in)
+        let material_asset = mesh_material_ids.mesh_material(entity.into()).or_else(|| {
+            instance_manager
+                .records
+                .get(&entity)
+                .and_then(|record| record.material_asset)
+        });
+        let mut material_binding =
+            material_asset.and_then(|material| render_material_bindings.get(&material).cloned());
+        if material_binding.is_none()
+            && let Some(record) = instance_manager.records.get(&entity)
+        {
+            material_binding = Some(MaterialBindingId {
+                slot: record.material_slot.into(),
+                ..Default::default()
+            });
         }
+        if material_binding.is_none() && debug {
+            unbound += 1;
+        }
+        // Use a dummy binding ID if the mesh has no material
+        let material_binding = material_binding.unwrap_or_default();
+        let material_slot = u32::from(material_binding.slot);
 
         let locals = cell.as_ref().map(|cell| &cell.instances[..]);
         let count = locals.map_or(1, <[Transform]>::len) as u32;
@@ -422,7 +482,6 @@ pub fn extract_meshlet_mesh_entities(
         let previous_world = previous_transform.map_or(world, |t| t.0);
         let moved = transform.is_changed() && previous_world != world;
         let layers = render_layers.cloned().unwrap_or_default();
-        let wind = sway.map_or(Vec2::ZERO, |sway| wind_base * sway.0);
 
         let existing = instance_manager.records.get(&entity);
         let reuse = existing.filter(|r| r.instances.len() as u32 == count && count > 0);
@@ -456,7 +515,19 @@ pub fn extract_meshlet_mesh_entities(
                 instance_manager.allocator.free_range(old);
                 (instance_manager.allocate(count), material_id)
             }
-            (None, _) => (instance_manager.allocate(count), 0),
+            (None, _) => {
+                // The ID its material has had since another cell first used it, when it is
+                // known already (0, shaded by nothing, until `queue_material_meshlet_meshes`
+                // otherwise)
+                let known = mesh_material_ids
+                    .mesh_material(entity.into())
+                    .and_then(|material| instance_manager.material_id_lookup.get(&material))
+                    .copied();
+                if known.is_none() && debug {
+                    unknown += 1;
+                }
+                (instance_manager.allocate(count), known.unwrap_or(0))
+            }
         };
 
         let flag_bits = flags.bits();
@@ -493,6 +564,7 @@ pub fn extract_meshlet_mesh_entities(
                 material_slot,
                 flags: flag_bits,
                 material_id,
+                material_asset,
                 wind,
                 moving,
                 layers,
@@ -502,6 +574,12 @@ pub fn extract_meshlet_mesh_entities(
         );
     }
 
+    if unknown > 0 {
+        bevy_log::info!("MESHLET_DEBUG: frame {}: {unknown} new cells whose material has no id yet", instance_manager.frame);
+    }
+    if unbound > 0 {
+        bevy_log::info!("MESHLET_DEBUG: frame {}: {unbound} cells drawn with no material binding", instance_manager.frame);
+    }
     instance_manager.finish_extraction();
 }
 
@@ -516,6 +594,8 @@ pub fn queue_material_meshlet_meshes(
 ) {
     let instance_manager = instance_manager.deref_mut();
 
+    let debug = std::env::var("MESHLET_DEBUG").is_ok();
+    let (mut no_instance, mut no_id, mut unset) = (0, 0, 0);
     for (entity, record) in instance_manager.records.iter_mut() {
         let main_entity: MainEntity = (*entity).into();
         let Some(material_id) = render_material_instances
@@ -527,6 +607,16 @@ pub fn queue_material_meshlet_meshes(
                     .get(&material_instance.asset_id)
             })
         else {
+            if debug {
+                if render_material_instances.instances.contains_key(&main_entity) {
+                    no_id += 1;
+                } else {
+                    no_instance += 1;
+                }
+                if record.material_id == 0 {
+                    unset += 1;
+                }
+            }
             continue;
         };
         instance_manager
@@ -539,6 +629,19 @@ pub fn queue_material_meshlet_meshes(
                 vec![*material_id; record.instances.len()],
             );
         }
+    }
+    if debug {
+        let absent = instance_manager
+            .records
+            .values()
+            .filter(|r| !instance_manager.material_ids_present_in_scene.contains(&r.material_id))
+            .count();
+        if absent > 0 || no_instance > 0 {
+            bevy_log::info!("MESHLET_DEBUG: frame {}: {absent} cells of {} whose material is not marked present; {no_instance} cells have no material instance", instance_manager.frame, instance_manager.records.len());
+        }
+    }
+    if debug && unset > 0 {
+        bevy_log::info!("MESHLET_DEBUG: frame {}: {unset} cells without a material id ({no_instance} have no material instance, {no_id} a material without an id)", instance_manager.frame);
     }
 }
 

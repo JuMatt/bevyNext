@@ -8,7 +8,8 @@ Tahiti and Moorea rebuilt 1:1. Read this first when picking the work up.
 Everything lives in one Bevy example: `examples/3d/meshlet_forest.rs` (the bench, the scene
 setup and every env var, documented in the table at the top of the file) plus its modules in
 `examples/3d/meshlet_forest/`: `game.rs` (the flight game: menus, map, flight model, chase
-camera, rings, tracks), `bird.rs` (the tropicbird, skinning), `tahiti.rs` (the island),
+camera, rings, tracks), `bird.rs` (the tropicbird, skinning), `tahiti.rs` (the islands),
+`origin.rs` (the moving origin: read its header before touching any position),
 `ocean_fft.rs`, `rivers.rs`, `sky_light.rs`, `ssgi.rs`, `metalfx.rs`, `sounds.rs`,
 `mac_gamepad.rs`. Engine changes are under `crates/bevy_pbr/src/meshlet/` (see "What the fork
 changes").
@@ -30,16 +31,26 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
   broken. Without `BEVY_ASSET_ROOT=$PWD` the git-ignored assets are not found.
 - Shortcuts for testing: `GAME_START=free|time`, `GAME_TRACK=n`, `GAME_MENU=spots`,
   `GAME_SKIM=1`, `GAME_REST=1`, `GAME_FULLSCREEN=1`, `GAME_BLUR=0`, `LOADING_SECS`, `TAKEOFF_SECS`,
-  `BIRD_CAM=side|front|top|close`, `BIRD_MODEL=blender` (see "The `tahiti` layout").
+  `BIRD_CAM=side|front|top|close`, `BIRD_MODEL=blender` (see "The `tahiti` layout"),
+  `GAME_SPOT=n` (free flight from the n-th starting spot: 5 Moorea, 6 Tetiaroa, 7 Maiao),
+  `GAME_POSE=x,y,z,yaw` (map coordinates), `MAP=tahiti` (Tahiti alone, the old map),
+  `ORIGIN=0` (origin fixed at Tahiti), `ORIGIN_FLIP=n` (the origin switched every n frames: a
+  pop test), `SEA_HAZE=0`, `FLUTES=1`, `GAME_AUTO=height,km/h` (the bird flies itself straight
+  ahead over the canopy: repeatable fast flights), `GAME_LOG=1` (poses once a second, and any
+  transform that is not finite).
 - A still for checking a change without playing: `SCREENSHOT=<path> FLY=1 LAYOUT=tahiti`
   (with `VIEW=teahupoo|vaihiria` or `VIEW_X/VIEW_Z/VIEW_Y`); it saves after the warm-up and
-  quits.
+  quits. Stills come out all black while the screen is locked or the window is hidden
+  (macOS draws nothing then): not a bug in the frame. Loading takes about 25 s now, so a
+  game still needs `WARMUP_SECS=45`.
 
 Outside git, needed to run (all on Julien's Mac):
 
 - `assets/trade_wind/` (git-ignored): tree glTFs, `pbr/` (textured trees, palms, Poly Haven
   textures), `bird/` (`tropicbird_rigged.glb`, `tropicbird_ground.glb` made from it, `tropicbird.bin`), `tahiti/height.r32` +
-  `height.json` (from `~/Downloads/output_hh.tif` via `docs/trade_wind/dem_to_raw.py`), and
+  `height.json` (from `~/Downloads/output_hh.tif` via `docs/trade_wind/dem_to_raw.py`),
+  `islands/` (the map the game loads when it is there: Tahiti, Moorea, Tetiaroa and Maiao,
+  from `~/Downloads/output_hh 3.tif` and `tahiti/` via `docs/trade_wind/merge_islands.py`), and
   `cache/` (baked meshlet meshes; rebuilt automatically, slowly, when missing or when the
   builder changes).
 - `../bevy_fft`: path dependency for the ocean, branch `trade-wind` (local commits on top of
@@ -52,7 +63,13 @@ five starting spots, takeoff card) and time attack (three tracks, best times), m
 display and audio settings, synthesised music and sounds. Latest camera changes: the chase
 camera ignores barrel rolls (horizon stays level) and the right stick turns it freely round
 the bird with no return. In progress (2026-12-02, not committed): landing on beaches and
-taking off, with the ground model (folded wings, legs); it needs a play test. Known open issues are in "Open bugs"; island work still to do is at
+taking off, with the ground model (folded wings, legs); it needs a play test. In progress
+(2026-12-05, not committed): the map of four islands with its moving origin, the reef and
+mountain passes (see "The `tahiti` layout": "Four islands", "The moving origin", "Reef" and
+"Mountains"); none of it has been play-tested, and the cliff flutes are off until looked at.
+Fixed on 2026-12-07 (see "Open bugs"): black frames and freezes over the open sea, the blue
+specks over the forest, and the frame rate low over the forest (shadows).
+Known open issues are in "Open bugs"; island work still to do is at
 the end of "The `tahiti` layout"; the long-term order is in "Build order".
 
 Working with Julien: commit each finished change on `trade-wind-0.20` with a `Trade Wind: ...`
@@ -597,6 +614,55 @@ is near trees at full detail (the hardware raster path): proxies nearer than 100
   distance and the sea fades into the horizon as the land does. The sky pass no longer emits
   NaN on grazing rays to a far sea (`bruneton_functions.wesl`, `render_sky.wesl`). Still there:
   faint vertical streaks in the reflections of a near sea seen from high up.
+- Four islands (2026-12-05): the map is `assets/trade_wind/islands` when present (209 x 121 km,
+  7081 x 3952 cells): Tahiti's own cells, edits included, inside a wider raster with Moorea,
+  Tetiaroa and Maiao (`merge_islands.py` checks the raster equals Tahiti's unedited model in
+  the overlap: it does, to the millimetre). The world's origin stays at the centre of Tahiti's
+  grid, so every coordinate written down before still holds; `Dem::corner` is the grid's
+  north-west corner and `Dem::main` Tahiti's window (the time attack's tracks and Tahiti's
+  spots are found there). Free flight has three more starting spots. Everything derived from
+  the model (rivers, bakes, reef, trees) covers all four islands by the same code. The open
+  sea is skipped where it costs (sea and calm textures, chunks). Loading: about 25 s (it was
+  12); 3.8 GB resident.
+- The moving origin (`origin.rs`, its header is the reference): what is drawn is at
+  `map - MapOrigin::offset`. Map-fixed things (terrain, trees, grass, rivers) are children of
+  `MapOrigin::root`, in map coordinates; moving things (camera, bird, rings) are root entities
+  in render coordinates; code asking the map about them adds the offset (`MapOrigin::map`,
+  `game.rs`'s `Land`); shaders get it as a material uniform (terrain, surf, clouds) or as
+  `globals.origin` (trees: `WorldOrigin` in `bevy_render::globals`, added for this. Changing a
+  tree material at the switch left the meshlet pass without it for a frame: the whole forest
+  blinked). One anchor per island (`anchors`), multiples of 9216 m (the sea's wave tiles
+  divide it); Tahiti's is zero. `rebase` switches to the nearest island's anchor in
+  `PostUpdate`, with a 2 km margin: mid-channel. Tested with `ORIGIN_FLIP=3` and a still
+  camera off Moorea: frames across a switch differ no more than any two frames, but for one
+  frame of softer edges (the temporal anti-aliasing starts over). The planet of Bevy's
+  atmosphere is kept under the camera (`planet_under_camera`): it was under the origin, which
+  put a far sea a kilometre up in thinner air and changed the sky's colour at a switch.
+  `bevy_fft` has `WaterOriginShift`, so the foam carried from frame to frame moves with the
+  world. Not moved by a switch: the texture phase of sand and other fine detail (in render
+  coordinates on purpose: sharp far from Tahiti, and no land is near when a switch happens).
+- Reef (2026-12-05), from satellite imagery of Moorea and the surveys' zones: a fringing flat
+  against the shore, a deep channel a third of the way out where the lagoon is wide (it comes
+  and goes along the coast), the back reef (a broad flat one or two metres down, pale sand
+  with coral heads thickening to a pavement before the crest: the bright turquoise band), the
+  crest, and a gentler fore reef (20 m down at 150 m out, then the island's flank). Passes
+  cut 22 to 26 m deep from the open sea into the channel (`sea_depth`, the sea floor's part
+  of `colour`). Teahupo'o's view still matches its photograph.
+- Mountains (2026-12-05): a far skyline was a row of spikes because each level of detail
+  sampled the full-detail ground at its own coarse spacing: relief finer than the mesh is
+  noise there. `Dem::ground_at(x, z, spacing)` leaves out what a mesh of that spacing cannot
+  hold (each term less its mean, so levels agree on average), and the levels reach a step
+  further (`LOD_DISTANCE`). High ground is read through a Catmull-Rom interpolation
+  (`model_smooth`): rounded tops instead of four-sided tents. Crests: one broad crease plus
+  blunt knobs at two sizes (the islands' skylines are teeth and notches, not needles). Steep
+  ground has benches (lava flows, 13 m). Cliff faces in the shader: layers of dark basalt
+  with seams and joints, seeps, ferns on the ledges (`trade_wind_terrain_fragment.wesl`).
+  `flutes` (off, `FLUTES=1`): bare near-vertical faces pushed in and out sideways in ribs,
+  since a height field cannot carve a wall; written with the screen locked, never looked at.
+  Still wrong: a sheer wall across one model cell is a smooth bulge (near -15,000, -14,000 on
+  Tahiti, for one); the far peaks are still the model's 30 m cones.
+- The resting bird no longer creeps downhill (its target was offset along the ground's
+  normal every frame; left alone on a sloping beach it slid into the sea in half a minute).
 - Lighting fixes: the forest's crowns shade each other past the shadow maps (`canopy_sun`,
   the bounce bake's alpha); the island's baked shadow reaches the water (calm map green
   channel, `water_sun` in `bevy_fft`); the sun's path wider (capillary slope variance); a faint
@@ -674,6 +740,56 @@ far-terrain proxies for the 10 million tree test on the island itself.
   kilometres; quantization suspected). The valley terrain is an ordinary mesh.
 - **Meshlet material pipelines are cached per view key and material type**, not per material
   key, so all `StandardMaterial`s share the variant compiled first.
+- **Dark grey sheet over the channel between Moorea and Tahiti** (reported 2026-12-05):
+  not seen again after the fix of 2026-12-07 below, and not confirmed gone either. Where it
+  was reported (`GAME_START=free GAME_POSE=-36000,1316,-12000,95`) the meshlet passes were
+  running on stale buffers (no tree cell exists over the open sea), which drew garbage and
+  then blacked the frame out; the still there now shows a plain sea and Tahiti backlit by
+  the low sun. Julien is to say whether it still shows in play. If it does, the guesses
+  left are the islands' baked shadow on the water (`lighting_bake`'s march stops at 12 km
+  though a 4 degree sun throws shadows of 17 to 32 km) and the clouds' shadow near their
+  base at 1,300 m.
+
+### Fixed on 2026-12-07 (how they were found, for the next one of the kind)
+
+- **All-black frames and a frozen game over the open sea** (the "crash" reports were the
+  frozen process being killed). With no tree cell in the scene,
+  `prepare_meshlet_per_frame_resources` returned early and left last frame's resources on the
+  views; the culling passes ran again on them, their counters (zeroed by being created anew)
+  kept counting, and after a few frames `cull_cells` wrote past the candidate lists: a GPU
+  address fault, after which Metal drops every command buffer of the process (a black frame
+  in 7 ms, HUD included) or stalls the queue. Fixed: the resources are taken off the views;
+  the candidate lists are bounds-checked; `morph::layer_count` no longer reads descriptor
+  `u32::MAX` (a mesh with morph targets and no weights: the same kind of fault).
+  Found with `MTL_DEBUG_LAYER=1` (names the error: "GPU Address Fault") then
+  `MTL_SHADER_VALIDATION=1` (names the shader and the buffer). Both run clean now over the
+  channel and from the Tahiti start. A black still is no longer only "the screen is locked".
+- **Pale blue specks over the forest in fast, low flight.** Pixels of the terrain that
+  nothing painted, showing the clear colour: the terrain's main pass keeps a pixel only
+  where its depth is not behind what its depth prepass drew, the two pipelines round the
+  displaced vertex (the canopy sinking near the camera) differently, and a few pixels a
+  frame lost the test, new ones each frame while the camera moved. Temporal anti-aliasing
+  hid most; those it let through were the specks, smeared by the motion blur. Fixed in
+  `trade_wind_terrain.wesl` (and the ocean's): the main pass draws 0.002 % nearer. Making
+  the two shaders identical statement for statement was not enough. Found with
+  `GAME_AUTO=40,150` (the bird flies itself at 40 m over the canopy at 150 km/h),
+  `FRAMES=60`, `CLEAR_DEBUG=1` (magenta clear colour) and `AA=off GAME_BLUR=0 UPSCALE=off
+  BLOOM=0` (the raw frame: about 7 unpainted pixels a frame before, none after, on two
+  routes). Ruled out on the way, with their own fixes kept: a new tree cell given the dummy
+  material slot when extracted before its material (now ordered, and the last known slot
+  kept), and its material ID only set a system later (now at extraction when known).
+- **21 fps low over the forest** (47 ms; the shadowless frame was 25). The sun's shadows
+  cost 21 ms there: three cascades over 450 m at 2048 texels, though the trees take their
+  shade from the bake beyond 140 m. Now two cascades over 160 m at 1024, the second every
+  third frame, 10 px of error, and trees further than the shadow maps' reach plus a 30 m
+  tree's shadow cast none (`MeshletLodSettings::shadow_caster_distance`, `SHADOW_CASTERS`):
+  30 to 32 ms on three forest flights, 13 ms over the channel, 23 ms off Moorea, the picture
+  all but unchanged. The frame is bound by the GPU: planting tree cells on background
+  threads (a cell in the wrong band now stays until its replacement is ready, where it used
+  to leave a gap) and skipping unchanged cells in the meshlet extraction took 25 ms of CPU
+  work out of each frame and changed its length by nothing. The GPU gives no timestamps on
+  Metal (`GPU_TIMES=1` lists CPU encoding times only): what a pass costs is found by
+  switching it off. Still over budget at times: worst frames of 45 to 55 ms.
 
 ## The valley shot
 

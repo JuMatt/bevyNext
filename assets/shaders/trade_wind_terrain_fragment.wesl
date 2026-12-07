@@ -39,6 +39,10 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(109) var bake_sampler: sampler;
 /// Baked bounce light (`bounce_bake` in `tahiti.rs`): sunlit terrain this point sees.
 @group(constants::MATERIAL_BIND_GROUP) @binding(123) var bounce_map: texture_2d<f32>;
+/// xy: map coordinates (x, z) of the render origin (`origin.rs`). World positions here are
+/// near a moving origin: what is fixed to the map and seen from afar (the far canopy's crowns,
+/// the rock scars) adds this; textures and other fine detail do not, and stay sharp.
+@group(constants::MATERIAL_BIND_GROUP) @binding(124) var<uniform> map_origin: vec4<f32>;
 /// The bake's bounce (coloured by the surfaces it came off), relative to the open sky's light
 const BOUNCE_LIGHT: f32 = 1.0;
 
@@ -169,7 +173,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // Metres one pixel covers here
         let footprint = length(fwidth(in.world_position.xyz));
         // (domain-warped: a cell pattern read as fish scales, the warp breaks its regularity)
-        let p_raw = in.world_position.xz;
+        let p_raw = in.world_position.xz + map_origin.xy;
         let p2 = p_raw + vec2<f32>(value_noise(p_raw / 23.0), value_noise(p_raw / 23.0 + 17.0)) * 9.0;
         // Rainforest canopy as the air sees it: cauliflower crowns at three sizes (single
         // crowns of 5 and 10 m, groups of 28 m), each scale fading to its average where it
@@ -360,14 +364,59 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Bare rock on the sheerest faces: grey scars where the cliff sheds its forest, streaked
     // down the fall line, in patches (as on the walls around Lake Vaihiria)
     let face = 1.0 - pbr_input.world_normal.y;
-    let scar_patch = value_noise(in.world_position.xz / 45.0 + vec2<f32>(4.0, 9.0));
+    let scar_patch = value_noise((in.world_position.xz + map_origin.xy) / 45.0 + vec2<f32>(4.0, 9.0));
     // (rare: the photographs show forest on all but a few of the sheerest faces)
     let scar = smoothstep(0.62, 0.75, face) * smoothstep(0.7, 0.8, scar_patch) * 0.8;
     if scar > 0.0 {
-        let streak = value_noise(vec2<f32>(dot(in.world_position.xz, vec2<f32>(0.7, 0.7)) / 3.0, in.world_position.y / 25.0));
+        let streak = value_noise(vec2<f32>(dot(in.world_position.xz + map_origin.xy, vec2<f32>(0.7, 0.7)) / 3.0, in.world_position.y / 25.0));
         let rock = vec3<f32>(0.21, 0.21, 0.19) * (0.7 + 0.5 * streak);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, rock, scar), 1.0);
         pbr_input.N = normalize(mix(pbr_input.N, pbr_input.world_normal, scar));
+    }
+
+    // Cliffs: these islands are stacks of lava flows, and a sheer face shows them: layers a
+    // few metres thick, each its own shade of dark basalt, a shadowed seam between them,
+    // cracked into columns; ferns and moss on every ledge and seep, so most of a face is
+    // green and only its steepest runs are bare. (Without this a wall was one flat tone.)
+    let cliff = smoothstep(0.42, 0.68, face) * (1.0 - present) * (1.0 - sand_share) * smoothstep(0.3, 2.0, in.world_position.y);
+    if cliff > 0.0 {
+        let pm = in.world_position.xz + map_origin.xy;
+        let h = in.world_position.y;
+        let size = length(fwidth(in.world_position.xyz));
+        // (detail smaller than a few pixels fades to its mean, or it shimmers)
+        let near_w = 1.0 - smoothstep(1.2, 4.5, size);
+        let mid_w = 1.0 - smoothstep(6.0, 20.0, size);
+        let along = dot(pm, vec2<f32>(0.71, 0.71));
+        let across = dot(pm, vec2<f32>(-0.71, 0.71));
+        let waver = value_noise(pm / 55.0) * 7.0 + value_noise(pm / 8.0) * 1.1;
+        // (flows of uneven thickness: no two layers alike)
+        let layer = (h + waver) / 6.5 + value_noise(vec2<f32>(h / 21.0, 1.7)) * 1.8;
+        let tone = hash2(vec2<f32>(floor(layer), 3.0)).x;
+        let f = fract(layer);
+        let seam = smoothstep(0.0, 0.14, f) * (1.0 - smoothstep(0.86, 1.0, f));
+        let joints = value_noise(vec2<f32>(along / 1.3, h / 30.0)) * 0.5 + value_noise(vec2<f32>(across / 1.3, h / 30.0)) * 0.5;
+        let grain = value_noise(pm / 0.9 + h) * 0.5 + 0.5 * value_noise(vec2<f32>(along, h) / 3.5);
+        var rock = vec3<f32>(0.062, 0.055, 0.05)
+            * mix(0.9, 0.7 + 0.5 * tone, near_w)
+            * mix(0.9, 0.62 + 0.38 * seam, near_w)
+            * mix(1.0, 0.75 + 0.5 * joints, near_w)
+            * mix(1.0, 0.8 + 0.4 * grain, near_w);
+        // Wet streaks down the fall line, dark, where water seeps
+        let seep = smoothstep(0.62, 0.8, value_noise(vec2<f32>(along / 7.0, across / 7.0)) * 0.7 + value_noise(vec2<f32>(along / 2.2, h / 60.0)) * 0.3);
+        rock *= mix(1.0, 0.6, seep * mid_w);
+        // Green: on the ledges (the top of each layer), in patches, and wherever the face eases
+        let ledge = smoothstep(0.7, 0.95, f) * near_w;
+        // (along the layers more than down them: growth follows the ledges)
+        let patches = value_noise(pm / 16.0 + vec2<f32>(5.0, 1.0)) * 0.5 + value_noise(vec2<f32>(along / 11.0, h / 4.0)) * 0.5;
+        let green = saturate(smoothstep(0.38, 0.6, patches + (0.8 - face) * 1.4) + ledge * 0.7 + seep * 0.3);
+        let fern = vec3<f32>(0.03, 0.062, 0.018) * (0.7 + 0.6 * value_noise(pm / 2.3)) * mix(1.0, 0.75 + 0.5 * grain, near_w);
+        let face_colour = mix(rock, fern, green);
+        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, face_colour, cliff), 1.0);
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(0.86, 0.95, green), cliff);
+        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.2), cliff);
+        // Each layer's face leans out a little under its ledge: a tilt in the normal
+        pbr_input.N = normalize(pbr_input.N + vec3<f32>(0.0, (0.5 - f) * 0.25 * near_w * cliff, 0.0));
+        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, 0.6 + 0.4 * seam, near_w * cliff));
     }
 
     // Under the sea, no glint: the water lies against the bed, so wet sand and silt are matte

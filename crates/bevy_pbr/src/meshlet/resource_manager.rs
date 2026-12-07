@@ -15,7 +15,7 @@ use bevy_ecs::{
     system::{Commands, Query, Res, ResMut},
 };
 use bevy_image::ToExtents;
-use bevy_math::{UVec2, Vec4Swizzles};
+use bevy_math::{UVec2, Vec3, Vec4Swizzles};
 use bevy_render::{
     render_resource::*,
     renderer::{RenderDevice, RenderQueue},
@@ -619,6 +619,16 @@ pub fn prepare_meshlet_per_frame_resources(
     mut commands: Commands,
 ) {
     if instance_manager.scene_cell_count == 0 {
+        // Nothing to draw: take last frame's resources off the views, or the passes run again
+        // on them. Their counters are zeroed by being made anew each frame, so a second run
+        // counts on from the first, and after a few frames the culling shaders write past the
+        // end of the candidate lists (a GPU address fault: Metal then drops every command
+        // buffer of the process, and the screen goes black)
+        for (view_entity, ..) in &views {
+            commands
+                .entity(view_entity)
+                .remove::<(MeshletViewResources, MeshletViewBindGroups)>();
+        }
         return;
     }
 
@@ -675,6 +685,13 @@ pub fn prepare_meshlet_per_frame_resources(
         .view_cell_visibility
         .retain(|view_entity, _| views.contains(*view_entity));
 
+    // Where the camera is, for the shadow views' caster distance
+    let camera_position = views
+        .iter()
+        .find(|(_, _, _, (camera, _))| camera.is_some())
+        .map(|(_, view, ..)| view.world_from_view.translation());
+    let caster_distance = lod_settings.shadow_caster_distance;
+
     for (view_entity, view, render_layers, (_, shadow_view)) in &views {
         let not_shadow_view = shadow_view.is_none();
 
@@ -690,12 +707,26 @@ pub fn prepare_meshlet_per_frame_resources(
         bits.clear();
         bits.resize(instance_manager.scene_cell_count.div_ceil(32) as usize, 0);
         let view_layers = render_layers.unwrap_or(&RenderLayers::default()).clone();
+        // Shadow views leave out cells too far from the camera for their shadows to matter
+        // (`MeshletLodSettings::shadow_caster_distance`)
+        let too_far = match (shadow_view, camera_position) {
+            (Some(_), Some(camera)) if caster_distance > 0.0 => Some((camera, caster_distance)),
+            _ => None,
+        };
+        let cells = instance_manager.cells.get();
         for (cell_index, (_, layers, not_shadow_caster)) in
             instance_manager.cell_entities.iter().enumerate()
         {
             // If either the layers don't match the view's layers or this is a shadow view
             // and the cell is not a shadow caster, hide the cell for this view
-            if !view_layers.intersects(layers) || (shadow_view.is_some() && *not_shadow_caster) {
+            let mut hidden =
+                !view_layers.intersects(layers) || (shadow_view.is_some() && *not_shadow_caster);
+            if !hidden && let Some((camera, distance)) = too_far {
+                let cell = &cells[cell_index];
+                let outside = ((cell.center - camera).abs() - cell.half_extent).max(Vec3::ZERO);
+                hidden = outside.length_squared() > distance * distance;
+            }
+            if hidden {
                 bits[cell_index / 32] |= 1 << (cell_index % 32);
             }
         }

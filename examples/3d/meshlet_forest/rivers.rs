@@ -179,11 +179,11 @@ impl Ord for Lowest {
 
 impl Rivers {
     /// Finds the rivers, falls and lakes of a `width` x `height` grid of heights (`data`, rows
-    /// north to south), `east` x `south` metres per cell, centred on the origin.
-    pub fn find(data: &[f32], width: usize, height: usize, east: f32, south: f32) -> Self {
+    /// north to south), `east` x `south` metres per cell, its north-west corner at `corner`.
+    pub fn find(data: &[f32], width: usize, height: usize, east: f32, south: f32, corner: Vec2) -> Self {
         let started = std::time::Instant::now();
         let n = width * height;
-        let half = Vec2::new(width as f32 * east, height as f32 * south) * 0.5;
+        let half = -corner;
         let centre = |i: usize, j: usize| Vec2::new((i as f32 + 0.5) * east - half.x, (j as f32 + 0.5) * south - half.y);
         let land = |k: usize| data[k] > 0.5;
         // Priority flood from the sea: every land cell is reached from its lowest neighbour

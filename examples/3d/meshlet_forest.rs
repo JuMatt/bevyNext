@@ -52,10 +52,10 @@
 //! | `TONEMAP`     | agx     | `agx`, `tony` (TonyMcMapface) or `aces`. |
 //! | `EV100`       | 13.5    | With `SKY`: camera exposure. |
 //! | `STAGES`      | all     | Comma-separated stage numbers to measure, e.g. `1,3`. The empty scene (0) always runs. |
-//! | `CASCADES`    | 4       | Sun shadow cascades. |
+//! | `CASCADES`    | 4 (`valley`, `tahiti`: 2) | Sun shadow cascades. |
 //! | `SHADOW_DIST` | 600     | Distance in metres the sun's shadows reach. |
-//! | `SHADOW_MAP`  | 2048    | Side in texels of each cascade's shadow map. |
-//! | `CASCADE_EVERY` | 2     | Render the sun's cascades after the first every N frames, staggered (`ShadowCascadeUpdateInterval`). |
+//! | `SHADOW_MAP`  | 2048 (`tahiti`: 1024) | Side in texels of each cascade's shadow map. |
+//! | `CASCADE_EVERY` | 2 (`tahiti`: 3) | Render the sun's cascades after the first every N frames, staggered (`ShadowCascadeUpdateInterval`). |
 //! | `TERRAIN_SHADOWS` | 1   | With `HILLS`: whether the terrain casts shadows. |
 //! | `HILLS`       | 0       | Height in metres of rolling hills under the forest. `0` = flat ground. |
 //! | `TERRAIN`     | clusters (`valley`: mesh) | With `HILLS`: `clusters` draws the hills as a meshlet mesh, so they hide the trees behind them; `mesh` draws an ordinary mesh, which hides nothing from meshlet culling. The valley's 4 km terrain breaks as clusters (stray giant triangles that stall the GPU). |
@@ -67,7 +67,11 @@
 //! | `FLY_PITCH`   | 0       | With `FLY`: degrees to tilt the starting view up. |
 //! | `VIEW_X`, `VIEW_Z`, `VIEW_HEIGHT`, `VIEW_YAW` | 12, 0, 2, 12 | With `valley`: camera position in metres, eye height above the ground, and degrees turned right from looking up the valley. |
 //! | `PIXEL_ERROR` | 1       | With `FLY`: detail error allowed on screen, in pixels. |
-//! | `SHADOW_ERROR`| 2       | With `FLY`: detail error allowed in shadows, in camera pixels (0 = off). |
+//! | `SHADOW_ERROR`| 2 (`tahiti`: 10) | With `FLY`: detail error allowed in shadows, in camera pixels (0 = off). |
+//! | `SHADOW_CASTERS` | `tahiti`: `SHADOW_DIST` + a 30 m tree's shadow | With `tahiti`: trees further than this many metres from the camera cast no shadows (0 = all cast). |
+//! | `GPU_TIMES`   | 0       | `1`: log the render passes' times every three seconds (CPU side only where the GPU gives no timestamps, as on Metal here). |
+//! | `CLEAR_DEBUG` | 0       | `1`: a magenta clear colour, to tell pixels nothing painted. |
+//! | `STREAM_LOG`, `MESHLET_DEBUG` | unset | Log what the terrain and tree streaming change each frame; count cells extracted without a material. |
 //! | `SHADOWS`     | 1       | With `FLY`: sun shadows on or off. |
 //! | `LEAVES`      | 1       | Plant the leaf meshes. `0` draws bare trees. |
 //! | `BACK_FACES`  | 0       | Bake leaf back faces instead of drawing leaves two-sided. |
@@ -80,6 +84,9 @@
 
 #[path = "meshlet_forest/tahiti.rs"]
 mod tahiti;
+// The moving origin that keeps positions small on a map 209 km wide.
+#[path = "meshlet_forest/origin.rs"]
+mod origin;
 #[cfg(target_os = "macos")]
 #[path = "meshlet_forest/metalfx.rs"]
 mod metalfx;
@@ -164,6 +171,7 @@ const fn lod(camera: f32, shadow_texels: f32, shadow_camera: f32) -> MeshletLodS
         camera_pixel_error: camera,
         shadow_pixel_error: shadow_texels,
         shadow_camera_pixel_error: shadow_camera,
+        shadow_caster_distance: 0.0,
     }
 }
 
@@ -338,11 +346,15 @@ impl Config {
                     .filter_map(|stage| stage.trim().parse().ok())
                     .collect()
             }),
-            cascades: env_or("CASCADES", if valley { 2 } else if island { 3 } else { 4 }),
-            shadow_distance: env_or("SHADOW_DIST", if valley { 200.0 } else if island { 450.0 } else { 600.0 }),
-            shadow_map: env_or("SHADOW_MAP", 2048),
+            // (the island: two cascades over 160 m, 1024 texels, the second every third frame, 10 px
+            // of error: its trees take their shade from the bake beyond 140 m, and three
+            // cascades over 450 m at 2048 cost 21 ms of a 47 ms frame low over the forest;
+            // these cost 5)
+            cascades: env_or("CASCADES", if valley || island { 2 } else { 4 }),
+            shadow_distance: env_or("SHADOW_DIST", if valley { 200.0 } else if island { 160.0 } else { 600.0 }),
+            shadow_map: env_or("SHADOW_MAP", if island { 1024 } else { 2048 }),
             terrain_shadows: env_or("TERRAIN_SHADOWS", 1u8) != 0,
-            cascade_every: env_or("CASCADE_EVERY", 2),
+            cascade_every: env_or("CASCADE_EVERY", if island { 3 } else { 2 }),
             meadow: layout == "meadow" || valley || island,
             valley,
             fog: env_or("FOG", 9000.0),
@@ -671,6 +683,43 @@ struct Sweep {
 #[derive(Component)]
 struct BenchCamera;
 
+/// `GPU_TIMES=1`: every three seconds, the time the GPU spent in each render pass that took
+/// more than 0.3 ms (smoothed), to find what a slow frame is made of.
+struct GpuTimes;
+
+impl Plugin for GpuTimes {
+    fn build(&self, app: &mut App) {
+        if env_or("GPU_TIMES", 0u8) == 0 {
+            return;
+        }
+        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin)
+            .add_systems(Last, |time: Res<Time<Real>>, mut next: Local<f32>, store: Res<bevy::diagnostic::DiagnosticsStore>| {
+                if time.elapsed_secs() < *next {
+                    return;
+                }
+                *next = time.elapsed_secs() + 3.0;
+                // (the GPU's own times where it gives timestamps; Metal here does not, and the
+                // times spent encoding each pass on the CPU are listed instead)
+                let list = |suffix: &str| {
+                    let mut spans: Vec<(f64, String)> = store
+                        .iter()
+                        .filter(|d| d.path().as_str().ends_with(suffix))
+                        .filter_map(|d| Some((d.smoothed()?, d.path().as_str().trim_end_matches(suffix).trim_start_matches("render/").to_string())))
+                        .filter(|(ms, _)| *ms > 0.3)
+                        .collect();
+                    spans.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    spans.iter().map(|(ms, path)| format!("{path} {ms:.1}")).collect::<Vec<_>>().join(" | ")
+                };
+                let gpu = list("/elapsed_gpu");
+                if gpu.is_empty() {
+                    info!("GPU_TIMES: no GPU timestamps; CPU (ms): {}", list("/elapsed_cpu"));
+                } else {
+                    info!("GPU_TIMES (ms): {gpu}");
+                }
+            });
+    }
+}
+
 fn main() {
     let config = Config::from_env();
     let wind = config.wind;
@@ -718,7 +767,12 @@ fn main() {
                 }
             },
         )
-        .insert_resource(ClearColor(Color::srgb(0.55, 0.72, 0.9)))
+        .insert_resource(ClearColor(if env_or("CLEAR_DEBUG", 0u8) != 0 {
+            // (to tell a pixel nothing painted from one painted wrongly)
+            Color::srgb(1.0, 0.0, 1.0)
+        } else {
+            Color::srgb(0.55, 0.72, 0.9)
+        }))
         // The water's LOD data reaching 2 km and more (the aerial shots), and its medium the
         // clear tropical water of the extinction the surface uses
         .insert_resource(bevy_fft::prelude::WaterLodSettings {
@@ -779,6 +833,15 @@ fn main() {
             bevy_fft::prelude::FftPlugin,
             bevy_fft::prelude::OceanPlugin,
         ))
+        .init_resource::<origin::MapOrigin>()
+        .init_resource::<bevy::render::globals::WorldOrigin>()
+        .add_message::<origin::OriginShifted>()
+        .add_systems(
+            PostUpdate,
+            (origin::rebase, origin::planet_under_camera, tahiti::apply_origin, cloud_origin)
+                .chain()
+                .before(bevy::transform::TransformSystems::Propagate),
+        )
         .add_systems(Startup, (setup, cpu_light_clustering))
         .add_systems(
             Update,
@@ -787,6 +850,7 @@ fn main() {
         .add_systems(Update, scripted_flight)
         // The flight game (`GAME=1`; the plugin does nothing otherwise)
         .add_plugins(game::GamePlugin)
+        .add_plugins(GpuTimes)
         .add_systems(
             Update,
             (
@@ -829,6 +893,7 @@ fn setup(
     mut ocean_materials: ResMut<Assets<tahiti::OceanMaterial>>,
     mut terrain_materials: ResMut<Assets<tahiti::TerrainMaterial>>,
     mut river_materials: ResMut<Assets<tahiti::RiverMaterial>>,
+    mut map_origin: ResMut<origin::MapOrigin>,
 ) {
     let half = config.half_extent();
     if config.look && config.sky {
@@ -1179,6 +1244,7 @@ fn setup(
                     config.cloud_steps as f32,
                     CLOUD_LONGEST_MARCH,
                 ),
+                origin: Vec4::ZERO,
             })),
             Transform::from_xyz(0.0, config.cloud_base, 0.0),
             NotShadowCaster,
@@ -1238,6 +1304,7 @@ fn setup(
             sediment,
             sun_rotation(&config) * Vec3::Z,
             &mut river_materials,
+            &mut map_origin,
         );
     } else if !config.has_terrain() {
         commands.spawn((
@@ -2550,7 +2617,7 @@ fn run_sweep(
             // (the island 3 px: the same look, its forest seen from the air rasterised in about
             // half the time)
             let (pixel, shadow) = if config.tahiti.is_some() {
-                (3.0, 6.0)
+                (3.0, 10.0)
             } else if config.valley {
                 (2.0, 6.0)
             } else {
@@ -2561,6 +2628,16 @@ fn run_sweep(
                 env_or("PIXEL_ERROR", pixel),
                 env_or("SHADOW_ERROR", shadow),
             );
+            // The island's trees cast shadows only from where a 30 m tree's shadow can reach
+            // what the shadow maps cover (`SHADOW_CASTERS`, in metres; 0 = all of them): under
+            // the game's 4 degree sun each cascade drew a column of forest kilometres long
+            // towards the sun, 14 ms for one cascade in low flight
+            if config.tahiti.is_some() {
+                let elevation = if config.sun_pitch.is_nan() { 0.7 } else { config.sun_pitch.to_radians().abs().max(0.03) };
+                let reach = (30.0 / elevation.tan()).min(600.0);
+                lod_settings.shadow_caster_distance = env_or("SHADOW_CASTERS", config.shadow_distance + reach);
+            }
+
             for mut light in &mut lights {
                 light.shadow_maps_enabled = env_or("SHADOWS", 1u8) != 0;
             }
@@ -2581,6 +2658,9 @@ fn run_sweep(
                 let extra = sweep.frame_ms.len() - 1;
                 if extra <= env_or("FRAMES", 0usize) {
                     let numbered = path.replace(".png", &format!("_{extra:03}.png"));
+                    if std::env::var("STREAM_LOG").is_ok() {
+                        info!("STREAM_LOG: still {extra:03}");
+                    }
                     commands
                         .spawn(Screenshot::primary_window())
                         .observe(save_to_disk(numbered));
@@ -3401,11 +3481,13 @@ fn stream_grass(
     grass: Option<Res<GrassAssets>>,
     mut cells: ResMut<GrassCells>,
     camera: Query<&GlobalTransform, With<Camera3d>>,
+    map_origin: Res<origin::MapOrigin>,
 ) {
     let (Some(grass), Ok(camera)) = (grass, camera.single()) else {
         return;
     };
-    let eye = camera.translation();
+    // (grass is fixed to the map: planted in map coordinates, under the map's root)
+    let eye = map_origin.map(camera.translation());
     let eye2 = Vec2::new(eye.x, eye.z);
     let radius = config.grass_radius;
     let fade_start = radius * GRASS_FADE_START;
@@ -3526,6 +3608,7 @@ fn stream_grass(
             entities.push(
                 commands
                     .spawn((
+                        ChildOf(map_origin.root),
                         MeshletMesh3d(mesh.clone()),
                         MeshMaterial3d(material.clone()),
                         MeshletCell::new(transforms),
@@ -3579,6 +3662,23 @@ struct CloudMaterial {
     /// Base altitude, thickness, view-ray steps, longest march in metres.
     #[uniform(2)]
     slab: Vec4,
+    /// x, y: map coordinates of the render origin (see `origin.rs`): the clouds are fixed to the map.
+    #[uniform(3)]
+    origin: Vec4,
+}
+
+/// Tells the clouds where the render origin is, when it moved.
+fn cloud_origin(map_origin: Res<origin::MapOrigin>, mut materials: ResMut<Assets<CloudMaterial>>, mut applied: Local<Option<Vec2>>) {
+    if *applied == Some(map_origin.offset) || materials.is_empty() {
+        return;
+    }
+    let ids: Vec<_> = materials.ids().collect();
+    for id in ids {
+        if let Some(mut material) = materials.get_mut(id) {
+            material.origin = Vec4::new(map_origin.offset.x, map_origin.offset.y, 0.0, 0.0);
+        }
+    }
+    *applied = Some(map_origin.offset);
 }
 
 impl Material for CloudMaterial {
@@ -3600,6 +3700,7 @@ fn follow_clouds(
     camera: Query<&GlobalTransform, With<Camera3d>>,
     mut clouds: Query<&mut Transform, (With<CloudLayer>, Without<AroundCamera>)>,
     mut around: Query<(&mut Transform, &mut FogVolume), With<AroundCamera>>,
+    map_origin: Res<origin::MapOrigin>,
 ) {
     let Ok(camera) = camera.single() else {
         return;
@@ -3612,7 +3713,8 @@ fn follow_clouds(
         transform.translation = camera.translation();
         // Humid air near the ground: from high up the box would lay a milky veil over the view
         // (the atmosphere's own haze is enough there)
-        let above = camera.translation().y - config.ground_height(camera.translation().x, camera.translation().z).max(0.0);
+        let at = map_origin.map(camera.translation());
+        let above = at.y - config.ground_height(at.x, at.z).max(0.0);
         let full = env_or("SHAFT_DENSITY", 0.001_f32);
         fog.density_factor = full * (1.0 - ((above - 25.0) / 80.0).clamp(0.0, 1.0));
     }
@@ -3649,9 +3751,11 @@ fn gamepad_flight(
     mut previous: Local<(bool, bool)>,
     mut announced: Local<(bool, bool)>,
     mut frames: Local<u32>,
+    map_origin: Res<origin::MapOrigin>,
     // GameController is read on the main thread
     _main_thread: bevy::ecs::system::NonSendMarker,
 ) {
+    let o = map_origin.offset;
     let Ok((mut transform, mut state)) = cameras.single_mut() else {
         return;
     };
@@ -3716,7 +3820,7 @@ fn gamepad_flight(
     if left == Vec2::ZERO && climb == 0.0 {
         return;
     }
-    let ground = config.ground_height(transform.translation.x, transform.translation.z).max(0.0);
+    let ground = config.ground_height(transform.translation.x + o.x, transform.translation.z + o.y).max(0.0);
     let above = (transform.translation.y - ground).max(1.0);
     let mut speed = (above * 0.8).clamp(6.0, 600.0) * *cruise;
     if pad.r1 {
@@ -3731,7 +3835,7 @@ fn gamepad_flight(
     let movement = (forward * left.y + right_dir * left.x) * speed + Vec3::Y * climb * speed * 0.7;
     transform.translation += movement * dt;
     // Never below the ground
-    let floor = config.ground_height(transform.translation.x, transform.translation.z).max(0.0) + 1.5;
+    let floor = config.ground_height(transform.translation.x + o.x, transform.translation.z + o.y).max(0.0) + 1.5;
     transform.translation.y = transform.translation.y.max(floor);
 }
 
@@ -3760,7 +3864,9 @@ fn scripted_flight(
     sweep: Res<Sweep>,
     mut cameras: Query<&mut Transform, With<Camera3d>>,
     mut height: Local<Option<f32>>,
+    map_origin: Res<origin::MapOrigin>,
 ) {
+    let o = map_origin.offset;
     let speed: f32 = env_or("FLY_SPEED", 0.0);
     if speed <= 0.0 || config.screenshot.is_none() {
         return;
@@ -3770,15 +3876,15 @@ fn scripted_flight(
         return;
     }
     let Some(mut transform) = cameras.iter_mut().next() else { return };
-    let ground = |t: &Transform| config.ground_height(t.translation.x, t.translation.z).max(0.0);
+    let ground = |t: &Transform| config.ground_height(t.translation.x + o.x, t.translation.z + o.y).max(0.0);
     let above = *height.get_or_insert_with(|| transform.translation.y - ground(&transform));
     let forward = (transform.forward().as_vec3() * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
     transform.translation += forward * speed * time.delta_secs();
     let floor = ground(&transform);
     // Follow the ground smoothly (the height kept above the highest of here and 200 m ahead)
     let ahead = config.ground_height(
-        transform.translation.x + forward.x * 200.0,
-        transform.translation.z + forward.z * 200.0,
+        transform.translation.x + o.x + forward.x * 200.0,
+        transform.translation.z + o.y + forward.z * 200.0,
     );
     let target = floor.max(ahead) + above;
     transform.translation.y += (target - transform.translation.y) * (time.delta_secs() * 1.5).min(1.0);

@@ -29,6 +29,7 @@ use bevy::{
     tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
 };
 use std::{path::PathBuf, sync::Arc};
+use super::origin::{Anchor, MapOrigin, STEP};
 
 #[path = "rivers.rs"]
 pub mod rivers;
@@ -40,7 +41,9 @@ const CHUNK: usize = 64;
 /// Quads per chunk side at each level of detail, finest first.
 const LOD_QUADS: [usize; 6] = [256, 128, 64, 32, 16, 8];
 /// Distance in metres up to which each level is used (the last one beyond).
-const LOD_DISTANCE: [f32; 5] = [700.0, 1800.0, 4500.0, 10_000.0, 22_000.0];
+// (a level further out than at first: a skyline 5 km away was drawn every 60 m, each summit a
+// tent of four triangles 20 pixels wide)
+const LOD_DISTANCE: [f32; 5] = [800.0, 2400.0, 6500.0, 15_000.0, 32_000.0];
 /// Levels built for every chunk at start, so the whole island always shows.
 const ALWAYS_BUILT: usize = 4;
 /// Coarsest level of terrain that casts shadows, when [`SHADOW_LOD_ENABLED`]. Off: near
@@ -70,6 +73,20 @@ pub struct Dem {
     pub rivers: rivers::Rivers,
     /// Longitude and latitude of the north-west cell's corner, degrees per cell.
     pub geo: (f64, f64, f64, f64),
+    /// World x, z of the grid's north-west corner. The world's origin is the centre of Tahiti's
+    /// own grid, where it was when Tahiti was the whole map.
+    pub corner: Vec2,
+    /// Tahiti's window in the grid: first column and row, columns and rows.
+    pub main: (usize, usize, usize, usize),
+}
+
+/// The map's folder under `assets/trade_wind`: `islands` (Tahiti, Moorea, Tetiaroa and Maiao,
+/// written by `docs/trade_wind/merge_islands.py`) when it is there, or `tahiti` alone
+/// (`MAP=tahiti` forces it).
+fn map_folder(root: &str) -> PathBuf {
+    let base = PathBuf::from(root).join("assets/trade_wind");
+    let wanted = super::env_or("MAP", "islands".to_string());
+    if base.join(&wanted).join("height.json").exists() { base.join(wanted) } else { base.join("tahiti") }
 }
 
 impl Dem {
@@ -77,7 +94,7 @@ impl Dem {
         let root = std::env::var("BEVY_ASSET_ROOT")
             .or_else(|_| std::env::var("CARGO_MANIFEST_DIR"))
             .unwrap_or_else(|_| ".".into());
-        let folder = PathBuf::from(root).join("assets/trade_wind/tahiti");
+        let folder = map_folder(&root);
         let meta = std::fs::read_to_string(folder.join("height.json"))
             .expect("assets/trade_wind/tahiti/height.json: run docs/trade_wind/dem_to_raw.py");
         let number = |key: &str| -> f64 {
@@ -86,6 +103,7 @@ impl Dem {
             let end = rest.find([',', '\n', '}']).unwrap();
             rest[..end].trim().parse().expect(key)
         };
+        let optional = |key: &str, default: f64| if meta.contains(&format!("\"{key}\"")) { number(key) } else { default };
         let (width, height) = (number("width") as usize, number("height") as usize);
         let bytes = std::fs::read(folder.join("height.r32")).expect("height.r32");
         let data: Vec<f32> = bytes
@@ -115,7 +133,7 @@ impl Dem {
         } else {
             0
         };
-        eprintln!("Tahiti: {filled_voids} cells of interpolated ground given relief (cell 1180,1650 now {:.1}, was {:.1}).", data[1180 * width + 1650], raw[1180 * width + 1650]);
+        eprintln!("Tahiti: {filled_voids} cells of interpolated ground given relief.");
         let filled_pockets = fill_inland_sea(&mut data, width, height);
         if filled_pockets > 0 {
             info!("Tahiti: {filled_pockets} inland cells below sea level made land.");
@@ -124,7 +142,17 @@ impl Dem {
         let coast = distance_field(&land, width, height, east, south);
         let sea: Vec<bool> = land.iter().map(|l| !l).collect();
         let inland = distance_field(&sea, width, height, east, south);
-        let mut rivers = rivers::Rivers::find(&data, width, height, east, south);
+        let corner = Vec2::new(
+            optional("x0", -(width as f64) * east as f64 * 0.5) as f32,
+            optional("z0", -(height as f64) * south as f64 * 0.5) as f32,
+        );
+        let main = (
+            optional("main_col", 0.0) as usize,
+            optional("main_row", 0.0) as usize,
+            optional("main_width", width as f64) as usize,
+            optional("main_height", height as f64) as usize,
+        );
+        let mut rivers = rivers::Rivers::find(&data, width, height, east, south, corner);
         let geo = (number("lon0"), number("lat0"), number("dlon"), number("dlat"));
         // Lake Vaihiria, Tahiti's one natural lake (about 470 m up, sources say), dammed by an
         // old landslide. The model has its basin: a closed hollow floored at 464 m, its rim
@@ -134,12 +162,12 @@ impl Dem {
         // photograph, cars on its far shore give it about 230 m across there.
         let world = |lat: f64, lon: f64| {
             Vec2::new(
-                ((lon - geo.0) / geo.2) as f32 * east - width as f32 * east * 0.5,
-                ((geo.1 - lat) / geo.3) as f32 * south - height as f32 * south * 0.5,
+                ((lon - geo.0) / geo.2) as f32 * east + corner.x,
+                ((geo.1 - lat) / geo.3) as f32 * south + corner.y,
             )
         };
         rivers.add_lake(world(-17.6759, -149.4166), Vec2::new(-0.43, -0.90), Vec2::new(210.0, 100.0), 472.0);
-        let dem = Self { width, height, east, south, data, coast, inland, authored, rivers, geo };
+        let dem = Self { width, height, east, south, data, coast, inland, authored, rivers, geo, corner, main };
         dem.report_rivers();
         dem
     }
@@ -187,9 +215,21 @@ impl Dem {
         }
     }
 
-    /// Half the size of the grid in metres (x, z).
+    /// From the grid's north-west corner to the world's origin, in metres (x, z): half the
+    /// grid's size when Tahiti is the whole map.
     pub fn half_extent(&self) -> Vec2 {
-        Vec2::new(self.width as f32 * self.east, self.height as f32 * self.south) * 0.5
+        -self.corner
+    }
+
+    /// World x, z of a latitude and longitude.
+    pub fn world_at(&self, lat: f64, lon: f64) -> Vec2 {
+        let (lon0, lat0, dlon, dlat) = self.geo;
+        Vec2::new(((lon - lon0) / dlon) as f32 * self.east, ((lat0 - lat) / dlat) as f32 * self.south) + self.corner
+    }
+
+    /// The grid's size in metres (x, z).
+    pub fn size(&self) -> Vec2 {
+        Vec2::new(self.width as f32 * self.east, self.height as f32 * self.south)
     }
 
     /// Fractional grid coordinates of world `x`, `z`.
@@ -214,6 +254,22 @@ impl Dem {
         self.bilinear(&self.data, x, z)
     }
 
+    /// The elevation model through a smooth (Catmull-Rom) interpolation: where the straight
+    /// one draws a summit cell as a four-sided tent and a ridge as a row of them, this one
+    /// draws a rounded top and a continuous crest.
+    fn model_smooth(&self, x: f32, z: f32) -> f32 {
+        let g = self.grid(x, z);
+        let (w, h) = (self.width as i32, self.height as i32);
+        let (i, j) = (g.x.floor() as i32, g.y.floor() as i32);
+        let (fx, fz) = (g.x - i as f32, g.y - j as f32);
+        let at = |i: i32, j: i32| self.data[(j.clamp(0, h - 1) * w + i.clamp(0, w - 1)) as usize];
+        let cubic = |a: f32, b: f32, c: f32, d: f32, t: f32| {
+            b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+        };
+        let row = |jj: i32| cubic(at(i - 1, jj), at(i, jj), at(i + 1, jj), at(i + 2, jj), fx);
+        cubic(row(j - 1), row(j), row(j + 1), row(j + 2), fz)
+    }
+
     /// Metres to the nearest land, at sea.
     pub fn coast_distance(&self, x: f32, z: f32) -> f32 {
         self.bilinear(&self.coast, x, z)
@@ -235,6 +291,14 @@ impl Dem {
     /// The ground in metres: the model, procedural detail below its resolution, beaches
     /// flattened at the shore, and a sea floor made up from the distance to the coast.
     pub fn ground(&self, x: f32, z: f32) -> f32 {
+        self.ground_at(x, z, 0.0)
+    }
+
+    /// The ground as a mesh with vertices `spacing` metres apart can hold it: relief finer
+    /// than about two spacings is left out. Sampled at its vertices all the same, that relief
+    /// is noise: a far mountain's skyline, drawn every 60 or 120 m, came out as a row of
+    /// random spikes that changed with every level of detail.
+    pub fn ground_at(&self, x: f32, z: f32, spacing: f32) -> f32 {
         // The shoreline from a signed distance (land positive), not the model's 30 m cells,
         // which drew low islands and points with stair-stepped edges; noise wobbles it so it
         // reads as a natural shore at any scale
@@ -244,30 +308,46 @@ impl Dem {
         let shore = shore * shore * (3.0 - 2.0 * shore);
         if shore < 1.0 {
             let sea = -self.sea_depth(x, z).max(0.4);
-            let land = if self.model(x, z) > 0.5 { self.land_ground(x, z) } else { 0.6 };
+            let land = if self.model(x, z) > 0.5 { self.land_ground(x, z, spacing) } else { 0.6 };
             return sea + (land.max(0.4) - sea) * shore;
         }
-        self.land_ground(x, z)
+        self.land_ground(x, z, spacing)
     }
 
     /// The ground on land (see [`Dem::ground`]).
-    fn land_ground(&self, x: f32, z: f32) -> f32 {
-        let model = self.model(x, z).max(0.6);
+    fn land_ground(&self, x: f32, z: f32, spacing: f32) -> f32 {
+        // How much of relief `wavelength` metres across a mesh of this spacing keeps: all of
+        // it at four vertices a wave, none at two
+        let keep = |wavelength: f32| {
+            let t = ((spacing - wavelength * 0.25) / (wavelength * 0.25)).clamp(0.0, 1.0);
+            1.0 - t * t * (3.0 - 2.0 * t)
+        };
+        let straight = self.model(x, z);
+        let free = 1.0 - self.bilinear(&self.authored, x, z);
+        // High ground through the smooth interpolation (see `model_smooth`): no tents on the
+        // skyline. Not in the lowlands, where the rivers were found on the straight one
+        let high_ground = ((straight - 200.0) / 250.0).clamp(0.0, 1.0) * free;
+        let model = if high_ground > 0.0 {
+            straight + (self.model_smooth(x, z) - straight) * high_ground
+        } else {
+            straight
+        }
+        .max(0.6);
         let slope = self.slope(x, z);
         let inland = self.inland_distance(x, z);
         // Beaches: a gentle rise over the first tens of metres
         let beach = (inland / 60.0).clamp(0.0, 1.0);
         // Detail: rolling relief everywhere, sharper and stronger on steep ground
-        let rough = fbm(x / 140.0, z / 140.0, 5) * (2.0 + 10.0 * slope.min(1.5));
-        let fine = fbm(x / 18.0 + 31.0, z / 18.0 - 7.0, 3) * (0.3 + 1.5 * slope.min(1.5));
+        let rough = fbm(x / 140.0, z / 140.0, 5) * (2.0 + 10.0 * slope.min(1.5)) * keep(140.0);
+        let fine = if keep(18.0) > 0.0 { fbm(x / 18.0 + 31.0, z / 18.0 - 7.0, 3) * (0.3 + 1.5 * slope.min(1.5)) * keep(18.0) } else { 0.0 };
         // Gullies cut by runoff down every slope, at three scales; none on flat ground
         let steep = ((slope - 0.12) / 0.6).clamp(0.0, 1.0);
         let mut gullies = 0.0;
         if steep > 0.0 {
             let downhill = self.downhill(x, z);
-            gullies = gully(x, z, downhill, 150.0, 11) * 26.0
-                + gully(x, z, downhill, 55.0, 23) * 9.0
-                + gully(x, z, downhill, 19.0, 37) * 2.5;
+            gullies = gully(x, z, downhill, 150.0, 11) * 26.0 * keep(150.0)
+                + gully(x, z, downhill, 55.0, 23) * 9.0 * keep(55.0)
+                + gully(x, z, downhill, 19.0, 37) * 2.5 * keep(19.0);
             gullies *= steep * steep;
         }
         // Valley floors are flat where a river runs: the detail fades towards its banks
@@ -280,20 +360,38 @@ impl Dem {
         let around = (self.model(x + ring, z) + self.model(x - ring, z) + self.model(x, z + ring) + self.model(x, z - ring)) * 0.25;
         let convex = ((model - around) / 35.0).clamp(0.0, 1.0);
         let high = ((model - 250.0) / 400.0).clamp(0.0, 1.0);
-        let free = 1.0 - self.bilinear(&self.authored, x, z);
+        // (what these islands' skylines are made of, on photographs of Moorea's and Tahiti's
+        // ridges: not needles but an edge of blunt basalt teeth, knobs and notches tens of
+        // metres across, each steep-sided and round-topped under its scrub. So: one broad
+        // crease for the knife edge, and on it knobs at two sizes, steep at the sides)
         let crest = if convex * high * free > 0.0 {
             let ridged = |px: f32, pz: f32, o: u32| {
                 let n = fbm(px, pz, o);
                 let r = 1.0 - (n * 2.2).abs().min(1.0);
-                r * r * r
+                r * r
             };
-            (ridged(x / 160.0 + 3.0, z / 160.0 - 7.0, 3) * 26.0 + ridged(x / 48.0 - 5.0, z / 48.0 + 1.0, 2) * 9.0
-                + ridged(x / 14.0, z / 14.0, 2) * 2.5 - 9.0)
+            let knob = |size: f32, ox: f32, oz: f32| crowns(x + ox, z + oz, size).powf(0.6);
+            // (each term less its own mean, so leaving one out moves nothing on average)
+            ((ridged(x / 160.0 + 3.0, z / 160.0 - 7.0, 3) * 20.0 - 5.0) * keep(160.0)
+                + (knob(64.0, 13.0, -7.0) * 13.0 - 5.5) * keep(64.0)
+                + (knob(23.0, -5.0, 31.0) * 4.5 - 1.5) * keep(23.0))
                 * convex * high * free
         } else {
             0.0
         };
-        let detail = (rough + fine + gullies + crest) * beach * (0.25 + 0.75 * clear);
+        // Cliffs are stacks of lava flows: on steep ground the layers stand out as benches a
+        // few metres high, risers between them, the same levels along the whole face
+        let strata = if steep > 0.3 && free > 0.0 && keep(12.0) > 0.0 {
+            let level = model / 13.0 + fbm(x / 400.0 - 2.0, z / 400.0 + 6.0, 2) * 1.5;
+            let f = level - level.floor();
+            // (a riser over the first third of each layer, a bench over the rest)
+            let step = (f / 0.35).min(1.0);
+            let step = step * step * (3.0 - 2.0 * step);
+            (step - f) * 13.0 * 0.32 * ((steep - 0.3) / 0.5).clamp(0.0, 1.0) * free * keep(12.0)
+        } else {
+            0.0
+        };
+        let detail = (rough + fine + gullies + crest + strata) * beach * (0.25 + 0.75 * clear);
         // What 30 m cells cannot hold, down to a metre: hummocks, hollows and roots on land;
         // on the beach a berm where the waves stop, scalloped into cusps, and low dunes behind
         let hummocks = (fbm(x / 6.5 + 5.0, z / 6.5 - 3.0, 3) * 0.28 + fbm(x / 2.1, z / 2.1, 2) * 0.07)
@@ -328,17 +426,38 @@ impl Dem {
     pub fn sea_depth(&self, x: f32, z: f32) -> f32 {
         let d = self.coast_distance(x, z);
         let reef = self.reef_distance(x, z);
+        let smooth = |a: f32, b: f32, v: f32| {
+            let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        // How open the reef is here: 0, or up to 1 in a pass
+        let pass = (self.pass_factor(x, z) - 1.0) / 4.0;
         if d < reef {
-            // Lagoon: sandy, a metre deep at the shore, deeper towards the reef, with patches
+            // A barrier reef's lagoon, from the shore out, as on Moorea and Tahiti (satellite
+            // imagery, and the reef surveys' zones: fringing reef, channel, back reef, crest):
+            // - a fringing reef against the shore, a metre of water over a flat;
+            // - where the lagoon is wide enough, the channel: deep, dark blue water along
+            //   the shore, deepest a third of the way out, coming and going along the coast;
+            // - the back reef: a broad flat of pale sand and coral heads a metre or two
+            //   down, the bright turquoise band, shoaling to the crest;
+            // - passes: deep cuts from the open sea into the channel and the bays.
             let t = d / reef;
-            let patches = fbm(x / 90.0, z / 90.0, 3) * 1.5;
-            (0.6 + 7.0 * t.powf(0.8) + patches).max(0.3) * self.pass_factor(x, z)
+            let flat = 0.5 + 1.3 * smooth(0.0, 0.12, t) - 1.0 * smooth(0.7, 1.0, t);
+            let wide = smooth(380.0, 850.0, reef);
+            let along = 0.35 + 0.65 * smooth(-0.25, 0.25, fbm(x / 1300.0 + 3.0, z / 1300.0 - 8.0, 2));
+            let bell = (-((t - 0.34) / 0.17).powi(2)).exp();
+            let channel = bell * wide * along * 20.0;
+            // Coral heads standing off the sand, and holes in it
+            let heads = fbm(x / 38.0 + 4.0, z / 38.0, 3) * 0.7 * smooth(0.15, 0.5, t);
+            let lagoon = (flat + channel + heads).max(0.3);
+            lagoon + (22.0 - lagoon).max(0.0) * pass * smooth(0.02, 0.2, t)
         } else {
-            // Reef crest just awash, then the outer slope; a real pass cuts a deep channel
-            // through the crest
+            // The crest, just awash, then the fore reef: a slope of coral down to 20 m over
+            // 150 m (the paler band outside the breakers), then the island's flank falling
+            // away. A pass cuts a deep channel through the crest
             let out = d - reef;
-            let slope = 0.4 + out * 0.35 + (out / 120.0).powi(2) * 60.0;
-            slope.max(30.0 * self.known_pass(x, z))
+            let slope = 0.4 + out * 0.13 + (out / 260.0).powi(2) * 70.0;
+            slope.max(26.0 * pass.max(self.known_pass(x, z)))
         }
     }
 
@@ -435,15 +554,26 @@ impl Dem {
         if model <= 0.5 {
             // Sea floor, seen through the water: pale sand in the lagoon, dark coral and rubble
             // on the reef flat and crest, dark rock down the outer slope
+            // (satellite imagery of Moorea: the back reef is the lagoon's brightest band, white
+            // sand under a metre or two of water, speckled with dark coral heads that thicken
+            // into a brown pavement in the last tens of metres before the crest; the fringing
+            // reef against the shore is darker, coral and weed; the channel's floor is sand)
             let depth = self.sea_depth(x, z);
-            let reef = self.coast_distance(x, z) - self.reef_distance(x, z);
-            let sand = Vec3::new(0.48, 0.45, 0.38) * (0.85 + 0.3 * fbm(x / 25.0, z / 25.0, 2));
-            let coral = Vec3::new(0.11, 0.10, 0.07) * (0.7 + 0.6 * fbm(x / 9.0 + 3.0, z / 9.0, 3));
+            let coast = self.coast_distance(x, z);
+            let width = self.reef_distance(x, z);
+            let reef = coast - width;
+            let t = (coast / width.max(1.0)).clamp(0.0, 1.0);
+            let sand = Vec3::new(0.56, 0.53, 0.44) * (0.9 + 0.2 * fbm(x / 25.0, z / 25.0, 2));
+            let coral = Vec3::new(0.13, 0.11, 0.07) * (0.7 + 0.6 * fbm(x / 9.0 + 3.0, z / 9.0, 3));
             let rock = Vec3::new(0.05, 0.055, 0.05);
-            let flat = 1.0 - ((-reef - 250.0) / 150.0).clamp(0.0, 1.0);
-            let patches = ((fbm(x / 60.0 + 9.0, z / 60.0, 3) - 0.1) / 0.2).clamp(0.0, 1.0);
-            let mut c = sand.lerp(coral, (flat.max(patches * 0.7)).clamp(0.0, 1.0));
-            c = c.lerp(rock, ((reef - 20.0) / 80.0).clamp(0.0, 1.0).max(((depth - 15.0) / 20.0).clamp(0.0, 1.0)));
+            // Coral heads: scattered on the back reef, denser towards the crest
+            let heads = fbm(x / 21.0 + 9.0, z / 21.0, 3) + 0.45 * fbm(x / 70.0 - 3.0, z / 70.0 + 5.0, 2);
+            let scattered = ((heads - 0.38 + 0.3 * t) / 0.08).clamp(0.0, 1.0) * ((t - 0.4) / 0.2).clamp(0.0, 1.0);
+            // The pavement behind the crest, and the fringing reef at the shore
+            let pavement = ((reef + 70.0) / 50.0).clamp(0.0, 1.0);
+            let fringe = (1.0 - (t / 0.1).clamp(0.0, 1.0)) * ((fbm(x / 30.0, z / 30.0 + 7.0, 3) + 0.25) / 0.3).clamp(0.0, 1.0) * 0.7;
+            let mut c = sand.lerp(coral, scattered.max(pavement).max(fringe));
+            c = c.lerp(rock, ((reef - 60.0) / 140.0).clamp(0.0, 1.0).max(((depth - 28.0) / 30.0).clamp(0.0, 1.0)));
             return c;
         }
         let smooth = |a: f32, b: f32, v: f32| {
@@ -851,20 +981,67 @@ fn crowns(x: f32, z: f32, size: f32) -> f32 {
     best
 }
 
-/// The terrain surface drawn at a given level: the ground plus, on forest, the canopy, and the
-/// canopy's share (0 to 1) of the colour.
-fn surface(dem: &Dem, x: f32, z: f32, lod: usize) -> (f32, f32, f32) {
-    let ground = dem.ground(x, z);
+/// A point of the terrain surface: height, the canopy's share (0 to 1) of the colour, the
+/// ground under the canopy, and how far the point is moved sideways (x, z: see [`flutes`]).
+type Surface = [f32; 5];
+
+/// Sideways relief on bare, near-vertical faces, in metres (x, z). A height field cannot carve
+/// a wall: 20 m of height on an 80 degree face moves it 3 m, and a cliff 200 m high across
+/// one cell of the model came out as one smooth slab. Real faces here are fluted, ribs and
+/// chutes running down them tens of metres apart (rain does it, as on any steep volcanic
+/// island). So the mesh's points are pushed out and in along the fall line's horizontal, by
+/// the same ribbing the gullies use, at two sizes.
+///
+/// Only where nothing is planted (the trees stand on the height field), and fading to nothing
+/// at a chunk's edges, where neighbours at other levels of detail must meet.
+fn flutes(dem: &Dem, x: f32, z: f32, spacing: f32) -> Vec2 {
+    // (`FLUTES=1` turns them on. Off until they have been looked at in the game: the screen
+    // was locked when they were written, and every still came out black)
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| super::env_or("FLUTES", 0u8) != 0) {
+        return Vec2::ZERO;
+    }
+    let slope = dem.slope(x, z);
+    if slope < 2.0 {
+        return Vec2::ZERO;
+    }
+    let smooth = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let keep = |wavelength: f32| 1.0 - smooth(wavelength * 0.25, wavelength * 0.5, spacing);
+    let size = Vec2::new(CHUNK as f32 * dem.east, CHUNK as f32 * dem.south);
+    let local = ((Vec2::new(x, z) - dem.corner) / size).fract_gl();
+    let edge = local.min(Vec2::ONE - local).min_element();
+    let weight = smooth(2.0, 3.2, slope) * smooth(0.0, 0.05, edge) * (1.0 - dem.bilinear(&dem.authored, x, z));
+    if weight <= 0.0 {
+        return Vec2::ZERO;
+    }
+    let out = dem.downhill(x, z);
+    let ribs = (gully(x, z, out, 90.0, 51) + 0.45) * 12.0 * keep(90.0) + (gully(x, z, out, 34.0, 67) + 0.45) * 5.0 * keep(34.0);
+    out * ribs * weight
+}
+
+/// The terrain surface a mesh with vertices `spacing` metres apart draws (see
+/// [`Dem::ground_at`]): the ground plus, on forest, the canopy.
+fn surface(dem: &Dem, x: f32, z: f32, lod: usize, spacing: f32) -> Surface {
+    let ground = dem.ground_at(x, z, spacing);
+    let shift = flutes(dem, x, z, spacing);
     let cover = dem.forest_cover(x, z);
     if cover <= 0.0 {
-        return (ground, 0.0, ground);
+        return [ground, 0.0, ground, shift.x, shift.y];
     }
     let bumps = if lod <= CROWN_DETAIL_LOD {
         0.55 + 0.35 * crowns(x, z, 9.0) + 0.2 * crowns(x + 5.0, z - 3.0, 26.0)
     } else {
         0.78
     };
-    (ground + CANOPY_HEIGHT * cover * bumps, cover * bumps, ground)
+    [ground + CANOPY_HEIGHT * cover * bumps, cover * bumps, ground, shift.x, shift.y]
+}
+
+/// Metres between the vertices of a chunk at level `lod`.
+fn lod_spacing(dem: &Dem, lod: usize) -> f32 {
+    dem.east.max(dem.south) * (CHUNK as f32 / LOD_QUADS[lod] as f32)
 }
 
 /// Builds the mesh of chunk (`cx`, `cz`) at level `lod`.
@@ -875,7 +1052,8 @@ fn chunk_mesh(dem: &Dem, cx: usize, cz: usize, lod: usize) -> Mesh {
         (cz * CHUNK) as f32 * dem.south - half.y,
     );
     let size = Vec2::new(CHUNK as f32 * dem.east, CHUNK as f32 * dem.south);
-    grid_mesh(dem, origin, size, LOD_QUADS[lod], 0.0, &|x, z| surface(dem, x, z, lod))
+    let spacing = lod_spacing(dem, lod);
+    grid_mesh(dem, origin, size, LOD_QUADS[lod], 0.0, &|x, z| surface(dem, x, z, lod, spacing))
 }
 
 /// Side of the fine terrain patch around the camera, in metres, and its vertex spacing.
@@ -888,24 +1066,21 @@ const PATCH_MARK: f32 = 4.0;
 
 /// The surface the finest chunk level draws at `x`, `z`: its triangles over the level-0
 /// lattice, so the fine patch can meet it exactly.
-fn coarse_surface(dem: &Dem, x: f32, z: f32) -> (f32, f32, f32) {
+fn coarse_surface(dem: &Dem, x: f32, z: f32) -> Surface {
     let half = dem.half_extent();
     let step = Vec2::new(dem.east, dem.south) * (CHUNK as f32 / LOD_QUADS[0] as f32);
+    let spacing = lod_spacing(dem, 0);
     let g = (Vec2::new(x, z) + half) / step;
     let cell = g.floor();
     let f = g - cell;
     let at = |i: f32, j: f32| {
         let p = (cell + Vec2::new(i, j)) * step - half;
-        surface(dem, p.x, p.y, 0)
+        surface(dem, p.x, p.y, 0, spacing)
     };
     let (a, b, c, d) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0));
     // The chunks split each quad along its b-c diagonal
-    let mix3 = |p: (f32, f32, f32), q: (f32, f32, f32), r: (f32, f32, f32), u: f32, v: f32| {
-        (
-            p.0 + (q.0 - p.0) * u + (r.0 - p.0) * v,
-            p.1 + (q.1 - p.1) * u + (r.1 - p.1) * v,
-            p.2 + (q.2 - p.2) * u + (r.2 - p.2) * v,
-        )
+    let mix3 = |p: Surface, q: Surface, r: Surface, u: f32, v: f32| -> Surface {
+        std::array::from_fn(|k| p[k] + (q[k] - p[k]) * u + (r[k] - p[k]) * v)
     };
     if f.x + f.y <= 1.0 {
         mix3(a, b, c, f.x, f.y)
@@ -918,21 +1093,20 @@ fn coarse_surface(dem: &Dem, x: f32, z: f32) -> (f32, f32, f32) {
 /// across its border band.
 fn patch_mesh(dem: &Dem, origin: Vec2) -> Mesh {
     let size = Vec2::splat(PATCH_SIZE);
+    let spacing = PATCH_SIZE / PATCH_QUADS as f32;
     grid_mesh(dem, origin, size, PATCH_QUADS, PATCH_MARK, &|x, z| {
         let edge = (x - origin.x).min(origin.x + PATCH_SIZE - x).min(z - origin.y).min(origin.y + PATCH_SIZE - z);
         let t = (edge / PATCH_BLEND).clamp(0.0, 1.0);
         let t = t * t * (3.0 - 2.0 * t);
         if t >= 1.0 {
-            return surface(dem, x, z, 0);
+            return surface(dem, x, z, 0, spacing);
         }
-        let (fine, coarse) = (surface(dem, x, z, 0), coarse_surface(dem, x, z));
+        let (fine, coarse) = (surface(dem, x, z, 0, spacing), coarse_surface(dem, x, z));
         // A couple of centimetres up at the very edge, where it overlaps the coarse surface
         let lift = 0.03 * (1.0 - t);
-        (
-            coarse.0 + (fine.0 - coarse.0) * t + lift,
-            coarse.1 + (fine.1 - coarse.1) * t,
-            coarse.2 + (fine.2 - coarse.2) * t,
-        )
+        let mut blended: Surface = std::array::from_fn(|k| coarse[k] + (fine[k] - coarse[k]) * t);
+        blended[0] += lift;
+        blended
     })
 }
 
@@ -945,13 +1119,13 @@ fn grid_mesh(
     size: Vec2,
     quads: usize,
     mark: f32,
-    sample: &dyn Fn(f32, f32) -> (f32, f32, f32),
+    sample: &dyn Fn(f32, f32) -> Surface,
 ) -> Mesh {
     let step = size / quads as f32;
     let row = quads + 1;
     // Heights with a one-sample border, for normals
     let border = row + 2;
-    let mut heights = vec![(0.0, 0.0, 0.0); border * border];
+    let mut heights = vec![[0.0f32; 5]; border * border];
     for j in 0..border {
         for i in 0..border {
             let p = origin + Vec2::new(i as f32 - 1.0, j as f32 - 1.0) * step;
@@ -964,7 +1138,7 @@ fn grid_mesh(
     for j in 0..row {
         for i in 0..row {
             let p = origin + Vec2::new(i as f32, j as f32) * step;
-            let (y, canopy, ground) = at(i, j);
+            let [y, canopy, ground, shift_x, shift_z] = at(i, j);
             // How far the canopy stands above the ground, for the shader to sink it near by,
             // and how much of the ground is beach sand, for the shader's sand detail
             // (mud as a negative share: sand and mud never meet)
@@ -972,10 +1146,16 @@ fn grid_mesh(
             let mud = dem.mud(p.x, p.y);
             let share = if mud > sand { -mud } else { sand };
             canopies.push([y - ground, share + mark]);
-            let dx = heights[(j + 1) * border + i + 2].0 - heights[(j + 1) * border + i].0;
-            let dz = heights[(j + 2) * border + i + 1].0 - heights[j * border + i + 1].0;
-            let normal = Vec3::new(-dx, 2.0 * step.x, -dz * step.x / step.y).normalize();
-            positions.push([p.x, y, p.y]);
+            // The normal from the points as they are drawn, moved sideways or not (see `flutes`)
+            let point = |ii: usize, jj: usize| {
+                let s = heights[jj * border + ii];
+                Vec3::new((ii as f32 - 1.0) * step.x + s[3], s[0], (jj as f32 - 1.0) * step.y + s[4])
+            };
+            let east = point(i + 2, j + 1) - point(i, j + 1);
+            let south = point(i + 1, j + 2) - point(i + 1, j);
+            let normal = south.cross(east).normalize_or(Vec3::Y);
+            let normal = if normal.y < 0.0 { -normal } else { normal };
+            positions.push([p.x + shift_x, y, p.y + shift_z]);
             normals.push(normal.to_array());
             let mut c = dem.colour(p.x, p.y, normal);
             // Canopy: crowns lit on top, gaps dark, as much as there is forest (`canopy` is cover
@@ -1099,6 +1279,9 @@ pub struct TerrainExtension {
     pub floor_albedo: Handle<Image>,
     #[texture(122)]
     pub floor_normal: Handle<Image>,
+    /// x, y: map coordinates of the render origin (see `origin.rs`), for what is fixed to the map.
+    #[uniform(124)]
+    pub origin: Vec4,
 }
 
 impl MaterialExtension for TerrainExtension {
@@ -1159,6 +1342,9 @@ pub struct OceanMaterial {
     /// Wind direction x, z, wave strength, unused.
     #[uniform(1)]
     pub waves: Vec4,
+    /// x, y: map coordinates of the render origin (see `origin.rs`).
+    #[uniform(7)]
+    pub origin: Vec4,
     /// Per texel: sea depth (m), distance to the coast (m), distance to the reef crest (m,
     /// negative inside the lagoon), whether the reef is open here (0 or 1).
     #[texture(2, sample_type = "float", filterable = false)]
@@ -1290,6 +1476,7 @@ fn spawn_rivers(
     dem: &Dem,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<RiverMaterial>,
+    root: Entity,
 ) {
     use bevy::camera::visibility::VisibilityRange;
     let material = materials.add(RiverMaterial { tint: Vec4::ONE });
@@ -1304,6 +1491,7 @@ fn spawn_rivers(
         let length = river.points.len() as f32 * 10.0;
         let reach = (2500.0 + 2000.0 * area.sqrt()).min(20_000.0) + length * 0.5;
         commands.spawn((
+            ChildOf(root),
             Transform::from_translation(centre),
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material.clone()),
@@ -1362,6 +1550,7 @@ fn spawn_rivers(
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, hints)
             .with_inserted_indices(Indices::U32(indices));
         commands.spawn((
+            ChildOf(root),
             Transform::from_xyz(lake.centre.x, lake.level, lake.centre.y),
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material.clone()),
@@ -1390,7 +1579,7 @@ fn spawn_rivers(
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, flow)
             .with_inserted_indices(Indices::U32(indices));
-        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone()), NotShadowCaster));
+        commands.spawn((ChildOf(root), Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone()), NotShadowCaster));
     }
 }
 
@@ -1430,6 +1619,9 @@ fn calm_texture(dem: &Dem, sun: &[u8]) -> Image {
             let z = (j as f32 + 0.5) * dem.south - half.y;
             let calm = if dem.data[j * dem.width + i] > 0.5 {
                 0.0
+            } else if dem.coast[j * dem.width + i] > 4000.0 {
+                // (the open sea: nothing to work out)
+                1.0
             } else {
                 let depth = dem.sea_depth(x, z);
                 let shallow = ((depth - 0.3) / 6.0).clamp(0.0, 1.0);
@@ -1490,6 +1682,7 @@ pub fn spawn_fft_surface(
     cascades: Query<&bevy_fft::prelude::OceanCascade, With<bevy_fft::prelude::FftTextures>>,
     existing: Query<(), With<bevy_fft::prelude::WaterSurfaceTag>>,
     calm: Option<Res<FftCalm>>,
+    origin: Res<MapOrigin>,
 ) {
     use bevy::material::OpaqueRendererMethod;
     use bevy_fft::prelude::*;
@@ -1506,7 +1699,7 @@ pub fn spawn_fft_surface(
     extension.optics.trace_steps = 6;
     if let Some(calm) = &calm {
         extension.calm_map = Some(calm.map.clone());
-        extension.calm_rect = calm.rect;
+        extension.calm_rect = calm.rect - Vec4::new(origin.offset.x, origin.offset.y, 0.0, 0.0);
     }
     // The deep water's own colour, from the photographs of Teahupo'o at sunset: a dark navy
     extension.optics.scattering = Vec3::new(0.004, 0.024, 0.04);
@@ -1541,6 +1734,7 @@ pub fn spawn_fft_surface(
     commands.spawn((
         MeshMaterial3d(materials.add(material)),
         WaterSurfaceTag,
+        super::origin::Unplaced,
         NotShadowCaster,
         WaterQuadtree { levels: 17, ..default() },
     ));
@@ -1715,6 +1909,77 @@ fn lighting_bake(dem: &Dem, towards_sun: Vec3) -> Image {
     let ground = &ground;
     let highest = ground.iter().cloned().fold(0.0f32, f32::max);
     let at = |i: i32, j: i32| ground[(j.clamp(0, h as i32 - 1) as usize) * w + i.clamp(0, w as i32 - 1) as usize];
+    // The highest ground per block of 2, 4, 8... cells a side: far along the sun's ray the
+    // steps are many cells long, and reading single cells there missed the narrow peaks
+    // between two steps (their shadows came out as streaks)
+    let mut coarse: Vec<(usize, usize, Vec<f32>)> = Vec::new();
+    while coarse.len() < 6 {
+        let (pw, ph, prev): (usize, usize, &[f32]) = match coarse.last() {
+            Some((pw, ph, prev)) => (*pw, *ph, prev),
+            None => (w, h, ground),
+        };
+        let (cw, ch) = (pw.div_ceil(2), ph.div_ceil(2));
+        let mut level = vec![0.0f32; cw * ch];
+        for (k, v) in level.iter_mut().enumerate() {
+            let (i, j) = (k % cw * 2, k / cw * 2);
+            let (i1, j1) = ((i + 1).min(pw - 1), (j + 1).min(ph - 1));
+            *v = prev[j * pw + i].max(prev[j * pw + i1]).max(prev[j1 * pw + i]).max(prev[j1 * pw + i1]);
+        }
+        coarse.push((cw, ch, level));
+    }
+    // Each block then takes the highest of itself and its eight neighbours: interpolating
+    // between blocks can no longer read lower than the ground under the point (interpolated
+    // as they were, a peak faded between two block centres and its shadow came out ribbed)
+    for (cw, ch, level) in coarse.iter_mut() {
+        let (cw, ch) = (*cw, *ch);
+        let mut rows = level.clone();
+        for j in 0..ch {
+            for i in 0..cw {
+                rows[j * cw + i] = level[j * cw + i.saturating_sub(1)].max(level[j * cw + i]).max(level[j * cw + (i + 1).min(cw - 1)]);
+            }
+        }
+        for j in 0..ch {
+            for i in 0..cw {
+                level[j * cw + i] = rows[j.saturating_sub(1) * cw + i].max(rows[j * cw + i]).max(rows[(j + 1).min(ch - 1) * cw + i]);
+            }
+        }
+    }
+    let coarse = &coarse;
+    // The ground `(x, z)` cells from cell `(i, j)`'s centre, as high as anything within about
+    // `reach` cells of there (the blocks' heights, interpolated)
+    let block = |l: usize, i: i32, j: i32, x: f32, z: f32| -> f32 {
+        if l == 0 {
+            return at(i + x.round() as i32, j + z.round() as i32);
+        }
+        let (cw, ch, level) = &coarse[l - 1];
+        let size = (1u32 << l) as f32;
+        let u = (i as f32 + 0.5 + x) / size - 0.5;
+        let v = (j as f32 + 0.5 + z) / size - 0.5;
+        let (u0, v0) = (u.floor(), v.floor());
+        let read = |a: f32, b: f32| level[(b.clamp(0.0, *ch as f32 - 1.0) as usize) * cw + a.clamp(0.0, *cw as f32 - 1.0) as usize];
+        let (fu, fv) = (u - u0, v - v0);
+        let top = read(u0, v0) + (read(u0 + 1.0, v0) - read(u0, v0)) * fu;
+        let bottom = read(u0, v0 + 1.0) + (read(u0 + 1.0, v0 + 1.0) - read(u0, v0 + 1.0)) * fu;
+        top + (bottom - top) * fv
+    };
+    // The highest ground within 64 cells of there, at least
+    let clear = |i: i32, j: i32, x: f32, z: f32| -> f32 {
+        let (cw, ch, level) = &coarse[coarse.len() - 1];
+        let size = (1u32 << coarse.len()) as f32;
+        let u = ((i as f32 + 0.5 + x) / size).floor().clamp(0.0, *cw as f32 - 1.0) as usize;
+        let v = ((j as f32 + 0.5 + z) / size).floor().clamp(0.0, *ch as f32 - 1.0) as usize;
+        level[v * cw + u]
+    };
+    // (between two sizes of block, a mix of both: the shadow does not widen in steps)
+    let highest_near = |i: i32, j: i32, x: f32, z: f32, reach: f32| -> f32 {
+        if reach < 2.0 {
+            return block(0, i, j, x, z);
+        }
+        let l = (reach.log2() - 1.0).clamp(0.0, coarse.len() as f32 - 1.0);
+        let low = l as usize;
+        let near = block(low, i, j, x, z);
+        near + (block(low + 1, i, j, x, z) - near) * (l - low as f32)
+    };
     let horizontal = Vec2::new(towards_sun.x, towards_sun.z);
     let sun_dir = horizontal.normalize_or(Vec2::X);
     let tan_sun = towards_sun.y / horizontal.length().max(1e-4);
@@ -1734,20 +1999,37 @@ fn lighting_bake(dem: &Dem, towards_sun: Vec3) -> Image {
                     // closest the terrain comes to the ray, relative to the distance, gives a
                     // soft edge (a penumbra)
                     let step = dem.east.min(dem.south);
+                    // (the soft edge no wider than a third of the sun's own height: at 4
+                    // degrees the 0.06 of higher suns nearly equals it, and a shadow then
+                    // faded over seven times its length)
+                    let soft = (0.3 * tan_sun).clamp(0.01, 0.06);
                     let mut lit = 1.0f32;
                     let mut d = step;
-                    while d < 12_000.0 {
+                    // (no limit on the distance: a 4 degree sun throws Tahiti's shadow 32 km,
+                    // and a march cut at 12 km ended Moorea's on a hard, ragged line in the
+                    // middle of the channel)
+                    loop {
                         let ray = h0 + 1.5 + d * tan_sun;
                         if ray > highest {
                             break;
                         }
                         let p = sun_dir * d;
-                        let g = at(i + (p.x / dem.east).round() as i32, j + (p.y / dem.south).round() as i32);
-                        lit = lit.min(((ray - g) / (d * 0.06)).clamp(0.0, 1.0));
+                        // Nothing near reaches the ray (the widest blocks: all the ground
+                        // within 64 cells): on to where that stops being known. Most of the
+                        // open sea is done in a few of these
+                        if clear(i, j, p.x / dem.east, p.y / dem.south) + d * soft < ray {
+                            d += step * 60.0;
+                            continue;
+                        }
+                        // (steps of a fiftieth of the distance: at a fifteenth, each step's
+                        // rise of the ray showed as a band across the shadow's soft end)
+                        let stride = 1.0 + d / 5000.0;
+                        let g = highest_near(i, j, p.x / dem.east, p.y / dem.south, stride);
+                        lit = lit.min(((ray - g) / (d * soft)).clamp(0.0, 1.0));
                         if lit <= 0.0 {
                             break;
                         }
-                        d += step * (1.0 + d / 1500.0);
+                        d += step * stride;
                     }
                     // Sky: highest horizon angle in eight directions, out to about 1.5 km
                     let mut open = 0.0f32;
@@ -1867,21 +2149,35 @@ fn canopy_sun(dem: &Dem, towards_sun: Vec3, terrain_sun: &[u8]) -> Vec<u8> {
 /// The sea texture: depth, coast distance, reef distance and passes, one texel per model cell.
 fn sea_texture(dem: &Dem) -> Image {
     let half = dem.half_extent();
-    let mut data = Vec::with_capacity(dem.width * dem.height * 16);
-    for j in 0..dem.height {
-        for i in 0..dem.width {
-            let x = (i as f32 + 0.5) * dem.east - half.x;
-            let z = (j as f32 + 0.5) * dem.south - half.y;
-            let land = dem.data[j * dem.width + i] > 0.5;
-            let coast = dem.coast[j * dem.width + i];
-            let depth = if land { -dem.data[j * dem.width + i] } else { dem.sea_depth(x, z) };
-            let reef = coast - dem.reef_distance(x, z);
-            let pass = if dem.is_pass(x, z) { 1.0f32 } else { 0.0 };
-            for v in [depth, coast, reef, pass] {
-                data.extend_from_slice(&v.to_le_bytes());
-            }
+    let (w, h) = (dem.width, dem.height);
+    let mut data = vec![0u8; w * h * 16];
+    let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let rows_per = h.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (t, rows) in data.chunks_mut(w * rows_per * 16).enumerate() {
+            scope.spawn(move || {
+                for (k, texel) in rows.chunks_mut(16).enumerate() {
+                    let (i, j) = (k % w, t * rows_per + k / w);
+                    let cell = j * w + i;
+                    let land = dem.data[cell] > 0.5;
+                    let coast = dem.coast[cell];
+                    // The open sea, kilometres past any reef: deep, nothing to work out (most
+                    // of a map of islands)
+                    let values = if coast > 4000.0 {
+                        [1000.0, coast, coast - 700.0, 0.0]
+                    } else {
+                        let x = (i as f32 + 0.5) * dem.east - half.x;
+                        let z = (j as f32 + 0.5) * dem.south - half.y;
+                        let depth = if land { -dem.data[cell] } else { dem.sea_depth(x, z) };
+                        [depth, coast, coast - dem.reef_distance(x, z), if dem.is_pass(x, z) { 1.0f32 } else { 0.0 }]
+                    };
+                    for (v, bytes) in values.iter().zip(texel.chunks_mut(4)) {
+                        bytes.copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+            });
         }
-    }
+    });
     let mut image = Image::new(
         Extent3d {
             width: dem.width as u32,
@@ -1911,10 +2207,13 @@ pub fn spawn(
     sediment: [Handle<Image>; 7],
     towards_sun: Vec3,
     river_materials: &mut Assets<RiverMaterial>,
+    origin: &mut MapOrigin,
 ) {
+    origin.anchors = anchors(&dem);
+    let root = origin.root;
     // (`RIVERS=0` leaves them out, to tell their pixels from others)
     if super::env_or("RIVERS", 1u8) != 0 {
-        spawn_rivers(commands, &dem, meshes, river_materials);
+        spawn_rivers(commands, &dem, meshes, river_materials, root);
     }
     let started = std::time::Instant::now();
     let bake_image = lighting_bake(&dem, towards_sun);
@@ -1962,6 +2261,7 @@ pub fn spawn(
             gravel_arm: sediment[4].clone(),
             floor_albedo: sediment[5].clone(),
             floor_normal: sediment[6].clone(),
+            origin: Vec4::ZERO,
         },
     });
     let chunks_x = dem.width.div_ceil(CHUNK);
@@ -2011,6 +2311,7 @@ pub fn spawn(
         let coarsest = LOD_QUADS.len() - 1;
         let entity = commands
             .spawn((
+                ChildOf(root),
                 Mesh3d(chunk_meshes[coarsest].clone().unwrap()),
                 MeshMaterial3d(material.clone()),
                 NotShadowCaster,
@@ -2028,25 +2329,17 @@ pub fn spawn(
     }
 
     // The ocean: a grid that follows the camera, waves in its vertex shader
-    let sea = images.add(sea_texture(&dem));
-    let ocean = ocean_materials.add(OceanMaterial {
-        grid: Vec4::new(-half.x, -half.y, dem.east, dem.south),
-        waves: Vec4::new(0.8, 0.6, 1.0, 0.0),
-        sea,
-        sand: sand[0].clone(),
-        spectrum: images.add(ocean_fft::ocean_texture(Vec2::new(0.8, 0.6), 9.0)),
-    });
 if fft_ocean() {
-        let _ = ocean;
         spawn_fft_ocean(commands);
         commands.insert_resource(FftCalm {
             map: images.add(calm_texture(&dem, &sun_on_water)),
-            rect: Vec4::new(-half.x, -half.y, half.x * 2.0, half.y * 2.0),
+            rect: Vec4::new(-half.x, -half.y, dem.size().x, dem.size().y),
         });
         // The reef's surf over it: this file's breakers (lip, rolling whitewater, sets along an
         // irregular crest, shore break), drawn alone as a blended layer just above the water
         let foam = ocean_materials.add(OceanMaterial {
             grid: Vec4::new(-half.x, -half.y, dem.east, dem.south),
+            origin: Vec4::ZERO,
             waves: Vec4::new(0.8, 0.6, 1.0, 1.0),
             sea: images.add(sea_texture(&dem)),
             sand: sand[0].clone(),
@@ -2064,6 +2357,14 @@ if fft_ocean() {
             SurfLayer,
         ));
     } else {
+        let ocean = ocean_materials.add(OceanMaterial {
+            grid: Vec4::new(-half.x, -half.y, dem.east, dem.south),
+            origin: Vec4::ZERO,
+            waves: Vec4::new(0.8, 0.6, 1.0, 0.0),
+            sea: images.add(sea_texture(&dem)),
+            sand: sand[0].clone(),
+            spectrum: images.add(ocean_fft::ocean_texture(Vec2::new(0.8, 0.6), 9.0)),
+        });
         commands.spawn((
         Mesh3d(meshes.add(ocean_mesh())),
         MeshMaterial3d(ocean),
@@ -2081,7 +2382,7 @@ if fft_ocean() {
     );
     let patch = Patch {
         entity: commands
-            .spawn((MeshMaterial3d(material.clone()), NotShadowCaster, Visibility::Hidden))
+            .spawn((ChildOf(root), MeshMaterial3d(material.clone()), NotShadowCaster, Visibility::Hidden))
             .id(),
         shown: None,
         pending: None,
@@ -2096,6 +2397,7 @@ fn update_patch(
     commands: &mut Commands,
     island: &mut Island,
     eye: Vec3,
+    offset: Vec2,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<TerrainMaterial>,
 ) {
@@ -2105,7 +2407,9 @@ fn update_patch(
     } else {
         eye.y - dem.ground(eye.x, eye.z).max(0.0)
     };
+    // (the shader compares it with world positions: in render coordinates)
     let set_rect = |materials: &mut Assets<TerrainMaterial>, handle: &Handle<TerrainMaterial>, rect: Vec4| {
+        let rect = if rect == NO_PATCH { rect } else { rect - Vec4::new(offset.x, offset.y, offset.x, offset.y) };
         if let Some(mut material) = materials.get_mut(handle)
             && material.extension.patch != rect
         {
@@ -2125,11 +2429,23 @@ fn update_patch(
     {
         let origin = *origin;
         island.patch.pending = None;
+        if stream_log() {
+            info!("STREAM_LOG: patch moved to {origin}");
+        }
         commands
             .entity(island.patch.entity)
             .insert((Mesh3d(meshes.add(mesh)), Visibility::Visible));
         island.patch.shown = Some(origin);
         // The chunks bury what lies inside the band where the patch is its own surface
+        let inner = PATCH_BLEND * 0.5;
+        set_rect(
+            materials,
+            &island.material,
+            Vec4::new(origin.x + inner, origin.y + inner, origin.x + PATCH_SIZE - inner, origin.y + PATCH_SIZE - inner),
+        );
+    }
+    // (again every frame: the render origin may have moved)
+    if let Some(origin) = island.patch.shown {
         let inner = PATCH_BLEND * 0.5;
         set_rect(
             materials,
@@ -2149,6 +2465,130 @@ fn update_patch(
         let task = AsyncComputeTaskPool::get().spawn(async move { patch_mesh(&dem, origin) });
         island.patch.pending = Some((origin, task));
     }
+}
+
+/// One anchor per island for the moving origin (`origin.rs`): the land in blocks of about
+/// 4 km, each under a disc, joined into islands where discs come within 2.5 km of each other
+/// (an atoll's islets are one island; Tahiti and Moorea, 13 km apart, are two). Tahiti's anchor is zero; the others are the multiple of `STEP` nearest their middle.
+fn anchors(dem: &Dem) -> Vec<Anchor> {
+    let block = 128usize;
+    let (bw, bh) = (dem.width.div_ceil(block), dem.height.div_ceil(block));
+    // Per block: the land cells' mean position and the disc that covers them
+    let mut discs: Vec<Option<(Vec2, f32)>> = vec![None; bw * bh];
+    for bj in 0..bh {
+        for bi in 0..bw {
+            let mut cells = Vec::new();
+            for j in (bj * block..((bj + 1) * block).min(dem.height)).step_by(4) {
+                for i in (bi * block..((bi + 1) * block).min(dem.width)).step_by(4) {
+                    if dem.data[j * dem.width + i] > 0.5 {
+                        cells.push(Vec2::new((i as f32 + 0.5) * dem.east, (j as f32 + 0.5) * dem.south) + dem.corner);
+                    }
+                }
+            }
+            if !cells.is_empty() {
+                let centre = cells.iter().sum::<Vec2>() / cells.len() as f32;
+                let radius = cells.iter().map(|c| c.distance(centre)).fold(0.0, f32::max) + 200.0;
+                discs[bj * bw + bi] = Some((centre, radius));
+            }
+        }
+    }
+    let discs: Vec<(Vec2, f32)> = discs.into_iter().flatten().collect();
+    let mut island = vec![usize::MAX; discs.len()];
+    let mut anchors: Vec<Anchor> = Vec::new();
+    for start in 0..discs.len() {
+        if island[start] != usize::MAX {
+            continue;
+        }
+        let id = anchors.len();
+        let mut found = Vec::new();
+        let mut queue = vec![start];
+        island[start] = id;
+        while let Some(k) = queue.pop() {
+            found.push(discs[k]);
+            for n in 0..discs.len() {
+                if island[n] == usize::MAX && discs[n].0.distance(discs[k].0) - discs[n].1 - discs[k].1 < 2500.0 {
+                    island[n] = id;
+                    queue.push(n);
+                }
+            }
+        }
+        let middle = found.iter().map(|d| d.0).sum::<Vec2>() / found.len() as f32;
+        // Tahiti is the island the world's origin lies on
+        let home = found.iter().any(|&(c, r)| c.length() < r + 8000.0);
+        let offset = if home { Vec2::ZERO } else { (middle / STEP).round() * STEP };
+        anchors.push(Anchor { offset, discs: found });
+    }
+    for a in &anchors {
+        info!("Tahiti: island anchored at {} ({} blocks of land).", a.offset, a.discs.len());
+    }
+    anchors
+}
+
+/// Tells the materials where the render origin is, when it moved (see `origin.rs`).
+pub fn apply_origin(
+    origin: Res<MapOrigin>,
+    island: Option<Res<Island>>,
+    calm: Option<Res<FftCalm>>,
+    mut terrain: ResMut<Assets<TerrainMaterial>>,
+    mut world_origin: ResMut<bevy::render::globals::WorldOrigin>,
+    mut oceans: ResMut<Assets<OceanMaterial>>,
+    mut waters: ResMut<Assets<bevy_fft::prelude::WaterSurfaceMaterial>>,
+    mut applied: Local<Option<Vec2>>,
+    mut shifted: MessageReader<super::origin::OriginShifted>,
+    foam: Option<ResMut<bevy_fft::water::WaterOriginShift>>,
+) {
+    // The sea's foam, carried from frame to frame by world position, moves with the world
+    if let Some(mut foam) = foam {
+        for super::origin::OriginShifted(delta) in shifted.read() {
+            foam.0 -= *delta;
+        }
+    }
+    let Some(island) = island else {
+        return;
+    };
+    let o = origin.offset;
+    // For the trees' shader (`globals.origin`): their materials are left alone, see there
+    if world_origin.0 != o {
+        world_origin.0 = o;
+    }
+    if *applied == Some(o) {
+        return;
+    }
+    // (materials made later are given the offset as they are made; until the sea's surface
+    // exists this runs again)
+    let shift = Vec4::new(o.x, o.y, 0.0, 0.0);
+    let dem = &island.dem;
+    let grid = Vec4::new(dem.corner.x, dem.corner.y, dem.east, dem.south);
+    let ids: Vec<_> = terrain.ids().collect();
+    for id in ids {
+        if let Some(mut m) = terrain.get_mut(id) {
+            m.extension.bake_grid = grid - shift;
+            m.extension.origin = shift;
+        }
+    }
+    let ids: Vec<_> = oceans.ids().collect();
+    for id in ids {
+        if let Some(mut m) = oceans.get_mut(id) {
+            m.origin = shift;
+        }
+    }
+    let ids: Vec<_> = waters.ids().collect();
+    let mut sea = calm.is_none();
+    for id in ids {
+        if let (Some(mut m), Some(calm)) = (waters.get_mut(id), &calm) {
+            m.extension.calm_rect = calm.rect - shift;
+            sea = true;
+        }
+    }
+    if sea {
+        *applied = Some(o);
+    }
+}
+
+/// `STREAM_LOG=1`: what the streaming changed, to set beside a run of stills (`FRAMES`).
+fn stream_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("STREAM_LOG").is_ok())
 }
 
 /// The level of detail chunk `chunk` wants at `distance` metres.
@@ -2190,12 +2630,14 @@ pub fn stream_terrain(
     mut meshes: ResMut<Assets<Mesh>>,
     mut shown: Query<&mut Mesh3d>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
+    origin: Res<MapOrigin>,
 ) {
     let (Some(mut island), Some(camera)) = (island, cameras.iter().next()) else {
         return;
     };
-    update_patch(&mut commands, &mut island, camera.translation(), &mut meshes, &mut materials);
-    let eye = camera.translation();
+    // (the map is asked in map coordinates: see `origin.rs`)
+    let eye = origin.map(camera.translation());
+    update_patch(&mut commands, &mut island, eye, origin.offset, &mut meshes, &mut materials);
     let pool = AsyncComputeTaskPool::get();
     let dem = island.dem.clone();
     let half_chunk = Vec2::new(CHUNK as f32 * dem.east, CHUNK as f32 * dem.south) * 0.5;
@@ -2242,6 +2684,9 @@ pub fn stream_terrain(
             .find(|&lod| chunk.meshes[lod].is_some())
             .unwrap_or(LOD_QUADS.len() - 1);
         if best != chunk.shown {
+            if stream_log() {
+                info!("STREAM_LOG: chunk {k} level {} to {best}, {distance:.0} m away", chunk.shown);
+            }
             if let Ok(mut mesh) = shown.get_mut(chunk.entity) {
                 mesh.0 = chunk.meshes[best].clone().unwrap();
             }
@@ -2345,6 +2790,7 @@ pub fn crown_of(path: &str) -> Vec4 {
 }
 
 /// One kind of tree the island streams: its meshes, materials and size range.
+#[derive(Clone)]
 pub struct TreeKind {
     pub bark: Handle<bevy::pbr::experimental::meshlet::MeshletMesh>,
     pub leaves: Handle<bevy::pbr::experimental::meshlet::MeshletMesh>,
@@ -2370,13 +2816,23 @@ pub struct Forest {
     baked: Vec<(Handle<TreeMaterial>, Handle<TreeMaterial>)>,
     /// Entities of each cell, and the distance band it was planted for.
     cells: HashMap<(i32, i32), (Vec<Entity>, u8)>,
+    /// Cells being planted on background threads, and the band each is planted for.
+    pending: HashMap<(i32, i32), (u8, Task<Vec<Vec<Transform>>>)>,
+    /// The kinds again, for those threads.
+    shared: Arc<Vec<TreeKind>>,
 }
 
 impl Forest {
     pub fn new(kinds: Vec<TreeKind>) -> Self {
-        Self { kinds, baked: Vec::new(), cells: HashMap::default() }
+        let shared = Arc::new(kinds.clone());
+        Self { kinds, baked: Vec::new(), cells: HashMap::default(), pending: HashMap::default(), shared }
     }
 }
+
+/// Cells planted at once on background threads. Planting a cell takes about half a
+/// millisecond (the ground under each of its 64 points, rivers, slopes): done in `Update`,
+/// 24 a frame, it cost 15 ms of every frame of a fast flight and still fell behind.
+const PLANTING_AT_ONCE: usize = 96;
 
 /// Side in metres of a cell of streamed trees.
 const TREE_CELL: f32 = 64.0;
@@ -2490,6 +2946,7 @@ pub fn stream_trees(
     tree_bake: Option<Res<TreeBake>>,
     standard: Res<Assets<StandardMaterial>>,
     mut tree_materials: ResMut<Assets<TreeMaterial>>,
+    origin: Res<MapOrigin>,
 ) {
     use bevy::pbr::experimental::meshlet::{MeshletCell, MeshletMesh3d, MeshletTwoSided, MeshletWindSway};
     let (Some(mut forest), Some(island), Some(camera), Some(tree_bake)) =
@@ -2503,6 +2960,7 @@ pub fn stream_trees(
                 base: standard.get(h).cloned().unwrap_or_default(),
                 extension: TreeBakeExtension {
                     bake: tree_bake.bake.clone(),
+                    // (in map coordinates: the shader adds `globals.origin` to its positions)
                     bake_grid: tree_bake.grid,
                     bounce: tree_bake.bounce.clone(),
                     crown,
@@ -2517,19 +2975,23 @@ pub fn stream_trees(
             .collect();
         forest.baked = baked;
     }
-    let eye = camera.translation().xz();
+    let eye = origin.map(camera.translation()).xz();
     let reach = (tree_radius() / TREE_CELL).ceil() as i32 + 1;
     let centre = ((eye.x / TREE_CELL).floor() as i32, (eye.y / TREE_CELL).floor() as i32);
     let distance = |key: (i32, i32)| {
         let lo = Vec2::new(key.0 as f32, key.1 as f32) * TREE_CELL;
         eye.clamp(lo, lo + Vec2::splat(TREE_CELL)).distance(eye)
     };
-    forest.cells.retain(|key, (entities, band)| {
-        let d = distance(*key);
-        // Replanted when it moves into another band (with 100 m of hysteresis)
+    // Whether a cell planted for `band` can stay as it is at distance `d` (bands change with
+    // 100 m of hysteresis)
+    let settled = |d: f32, band: u8| {
         let wanted = band_for(d);
-        let settled = wanted == *band || band_for(d + 100.0 * (wanted as f32 - *band as f32).signum()) == *band;
-        if d <= tree_radius() + TREE_CELL && settled {
+        wanted == band || band_for(d + 100.0 * (wanted as f32 - band as f32).signum()) == band
+    };
+    // Cells left behind go at once; a cell in the wrong band stays until its replacement
+    // is planted (taken away first, it left a hole in the forest for as long as that took)
+    forest.cells.retain(|key, (entities, _)| {
+        if distance(*key) <= tree_radius() + TREE_CELL {
             return true;
         }
         for &entity in entities.iter() {
@@ -2537,16 +2999,24 @@ pub fn stream_trees(
         }
         false
     });
-    let mut missing: Vec<((i32, i32), f32)> = (-reach..=reach)
-        .flat_map(|di| (-reach..=reach).map(move |dj| (centre.0 + di, centre.1 + dj)))
-        .filter(|key| !forest.cells.contains_key(key))
-        .map(|key| (key, distance(key)))
-        .filter(|(_, d)| *d <= tree_radius())
-        .collect();
-    missing.sort_by(|a, b| a.1.total_cmp(&b.1));
-    for (key, _) in missing.into_iter().take(24) {
-        let band = band_for(distance(key));
-        let planted = plant_cell(&island.dem, &forest.kinds, key, band);
+    forest.pending.retain(|key, (band, _)| {
+        let d = distance(*key);
+        d <= tree_radius() && settled(d, *band)
+    });
+    // What the background threads have finished
+    let mut finished = Vec::new();
+    for (&key, (band, task)) in forest.pending.iter_mut() {
+        if let Some(planted) = block_on(future::poll_once(task)) {
+            finished.push((key, *band, planted));
+        }
+    }
+    for (key, band, planted) in finished {
+        forest.pending.remove(&key);
+        if let Some((old, _)) = forest.cells.remove(&key) {
+            for entity in old {
+                commands.entity(entity).despawn();
+            }
+        }
         let mut entities = Vec::new();
         for (kind, transforms) in planted.into_iter().enumerate() {
             if transforms.is_empty() {
@@ -2557,6 +3027,7 @@ pub fn stream_trees(
             entities.push(
                 commands
                     .spawn((
+                        ChildOf(origin.root),
                         MeshletMesh3d(k.bark.clone()),
                         MeshMaterial3d(forest.baked[kind].0.clone()),
                         MeshletWindSway(super::TREE_SWAY),
@@ -2567,6 +3038,7 @@ pub fn stream_trees(
             entities.push(
                 commands
                     .spawn((
+                        ChildOf(origin.root),
                         MeshletMesh3d(k.leaves.clone()),
                         MeshMaterial3d(forest.baked[kind].1.clone()),
                         MeshletWindSway(super::TREE_SWAY * if k.palm { 3.0 } else { 1.0 }),
@@ -2577,6 +3049,27 @@ pub fn stream_trees(
             );
         }
         forest.cells.insert(key, (entities, band));
+    }
+    // Cells to plant: missing ones, and those in the wrong band; the nearest first
+    let room = PLANTING_AT_ONCE.saturating_sub(forest.pending.len());
+    if room == 0 {
+        return;
+    }
+    let mut wanted: Vec<((i32, i32), f32)> = (-reach..=reach)
+        .flat_map(|di| (-reach..=reach).map(move |dj| (centre.0 + di, centre.1 + dj)))
+        .filter(|key| !forest.pending.contains_key(key))
+        .map(|key| (key, distance(key)))
+        .filter(|(key, d)| *d <= tree_radius() && forest.cells.get(key).is_none_or(|(_, band)| !settled(*d, *band)))
+        .collect();
+    if wanted.len() > room {
+        wanted.select_nth_unstable_by(room, |a, b| a.1.total_cmp(&b.1));
+        wanted.truncate(room);
+    }
+    let pool = AsyncComputeTaskPool::get();
+    for (key, d) in wanted {
+        let band = band_for(d);
+        let (dem, kinds) = (island.dem.clone(), forest.shared.clone());
+        forest.pending.insert(key, (band, pool.spawn(async move { plant_cell(&dem, &kinds, key, band) })));
     }
 }
 

@@ -41,6 +41,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     }
     out.world_position = world;
     out.position = position_world_to_clip(world.xyz);
+    // A hair nearer than the depth prepass drew it (2 cm at 1 km). The main pass keeps a
+    // pixel only where its depth is not behind the prepass's, and the two pipelines round
+    // this displaced position differently: a few pixels a frame lost the test and kept the
+    // clear colour, new ones each frame while the camera moved (pale blue specks over the
+    // dark forest in fast, low flight)
+    out.position.z *= 1.00002;
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
     out.uv = vertex.uv;
     out.uv_b = vertex.uv_b;

@@ -36,6 +36,9 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> grid: vec4<f32>;
 /// Wind direction x, z, wave strength, unused.
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> waves: vec4<f32>;
+/// xy: map coordinates (x, z) of the render origin (`origin.rs`). The reef, its surf and the
+/// swell are fixed to the map: `xz` below is in map coordinates. The finest ripples are not.
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var<uniform> map_origin: vec4<f32>;
 /// Depth, coast distance, reef distance (negative inside), reef_open (0/1).
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var sea: texture_2d<f32>;
 /// The beach sand, for the sea floor.
@@ -228,11 +231,13 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // The grid's vertex spacing here: rings and segments both grow with the radius
     let radius = length(vertex.position.xz);
     let spacing = max(radius * 0.035, 0.05);
-    let s = sea_at(world.xz);
-    let w = ocean_waves(world.xz, spacing, wave_scale(s));
+    let s = sea_at(world.xz + map_origin.xy);
+    let w = ocean_waves(world.xz + map_origin.xy, spacing, wave_scale(s));
     world = vec4<f32>(world.xyz + w.offset, 1.0);
     out.world_position = world;
     out.position = position_world_to_clip(world.xyz);
+    // (a hair nearer than its depth prepass, as the terrain: see `trade_wind_terrain.wesl`)
+    out.position.z *= 1.00002;
     out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_in.instance_index;
@@ -347,7 +352,7 @@ fn deck_reflection(p: vec3<f32>, xz: vec2<f32>) -> vec4<f32> {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     let p = in.world_position.xyz;
-    let xz = p.xz;
+    let xz = p.xz + map_origin.xy;
     let s = sea_at(xz);
     // Over land (the depth texture holds minus the land's height): no sea at all, or low
     // ground near the coast would show it through
@@ -392,9 +397,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // a crosshatch over the far sea, where a photograph shows long, smooth swell lines
     let w = ocean_waves(xz, distance * 0.012, scale);
     let ripple_t = globals.time * vec2<f32>(0.4, 0.3);
-    let n1 = value_noise(xz * 0.8 + ripple_t);
-    let n2 = value_noise(xz * 0.8 + vec2<f32>(0.37, 0.0) + ripple_t);
-    let n3 = value_noise(xz * 0.8 + vec2<f32>(0.0, 0.37) + ripple_t);
+    let n1 = value_noise(p.xz * 0.8 + ripple_t);
+    let n2 = value_noise(p.xz * 0.8 + vec2<f32>(0.37, 0.0) + ripple_t);
+    let n3 = value_noise(p.xz * 0.8 + vec2<f32>(0.0, 0.37) + ripple_t);
     let fade = 1.0 / (1.0 + distance / 450.0);
     // The swell's long trains keep their full slope to the horizon: from the air they are the
     // lines that make the sea read as a sea (only the noise ripples fade with distance)
@@ -402,8 +407,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // over the long swell trains (the spectrum's mipmaps average it where it shrinks below
     // a pixel)
     let turn = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
-    let sp1 = spectrum_at(xz / SPECTRUM_TILE);
-    let sp2 = spectrum_at(turn * xz / (SPECTRUM_TILE * 0.37) + vec2<f32>(0.31, 0.71));
+    let sp1 = spectrum_at(p.xz / SPECTRUM_TILE);
+    let sp2 = spectrum_at(turn * p.xz / (SPECTRUM_TILE * 0.37) + vec2<f32>(0.31, 0.71));
     let wind_sea = (sp1.xy + vec2<f32>(sp2.x * 0.8 - sp2.y * 0.6, sp2.x * 0.6 + sp2.y * 0.8) * 0.55) * 1.9 * max(scale, 0.25);
     let compression = max(sp1.z, sp2.z * 0.7);
     let slope = w.slope * 0.8 + wind_sea + vec2<f32>(n2 - n1, n3 - n1) * 0.12 * fade * max(scale, 0.4);

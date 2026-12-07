@@ -22,6 +22,9 @@ import bevy_pbr::prepass::utils::prepass_depth;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> sun: vec4<f32>;
 /// x: base altitude, y: thickness in metres, z: view-ray steps, w: longest march in metres.
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> slab: vec4<f32>;
+/// xy: map coordinates (x, z) of the render origin. The clouds are fixed to the map, and what
+/// is drawn sits near a moving origin (`origin.rs`): positions here are map coordinates.
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> origin: vec4<f32>;
 
 const LIGHT_STEPS: i32 = 3;
 const LIGHT_STEP_LENGTH: f32 = 140.0;
@@ -115,7 +118,7 @@ fn sunlight_at(p: vec3<f32>, towards_sun: vec3<f32>) -> vec3<f32> {
     let light = lights.directional_lights[0].color.rgb * view.exposure / 3.14159;
     @if(ATMOSPHERE) {
         // Bevy's procedural atmosphere: the sun reddens and dims as it nears the horizon
-        let p_as = (view_bindings::atmosphere.world_to_atmosphere * vec4(p, 1.0)).xyz;
+        let p_as = (view_bindings::atmosphere.world_to_atmosphere * vec4(p - vec3<f32>(origin.x, 0.0, origin.y), 1.0)).xyz;
         let r = max(length(p_as), view_bindings::atmosphere.inner_radius + 1.0);
         let mu = dot(towards_sun, normalize(p_as));
         let uv = transmittance_lut_r_mu_to_uv(view_bindings::atmosphere, r, mu);
@@ -258,14 +261,15 @@ fn henyey_greenstein(cos_theta: f32, g: f32) -> f32 {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let eye = view.world_position;
+    let shift = vec3<f32>(origin.x, 0.0, origin.y);
+    let eye = view.world_position + shift;
     let base = slab.x;
     let top = slab.x + slab.y;
     if eye.y >= base {
         discard;
     }
-    let cirrus_ray = normalize(in.world_position.xyz - eye);
-    let to_plane = in.world_position.xyz - eye;
+    let cirrus_ray = normalize(in.world_position.xyz + shift - eye);
+    let to_plane = in.world_position.xyz + shift - eye;
     let ray = normalize(to_plane);
     // The plane is at the base, so the march starts here and leaves through the top
     let t_enter = length(to_plane);
@@ -280,7 +284,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let uv = in.position.xy / view.viewport.zw;
         let clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
         let w = view.world_from_clip * clip;
-        t_scene = length(w.xyz / w.w - eye);
+        t_scene = length(w.xyz / w.w + shift - eye);
     }
 }
     let march = max(min(min(t_exit - t_enter, slab.w), t_scene - t_enter), 0.0);
