@@ -2,8 +2,8 @@
 converts Poly Haven models (glTF, as downloaded) into the pieces the island's props layer
 streams (`examples/3d/meshlet_forest/props.rs`): one `<piece>.mesh` per piece (positions,
 normals, UVs, triangles; metres, y up, standing on y = 0 at its middle) for the textures the
-caller converts. Leaves drawn with an alpha cut-out are cut into real geometry: the cluster
-renderer draws no cut-outs.
+caller converts. Leaves drawn with an alpha cut-out are cut into real geometry (and the cut's edge slid onto
+the leaf's outline): the cluster renderer draws no cut-outs.
 
     convert(source_gltf, out_dir, pieces, cut=None, max_tris=None)
 
@@ -55,6 +55,40 @@ def _cut(obj, alpha, edge):
         if hits * 2 < len(us) + 1:
             gone.append(f)
     bmesh.ops.delete(bm, geom=gone, context='FACES')
+    # What is left ends in the steps of the triangles that happened to stay. Each vertex still
+    # outside the leaf slides along an edge to a neighbour inside it, as far as the cut-out's
+    # own outline: the edge of the mesh becomes the edge of the leaf
+    def inside(u, v):
+        x = min(max(int((u % 1.0) * w), 0), w - 1)
+        y = min(max(int((v % 1.0) * h), 0), h - 1)
+        return alpha[y, x] >= 0.5
+    at = {v: v.link_loops[0][uv].uv.copy() for v in bm.verts if v.link_loops}
+    moves = {}
+    for v, uvv in at.items():
+        if inside(uvv.x, uvv.y):
+            continue
+        best = None
+        for e in v.link_edges:
+            o = e.other_vert(v)
+            if o in at and inside(at[o].x, at[o].y):
+                if best is None or e.calc_length() < best[1]:
+                    best = (o, e.calc_length())
+        if best is None:
+            continue
+        o = best[0]
+        lo, hi = 0.0, 1.0
+        for _ in range(7):
+            mid = (lo + hi) * 0.5
+            p = uvv.lerp(at[o], mid)
+            if inside(p.x, p.y):
+                hi = mid
+            else:
+                lo = mid
+        moves[v] = (v.co.lerp(o.co, hi), uvv.lerp(at[o], hi))
+    for v, (co, new_uv) in moves.items():
+        v.co = co
+        for l in v.link_loops:
+            l[uv].uv = new_uv
     bmesh.ops.dissolve_limit(bm, angle_limit=0.07, verts=bm.verts[:], edges=bm.edges[:], delimit={'UV', 'SEAM'})
     bmesh.ops.triangulate(bm, faces=bm.faces[:])
     loose = [v for v in bm.verts if not v.link_faces]

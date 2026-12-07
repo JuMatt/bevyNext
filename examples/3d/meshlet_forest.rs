@@ -717,6 +717,50 @@ fn river_view(dem: &tahiti::Dem) -> Option<Transform> {
     )
 }
 
+/// `VIEW_PEAK=x,z,back,up`: looks at the highest ground within 1.5 km of map position `x`,
+/// `z` from `back` metres away (60) and `up` metres above it (8), `VIEW_TURN` degrees round it.
+fn peak_view(dem: &tahiti::Dem) -> Option<Transform> {
+    let text = std::env::var("VIEW_PEAK").ok()?;
+    let v: Vec<f32> = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    let near = Vec2::new(*v.first()?, *v.get(1)?);
+    let mut top = (near, f32::MIN);
+    for j in -100..=100 {
+        for i in -100..=100 {
+            let p = near + Vec2::new(i as f32, j as f32) * 15.0;
+            let h = dem.ground(p.x, p.y);
+            if h > top.1 {
+                top = (p, h);
+            }
+        }
+    }
+    let (back, up) = (v.get(2).copied().unwrap_or(60.0), v.get(3).copied().unwrap_or(8.0));
+    let turn = env_or("VIEW_TURN", 0.0_f32).to_radians();
+    let out = Vec3::new(turn.cos(), 0.0, turn.sin());
+    let peak = Vec3::new(top.0.x, top.1, top.0.y);
+    let eye = peak + out * back + Vec3::Y * up;
+    let eye = eye.with_y(eye.y.max(dem.ground(eye.x, eye.z) + 2.0));
+    info!("VIEW_PEAK: summit at {peak} (map), summit share {:.2}.", dem.summit(peak.x, peak.z));
+    Some(Transform::from_translation(eye).looking_at(peak, Vec3::Y))
+}
+
+/// `VIEW_FALL=n,back,up`: looks at the n-th tallest waterfall of the drawn rivers (0 the tallest) from `back`
+/// metres out from its foot (120), `up` metres above the foot (40), `VIEW_TURN` degrees round it.
+fn fall_view(dem: &tahiti::Dem) -> Option<Transform> {
+    let text = std::env::var("VIEW_FALL").ok()?;
+    let v: Vec<f32> = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    // (of the rivers large enough to be drawn)
+    let mut falls: Vec<&tahiti::rivers::Fall> = dem.rivers.falls.iter().filter(|f| f.area >= 3.0).collect();
+    falls.sort_by(|a, b| b.drop.total_cmp(&a.drop));
+    let fall = falls.get(*v.first()? as usize)?;
+    let (back, up) = (v.get(1).copied().unwrap_or(120.0), v.get(2).copied().unwrap_or(40.0));
+    let out = (fall.bottom - fall.top).with_y(0.0).normalize_or(Vec3::X);
+    let out = Quat::from_rotation_y(env_or("VIEW_TURN", 0.0_f32).to_radians()) * out;
+    let eye = fall.bottom + out * back + Vec3::Y * up;
+    let eye = eye.with_y(eye.y.max(dem.ground(eye.x, eye.z) + 3.0));
+    info!("VIEW_FALL: {:.0} m drop, top {}, foot {}, catchment {:.1} km2.", fall.drop, fall.top, fall.bottom, fall.area);
+    Some(Transform::from_translation(eye).looking_at(fall.bottom.lerp(fall.top, 0.45), Vec3::Y))
+}
+
 /// `VIEW_BEACH=x,z`: stands on the beach nearest to map position `x`, `z` towards the sea,
 /// where the sand is a metre above it, `VIEW_HEIGHT` (2 m) up, looking along the shore with
 /// the sea on the right (`VIEW_TURN` degrees further right).
@@ -1043,7 +1087,7 @@ fn setup(
                     .looking_to(flat, Vec3::Y)
                     .with_rotation_local_x(env_or("FLY_PITCH", -26.0_f32).to_radians())
             }
-            _ => river_view(dem).or_else(|| beach_view(dem)).unwrap_or(view),
+            _ => river_view(dem).or_else(|| beach_view(dem)).or_else(|| fall_view(dem)).or_else(|| peak_view(dem)).unwrap_or(view),
         }
     } else if config.valley {
         let (x, z) = (env_or("VIEW_X", 12.0_f32), env_or("VIEW_Z", 0.0_f32));

@@ -643,6 +643,42 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.85, floor_w);
     }
 
+    // The high crests above the tree line (`Dem::summit`): open ground in the wind and the
+    // cloud. Moss and low fern in patches of several greens, yellowing grass on the drier
+    // spurs, and the island's dark basalt breaking through wherever the ground steepens or
+    // the soil thins; up close the river stones' photograph, darkened, is the rock's face.
+    let open = (1.0 - smoothstep(0.0, 1.5, canopy)) * (1.0 - saturate(sand_share * 3.0)) * (1.0 - saturate(mud_share * 3.0))
+        * smoothstep(450.0, 700.0, in.world_position.y);
+    if open > 0.01 {
+        let pm = in.world_position.xz + map_origin.xy;
+        let p = in.world_position.xz;
+        let size = length(fwidth(in.world_position.xyz));
+        let near_o = 1.0 - smoothstep(0.5, 3.0, size);
+        let mid_o = 1.0 - smoothstep(3.0, 12.0, size);
+        let n1 = value_noise(pm / 37.0);
+        let n2 = value_noise(pm / 9.0 + 3.0);
+        let n3 = value_noise(pm / 2.1 + 7.0);
+        let tone = 0.72 + 0.56 * (n1 * 0.4 + mix(0.5, n2, mid_o) * 0.35 + mix(0.5, n3, near_o) * 0.25);
+        var ground = mix(vec3<f32>(0.036, 0.066, 0.02), vec3<f32>(0.085, 0.092, 0.033), smoothstep(0.42, 0.7, n1 * 0.6 + n2 * 0.4)) * tone;
+        let slope_o = 1.0 - pbr_input.world_normal.y;
+        let rocky = smoothstep(0.52, 0.68, value_noise(pm / 6.0 + 11.0) * 0.6 + mix(0.5, value_noise(pm / 1.7), near_o) * 0.4 + slope_o * 1.1);
+        let stone_uv = p / 1.9;
+        let stone = textureSample(gravel_albedo, mud_albedo_sampler, stone_uv).rgb;
+        let stone_n = textureSample(gravel_normal, mud_albedo_sampler, stone_uv).rgb * 2.0 - 1.0;
+        let rock = mix(vec3<f32>(0.06, 0.056, 0.052), stone * vec3<f32>(0.34, 0.35, 0.38), near_o)
+            * (0.75 + 0.5 * value_noise(pm / 3.3 + 5.0));
+        // (moss in the rock's hollows)
+        ground = mix(ground, mix(rock, ground * 0.8, smoothstep(0.55, 0.8, n3) * 0.6), rocky);
+        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, ground, open), 1.0);
+        let N_o = pbr_input.world_normal;
+        let T_o = normalize(vec3<f32>(1.0, 0.0, 0.0) - N_o * N_o.x);
+        let B_o = cross(T_o, N_o);
+        let bump = stone_n.xy * rocky * near_o * 1.2
+            + (vec2<f32>(value_noise(pm / 2.1 + 7.3), value_noise(pm / 2.1 + 9.1)) - 0.5) * 0.5 * mid_o;
+        pbr_input.N = normalize(mix(pbr_input.N, normalize(N_o + T_o * bump.x + B_o * bump.y), open));
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.92, open);
+    }
+
     // Bare rock on the sheerest faces: grey scars where the cliff sheds its forest, streaked
     // down the fall line, in patches (as on the walls around Lake Vaihiria)
     let face = 1.0 - pbr_input.world_normal.y;

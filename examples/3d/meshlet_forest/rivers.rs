@@ -34,7 +34,14 @@ struct Segment {
     level_b: f32,
     half_width: f32,
     depth: f32,
+    /// Depth of the gorge a waterfall has cut here (its walls rise that far), or 0.
+    wall: f32,
 }
+
+/// Slope of a plunge gorge's walls (rise over run).
+const WALL_SLOPE: f32 = 1.3;
+/// The tallest single plunge a steep run is cut into, metres.
+const PLUNGE: f32 = 40.0;
 
 /// A point of a river's course.
 #[derive(Clone, Copy)]
@@ -47,6 +54,8 @@ pub struct Point {
     pub slope: f32,
     /// Catchment, square kilometres.
     pub area: f32,
+    /// In a plunge pool's gorge (see [`terrace`]): how deep it is cut here, metres. 0 elsewhere.
+    pub plunge: f32,
 }
 
 /// A river's course, from its source (or the confluence it starts below) to the sea or the
@@ -362,8 +371,9 @@ impl Rivers {
                     level_b: w[1].level,
                     half_width: w[0].half_width.max(w[1].half_width),
                     depth: depth_for(w[1].area),
+                    wall: w[0].plunge.max(w[1].plunge),
                 };
-                let reach = s.half_width + bank_width(s.half_width) + 2.0;
+                let reach = s.half_width + bank_width(s.half_width).max(s.wall / WALL_SLOPE) + 2.0;
                 let lo = (s.a.min(s.b) - reach) / BUCKET;
                 let hi = (s.a.max(s.b) + reach) / BUCKET;
                 let id = segments.len() as u32;
@@ -585,9 +595,14 @@ impl Rivers {
     /// The nearest river at `x`, `z` within its banks: (distance from its centre line, water
     /// level there, half width, depth).
     pub fn nearest(&self, x: f32, z: f32) -> Option<(f32, f32, f32, f32)> {
+        self.nearest_wall(x, z).map(|(d, level, half, depth, _)| (d, level, half, depth))
+    }
+
+    /// [`Rivers::nearest`], and the depth of the waterfall gorge there (0 outside one).
+    fn nearest_wall(&self, x: f32, z: f32) -> Option<(f32, f32, f32, f32, f32)> {
         let p = Vec2::new(x, z);
         let ids = self.buckets.get(&((x / BUCKET).floor() as i32, (z / BUCKET).floor() as i32))?;
-        let mut best: Option<(f32, f32, f32, f32)> = None;
+        let mut best: Option<(f32, f32, f32, f32, f32)> = None;
         for &id in ids {
             let s = &self.segments[id as usize];
             let ab = s.b - s.a;
@@ -597,7 +612,7 @@ impl Rivers {
             // over a small tributary's centre
             let rel = d - s.half_width;
             if best.is_none_or(|b| rel < b.0 - b.2) {
-                best = Some((d, s.level_a + (s.level_b - s.level_a) * t, s.half_width, s.depth));
+                best = Some((d, s.level_a + (s.level_b - s.level_a) * t, s.half_width, s.depth, s.wall));
             }
         }
         best
@@ -607,12 +622,18 @@ impl Rivers {
     /// level, banks rising from it, and nothing raised above the ground it was given.
     pub fn carve(&self, x: f32, z: f32, ground: f32) -> f32 {
         let mut g = ground;
-        if let Some((d, level, half_width, depth)) = self.nearest(x, z) {
-            let bank = bank_width(half_width);
+        if let Some((d, level, half_width, depth, wall)) = self.nearest_wall(x, z) {
+            let bank = bank_width(half_width).max(wall / WALL_SLOPE);
             if d < half_width + bank {
                 let target = if d < half_width {
                     let u = d / half_width;
                     level - depth * (1.0 - u * u) - 0.15
+                } else if wall > 0.0 {
+                    // A waterfall's gorge: rock walls rising steeply from the pool, ledged
+                    // and uneven
+                    let out = d - half_width;
+                    let ragged = 1.0 + 0.35 * (x * 0.21 + z * 0.17).sin() * (x * 0.13 - z * 0.29).cos();
+                    level - 0.15 + out * 0.45 + (out - 1.5).max(0.0) * (WALL_SLOPE - 0.45) * ragged
                 } else {
                     // Banks: up from the water's edge at a steady slope
                     level - 0.15 + (d - half_width) * 0.45
@@ -684,11 +705,12 @@ impl Rivers {
     /// clear of it): the forest and the ground's detail fade towards rivers.
     pub fn clearance(&self, x: f32, z: f32) -> f32 {
         let mut c = 1.0f32;
-        if let Some((d, _, half_width, _)) = self.nearest(x, z) {
+        if let Some((d, _, half_width, _, wall)) = self.nearest_wall(x, z) {
             // Streams run under the closed canopy, only their beds kept clear of trunks;
-            // big rivers (from about 6 km2 of catchment) open a gap in it
+            // big rivers (from about 6 km2 of catchment) open a gap in it; a waterfall's
+            // gorge is bare rock from wall to wall
             let big = half_width >= half_width_for(6.0);
-            let open = if big { bank_width(half_width) + 12.0 } else { 1.5 };
+            let open = if wall > 0.0 { wall / WALL_SLOPE } else if big { bank_width(half_width) + 12.0 } else { 1.5 };
             c = ((d - half_width) / open).clamp(0.0, 1.0);
         }
         if self.lake_level_at(x, z).is_some() {
@@ -792,13 +814,83 @@ fn smooth_course(raw: &[(Vec2, f32, f32)]) -> River {
     let mut level = f32::INFINITY;
     for (k, p) in out.iter().enumerate() {
         level = level.min(levels[k]);
-        points.push(Point { xz: p.0, level, half_width: half_width_for(p.2), slope: 0.0, area: p.2 });
+        points.push(Point { xz: p.0, level, half_width: half_width_for(p.2), slope: 0.0, area: p.2, plunge: 0.0 });
     }
+    set_slopes(&mut points);
+    let mut points = terrace(points);
+    set_slopes(&mut points);
+    River { points }
+}
+
+/// Sets each point's slope: that of the water over about 30 m.
+fn set_slopes(points: &mut [Point]) {
     // Slope of the water over about 30 m
     for k in 0..points.len() {
         let (a, b) = (k.saturating_sub(1), (k + 2).min(points.len() - 1));
         let run = points[a].xz.distance(points[b].xz).max(1.0);
         points[k].slope = (points[a].level - points[b].level) / run;
     }
-    River { points }
+}
+
+/// Waterfalls. The elevation model's 30 m cells turn every cliff a river goes over into a
+/// ramp, and the water slid down it as a white ribbon lying on a slope. Each steep run that
+/// drops 15 m or more becomes falls instead: plunges of at most [`PLUNGE`] metres, one after
+/// the other, each straight down from a lip into a pool cut back into the slope (the ground
+/// is carved to the water: `Rivers::carve`), widest under the fall, its gorge shallowing to
+/// the next lip. Only rivers large enough to be drawn (3 km2).
+fn terrace(points: Vec<Point>) -> Vec<Point> {
+    let n = points.len();
+    let drawn = points.last().is_some_and(|p| p.area >= 3.0);
+    let mut out = Vec::with_capacity(n + 8);
+    let mut k = 0;
+    while k < n {
+        if points[k].slope < FALL_SLOPE * 0.7 || !drawn || k + 2 >= n {
+            out.push(points[k]);
+            k += 1;
+            continue;
+        }
+        let start = k;
+        while k < n - 1 && points[k].slope >= FALL_SLOPE * 0.7 {
+            k += 1;
+        }
+        let end = k;
+        let drop = points[start].level - points[end].level;
+        let count = end - start;
+        if drop < 15.0 || count < 2 {
+            out.extend_from_slice(&points[start..end]);
+            continue;
+        }
+        let steps = ((drop / PLUNGE).ceil() as usize).min(count / 2).max(1);
+        let height = drop / steps as f32;
+        for j in 0..steps {
+            let (i0, i1) = (start + j * count / steps, start + (j + 1) * count / steps);
+            let upper = points[start].level - height * j as f32;
+            let lower = upper - height;
+            // The lip, and the foot of the fall just out from it
+            // (the stream spreads over the lip: a fall is wider than the brook that feeds it)
+            let lip = Point { level: upper, plunge: 0.0, half_width: points[i0].half_width.max(2.6), ..points[i0] };
+            out.push(lip);
+            let dir = (points[i0 + 1].xz - points[i0].xz).normalize_or(Vec2::X);
+            out.push(Point {
+                // (thrown clear of the rock)
+                xz: lip.xz + dir * 3.5,
+                level: lower + 0.3,
+                half_width: lip.half_width * 1.9,
+                plunge: height,
+                ..lip
+            });
+            // The pool and its outflow to the next lip
+            for i in i0 + 1..i1 {
+                let t = (i - i0) as f32 / (i1 - i0) as f32;
+                out.push(Point {
+                    level: lower + 0.3 * (1.0 - t),
+                    half_width: points[i].half_width * (1.0 + 0.9 * (1.0 - t) * (1.0 - t)),
+                    plunge: height * (1.0 - t),
+                    ..points[i]
+                });
+            }
+        }
+        // (the run's last point follows as any other, at the lowest pool's level)
+    }
+    out
 }

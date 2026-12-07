@@ -362,7 +362,8 @@ fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<V
             let c = origin + (Vec2::new(ci as f32, cj as f32) + 0.5) * COARSE;
             let by_river = dem.rivers.nearest(c.x, c.y).is_some_and(|(d, _, half, _)| d - half < 60.0);
             let shore = dem.model(c.x, c.y) > -4.0 && dem.sand(c.x, c.y) > 0.02 && dem.inland_distance(c.x, c.y) < 70.0;
-            if !by_river && !shore {
+            let on_summit = dem.summit(c.x, c.y) > 0.05;
+            if !by_river && !shore && !on_summit {
                 continue;
             }
             for pj in 0..per {
@@ -382,7 +383,8 @@ fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<V
                     let river = dem.rivers.nearest(x, z).map(|(d, level, half, _)| (d - half, level, half));
                     let edge = river.map_or(f32::MAX, |r| r.0);
                     let sand = if shore { dem.sand(x, z) } else { 0.0 };
-                    if edge > 52.0 && sand < 0.05 {
+                    let summit = if on_summit { dem.summit(x, z) } else { 0.0 };
+                    if edge > 52.0 && sand < 0.05 && summit < 0.05 {
                         continue;
                     }
                     // What stands here, if anything: (piece, height wanted in metres, share sunk)
@@ -441,6 +443,28 @@ fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<V
                                     choice = Some((pick(&branches, h(4)), 0.0, 0.25));
                                 } else if chance > 1.0 - 0.03 * area {
                                     choice = Some((pick(&shells, h(4)), 0.0, 0.3));
+                                }
+                            }
+                        }
+                    }
+                    // The high crests, above the trees: boulders and outcrops of mossy basalt,
+                    // ferns between them, stones underfoot
+                    if choice.is_none() && summit > 0.05 {
+                        let clump = 0.4 + 1.2 * smoothstep(0.35, 0.7, noise(x, z, 9.0, 5));
+                        match tier {
+                            0 => {
+                                if chance < 0.05 * summit * clump * area {
+                                    choice = Some((pick(&boulders, h(4)), 0.5 + 2.6 * h(5) * h(5) * h(5), 0.3));
+                                }
+                            }
+                            1 => {
+                                if chance < 0.55 * summit * clump * area {
+                                    choice = Some((pick(&ferns, h(4)), 0.35 + 0.6 * h(5), 0.03));
+                                }
+                            }
+                            _ => {
+                                if chance < 0.12 * summit * area {
+                                    choice = Some((pick(&boulders, h(4)), 0.08 + 0.3 * h(5) * h(5), 0.35));
                                 }
                             }
                         }

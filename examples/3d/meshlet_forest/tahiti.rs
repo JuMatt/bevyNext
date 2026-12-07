@@ -454,7 +454,9 @@ impl Dem {
         // know nothing of that: where a hill reaches the coast they made a bank of sand
         // several metres high falling straight into the sea, with no beach for a wave to run
         // up. So a ceiling over the first metres, lifting off steeply behind them
-        let foreshore = 0.35 + 0.11 * inland.min(12.0) + (inland - 12.0).max(0.0) * 0.45 + berm * 0.5;
+        // (behind it a backshore rising gently for 25 m more, then whatever the land does: a
+        // bank lifting off at once made every beach a mound)
+        let foreshore = 0.35 + 0.11 * inland.min(12.0) + 0.1 * (inland - 12.0).clamp(0.0, 25.0) + (inland - 37.0).max(0.0) * 0.5 + berm * 0.5;
         let g = g.min(foreshore.max(0.4));
         // River beds and lake floors cut in last
         let carved = self.rivers.carve(x, z, g);
@@ -595,8 +597,29 @@ impl Dem {
         // Tahiti's cliffs are green nearly to the top: only the sheerest faces go bare
         let cliffs = 1.0 - smooth(2.2, 3.6, slope);
         let clearings = smooth(-0.3, -0.1, fbm(x / 700.0 + 2.0, z / 700.0 + 9.0, 3) + 0.25 - 0.35 * (1.0 - inland));
-        // No forest in river beds or lakes
-        (inland * cliffs * clearings * self.rivers.clearance(x, z)).clamp(0.0, 1.0)
+        // No forest in river beds or lakes; none on the high crests (see `summit`)
+        (inland * cliffs * clearings * self.rivers.clearance(x, z) * (1.0 - self.summit(x, z))).clamp(0.0, 1.0)
+    }
+
+    /// How much `x`, `z` is a high crest above the tree line, 0 to 1: the knife ridges and
+    /// summits, where the forest gives way to moss, ferns and bare basalt in the wind and the
+    /// cloud (on Tahiti and Moorea the peaks' teeth are rock, their flanks scrub). Ground that
+    /// stands above its surroundings, from some 600 m up; all of it above 1900 m.
+    pub fn summit(&self, x: f32, z: f32) -> f32 {
+        let model = self.model(x, z);
+        if model < 550.0 {
+            return 0.0;
+        }
+        let smooth = |a: f32, b: f32, v: f32| {
+            let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let ring = 75.0;
+        let around = (self.model(x + ring, z) + self.model(x - ring, z) + self.model(x, z + ring) + self.model(x, z - ring)) * 0.25;
+        // (ragged: tongues of scrub run up the crest, bare rock down the spurs)
+        let ragged = 0.2 * fbm(x / 45.0 + 8.0, z / 45.0 - 3.0, 3);
+        let crest = smooth(0.12, 0.5, (model - around) / 35.0 + ragged);
+        (crest * smooth(550.0, 950.0, model)).max(smooth(1750.0, 2050.0, model + ragged * 400.0))
     }
 
     /// Share of bare river sediment (fans at mouths and inlets, gravel bars) on the ground.
@@ -665,6 +688,12 @@ impl Dem {
         let forest = Vec3::new(0.06, 0.2, 0.03) * (0.85 + 0.3 * fbm(x / 300.0 + 3.0, z / 300.0, 3));
         let cover = self.forest_cover(x, z);
         let mut c = grass.lerp(forest, cover);
+        // (the high crests: moss and scrub over dark basalt)
+        let summit = self.summit(x, z);
+        if summit > 0.0 {
+            let scrub = Vec3::new(0.2, 0.26, 0.11).lerp(Vec3::new(0.19, 0.19, 0.16), (fbm(x / 9.0, z / 9.0 + 4.0, 3) + 0.2).clamp(0.0, 1.0));
+            c = c.lerp(scrub, summit);
+        }
         c = c.lerp(rock, smooth(0.6, 0.85, steep) * (1.0 - cover * 0.8));
         // Lake Vaihiria: a grassy flat at its outlet; at the inlet the river's delta, brown mud
         // and grey gravel in braided channels, with grass on the higher bars
@@ -1619,6 +1648,27 @@ fn river_mesh(dem: &Dem, river: &rivers::River) -> Option<(Mesh, Vec3)> {
         let (a, b, c, d) = (k * 2, k * 2 + 1, k * 2 + 2, k * 2 + 3);
         // Both windings: which side faces up depends on which way the river turns
         indices.extend_from_slice(&[a, c, b, b, c, d, a, b, c, b, d, c]);
+    }
+    // Mist at the foot of each plunge (`rivers::terrace`): two upright sheets crossed over the
+    // pool, which the shader fills with drifting spray (a half width of 200 marks them)
+    for k in 1..p.len() {
+        let height = p[k].plunge - p[k - 1].plunge;
+        if height < 8.0 {
+            continue;
+        }
+        let dir = (p[k].xz - p[k - 1].xz).normalize_or(Vec2::X);
+        let foot = p[k].xz + dir * 2.0;
+        let (wide, tall) = ((height * 0.35).clamp(5.0, 14.0), (height * 0.45).clamp(6.0, 18.0));
+        for axis in [dir, Vec2::new(-dir.y, dir.x)] {
+            let base = positions.len() as u32;
+            for (u, v) in [(-1.0f32, 0.0f32), (1.0, 0.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let xz = foot + axis * wide * u;
+                positions.push([xz.x - centre.x, p[k].level - 1.0 + tall * v - centre.y, xz.y - centre.z]);
+                uvs.push([u, v]);
+                flow.push([0.0, 200.0]);
+            }
+            indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3, base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+        }
     }
     let count = positions.len();
     Some((

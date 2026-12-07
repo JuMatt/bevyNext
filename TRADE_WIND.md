@@ -1046,3 +1046,23 @@ Each step gets a number from the bench or a scene like it before the next one st
   the airport's, so its grids are not used as terrain.
 
 Not done: waterfalls and peaks; the river water's dimming from the bake; the ferns' cut edges.
+
+## Shallows, summits, waterfalls, ferns (2026-12-07, night)
+
+- **Facets in shallow water** were the water's, not the bed's: where the screen-space refraction
+  trace ran off the frame, `bevy_fft`'s `optics.wesl` fell back on the path along the straight
+  view ray, far longer at a grazing view. It now falls back on the refracted ray's path from
+  the column (uncommitted in `../bevy_fft`, branch `trade-wind`).
+- **Tree line** (`Dem::summit`): crests that stand above their surroundings from 600 m up, and
+  everything above 1900 m, carry no forest. The terrain's shader draws moss, grass and basalt
+  there (the block before the rock scars), and `props.rs` plants boulders, ferns and stones.
+  `VIEW_PEAK=x,z,back,up` stands by the highest ground near a point.
+- **Waterfalls** (`rivers::terrace`): each steep run of a drawn river (3 km2) is cut into
+  plunges of at most 40 m, lip, foot 3.5 m out, pool, gorge walls (`Segment::wall`,
+  `WALL_SLOPE`) carved by `Rivers::carve` and kept clear of trees. The river shader draws the
+  plunge as a curtain of strands (slope above 1.1: the slope is taken over 20 m) and the mist
+  sheets `river_mesh` stands at each foot (half width 200 marks them).
+  `VIEW_FALL=n,back,up` looks at the n-th tallest.
+- **Foreshore**: a 25 m backshore rising 1 in 10 behind the 12 m beach before the land lifts.
+- **Ferns**: `props_kit.py` slides the cut's edge onto the leaf's outline.
+- **Lagoon foam**: thin foam uses the small cells only.

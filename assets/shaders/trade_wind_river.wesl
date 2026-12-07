@@ -104,11 +104,38 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let slope = max(in.uv_b.x, 0.0);
     let lake_depth = max(-in.uv_b.x, 0.0);
     let half_width = in.uv_b.y;
-    let lake = half_width > 39.0;
     let p = in.world_position.xyz;
     let to_eye = view.world_position.xyz - p;
     let distance = length(to_eye);
     let v = to_eye / distance;
+    // Mist over a plunge pool (the crossed sheets `river_mesh` stands there): spray boiling
+    // up from the foot of the fall and thinning as it rises and drifts, lit by sun and sky
+    if half_width > 150.0 {
+        let up = in.uv.y;
+        let tm = globals.time;
+        let billow = value_noise(vec2<f32>(across * 2.3 + p.x * 0.11, up * 3.0 - tm * 0.45)) * 0.6
+            + value_noise(vec2<f32>(across * 5.5 - p.z * 0.17, up * 7.0 - tm * 0.8)) * 0.4;
+        let shape = (1.0 - across * across) * (1.0 - up) * smoothstep(0.0, 0.12, up) * (1.0 - smoothstep(0.55, 1.0, abs(across) + up * 0.6));
+        // (thin where the camera is in it or far from it)
+        // (thin: a veil the rock shows through, never a sheet)
+        var a = smoothstep(0.45, 0.95, billow + shape * 0.6) * shape * 0.5
+            * smoothstep(4.0, 22.0, distance) * (1.0 - smoothstep(700.0, 1500.0, distance));
+        let sun_m = lights.directional_lights[0].color.rgb * view.exposure;
+        let to_sun = lights.directional_lights[0].direction_to_light;
+        let lit = (sun_m * (0.25 + 0.5 * max(to_sun.y, 0.0)) + sun_m * vec3<f32>(0.14, 0.18, 0.25) * 0.8) * 0.06;
+        a = select(a, 0.0, a != a);
+        if a < 0.004 {
+            discard;
+        }
+        var pbr_m = pbr_types::pbr_input_new();
+        pbr_m.world_position = in.world_position;
+        pbr_m.frag_coord = in.position;
+        pbr_m.V = v;
+        var out_m: FragmentOutput;
+        out_m.color = pbr_functions::main_pass_post_lighting_processing(pbr_m, vec4<f32>(lit * (0.8 + 0.4 * billow), a));
+        return out_m;
+    }
+    let lake = half_width > 39.0;
 
     // Flow: metres per second downstream, faster in the middle than at the banks
     let speed = (1.0 + 9.0 * saturate(slope)) * (1.0 - 0.6 * across * across);
@@ -138,7 +165,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var foam = rapids * smoothstep(0.55 - 0.35 * rapids, 0.85, streak);
     foam = max(foam, falls * (0.75 + 0.25 * streak));
     foam = max(foam, smoothstep(0.75, 0.95, abs(across)) * 0.25 * select(1.0, 0.2, lake) * (0.5 + streak));
-    foam = saturate(foam);
+    // A plunge (`rivers::terrace`): water in the air. Strands falling at their own speeds,
+    // thick down the middle, parting into threads and gaps towards the edges
+    // (the slope is taken over some 20 m of course: a 40 m plunge reads about 2)
+    let plunge = smoothstep(1.1, 1.6, slope);
+    // (they sway as they fall, and come down in pulses: straight, steady strands were a
+    // picket fence)
+    let sway = x + 0.22 * sin(p.y * 0.31 + t * 1.3) + 0.3 * (value_noise(vec2<f32>(p.y * 0.12 + t * 0.9, 3.0)) - 0.5);
+    // (gouts a few times longer than wide, not stripes the height of the fall)
+    let strand = value_noise(vec2<f32>(sway * 1.6, (p.y + t * 9.0) * 0.3)) * 0.4
+        + value_noise(vec2<f32>(sway * 4.5, (p.y + t * 13.0) * 1.1)) * 0.35
+        + value_noise(vec2<f32>(sway * 11.0, (p.y + t * 16.0) * 2.4)) * 0.25;
+    let part = 0.18 + 0.5 * abs(across) * abs(across);
+    let curtain = smoothstep(part, part + 0.3, strand);
+    foam = mix(saturate(foam), 0.82 + 0.18 * strand, plunge);
 
     // Clear water over a stony bed: deeper in the middle, red absorbed first
     // (a lake is deep: dark blue-green, its bed lost)
@@ -219,6 +259,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let body = mix(0.2, 0.93, saturate(depth / 0.9));
     let clear = max(mix(0.18, 0.6, fresnel), max(body, fresnel));
     var alpha = max(clear, foam * 0.9) * max(edge, falls);
+    alpha = mix(alpha, curtain * (1.0 - smoothstep(0.9, 1.0, abs(across))), plunge);
     // (streams vanish under the canopy from the air; the big rivers' water glints in their
     // gravel beds for kilometres, as from a plane)
     let big = smoothstep(5.0, 9.0, half_width);
@@ -230,7 +271,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let shallow_alpha = select(0.55, 0.0, measured >= 0.0);
     alpha = select(alpha, max(mix(shallow_alpha, 0.97, saturate(depth / 3.0)), clear * saturate(depth * 2.0)), lake);
     // A river's edge too, where its depth is known
-    alpha = select(alpha, alpha * saturate(depth * 4.0), !lake && measured >= 0.0);
+    // (not a fall: it hangs a hand's breadth off its rock)
+    alpha = select(alpha, alpha * mix(saturate(depth * 4.0), 1.0, plunge), !lake && measured >= 0.0);
 
     var out: FragmentOutput;
     colour = select(min(colour, vec3<f32>(4000.0)), vec3<f32>(0.0), colour != colour);

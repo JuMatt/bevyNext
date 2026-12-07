@@ -602,7 +602,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // (a lap behind the reef, surf where a pass lets the swell in: `Dem::surf`)
     let surf = 0.22 + 0.78 * reef_open;
     let density = saturate((max(coming, afloat) * (0.75 + 0.5 * streaks) + crest) * surf * exp(-max(off, 0.0) * (1.0 - surf) / 2.0));
-    let shore = mix(density, foam_lace(density, min(walls, walls_fine * 1.7)) * (0.8 + 0.2 * tear) * mix(scraps, 1.0, smoothstep(0.25, 0.6, density)), lace_near);
+    // (thin foam in the small cells only: in the large ones it was a net of long veins)
+    let shore = mix(density, foam_lace(density, mix(walls_fine * 1.7, min(walls, walls_fine * 1.7), smoothstep(0.3, 0.7, density))) * (0.8 + 0.2 * tear) * mix(scraps, 1.0, smoothstep(0.25, 0.6, density)), lace_near);
     foam = saturate(foam + shore);
     // Whitecaps where the wind sea's crests pinch, sparse out at sea
     foam = saturate(foam + smoothstep(0.5, 0.9, compression) * 0.6 * scale);
