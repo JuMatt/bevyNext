@@ -509,7 +509,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         albedo = mix(albedo, vec3<f32>(0.03, 0.03, 0.033), basalt * fine * 0.8);
         // (black sand has its pale grains too: shell, and the green of olivine)
         albedo = mix(albedo, mix(vec3<f32>(0.3, 0.33, 0.2), vec3<f32>(0.86, 0.84, 0.78), max(white, step(0.99, max(g0.x, g1.x)))), shell * fine * 0.8);
-        slope += tilt * 0.7 * fine;
+        // (a little: under a low sun in front of the camera a strong tilt per pixel turned the
+        // beach into a carpet's pile, each grain a dark or bright dash)
+        slope += tilt * 0.2 * fine;
         // Facets: grains whose flat side happens to mirror the sun
         let facet = mix(step(0.5, g0.x) * step(g0.x, 0.535), step(0.5, g1.x) * step(g1.x, 0.535), blend) * glitter;
         slope = mix(slope, tilt * 2.2, facet);
