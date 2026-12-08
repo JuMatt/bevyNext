@@ -1,0 +1,1251 @@
+
+===== PAGE 1 =====
+Trade Wind — The Tern and the Canoe:
+Journey Design
+Dec 7, 2026 ·
+Julien
+1. The game on one page
+You are a white tern leading a lost voyaging canoe to land, about a thousand years ago.
+The game is a wordless journey of about three and a half hours in six chapters: open sea, a
+low island, Moorea, the channel, Tahiti and Tahiti Iti.
+Four rules decide what goes in the game:
+The air is the level. Every chapter is one problem: get there with the lift you can find.
+One goal, always in sight. The cloud tower is on the horizon within the first fifteen
+minutes and stays the goal until the summit.
+Everyone here crossed an ocean to raise their young. The tern, the families on the
+canoe and the humpback mother share one story.
+Player A white tern, alone after a storm
+Companion A double-hulled voyaging canoe that steers by her
+flight
+Goal The tower of cloud that marks the high island, in
+sight from the first chapter
+Length About 3 hours 20 minutes: two short sea chapters,
+four island chapters of 35 to 45 minutes, and an 8-
+minute epilogue
+Verbs Soar and surf, call, ask the wind
+Resource Height. Gliding is free; flapping costs stamina
+Failure None. Running out of stamina costs time, never
+progress
+Words None after the title screen
+World The real islands at 1:1 as forest, reef and cloud, with
+no modern buildings
+After the credits Free flight over the whole map
+1 / 30
+
+===== PAGE 2 =====
+Nothing invented. Every animal, place and practice is real for these islands.
+This doc replaces the gameplay sections of the technical design document (energy,
+foraging, challenges). The engine, terrain and rendering plans there still stand.
+2. Premise and theme
+A storm blows a white tern far from her colony. At dawn she finds a voyaging canoe that is
+just as lost, and from then on each needs the other to find land.
+The pairing is real, which is why it holds the game together:
+Theme. Everyone in the game has crossed an ocean to raise their young. The tern needs a
+branch, the families on the canoe need a valley, and the humpback mother needs a quiet
+reef. Nobody says so; the player sees it.
+Real fact What it gives the game
+Pacific wayfinders counted the white tern
+among their two most reliable signs of land.
+It ranges nearly 200 km out to sea by day
+and sleeps ashore (Science Learning Hub)
+The canoe following the bird is navigation,
+not fantasy
+In the morning the birds fly out from land; in
+the evening they fly back, and a canoe can
+follow them in
+The rule of every chapter: at dusk, your
+flight points home
+Wayfinders also read clouds piled over
+islands, drifting vegetation and changed
+swell
+The goal (a cloud tower) and the smaller
+signs you find for the crew
+The Society Islands were first settled about
+AD 1025 to 1120, from an analysis of 1,434
+radiocarbon dates (Wilmshurst et al., PNAS)
+The setting: islands with no towns or roads,
+which is what the engine already draws
+The white tern builds no nest. It balances a
+single egg on a bare branch (NZ Birds
+Online)
+The ending needs one tree and one branch
+It feeds by dipping at the surface without
+going under
+Fish are caught at the surface, so there is no
+underwater world to build
+Humpbacks come to these islands from July
+to November to breed and raise calves
+(Tahiti Tourisme)
+The season of the story, and its third
+traveller
+2 / 30
+
+===== PAGE 3 =====
+The tern. Pure white, with a black eye and bill. The camera stays behind her for the whole
+game, and she is never named on screen.
+The canoe. Double-hulled, two sails, about ten people. The tern can fly as close as she
+likes and can land on it, on four perches: the masthead, the two spar tips and the prow.
+The crew are built for the closest views that allows: about 3 m during a fast pass and about
+8 m from the masthead. They have simple faces, no facial animation and no speech. One
+figure stands at the steering paddle in every scene: the navigator.
+The season. Southern winter, with whales at the reefs. In the game the wind always blows
+along the route, toward the goal (section 4).
+The islands. Tahiti, Moorea, Tetiaroa and Maiao at real scale: forest to the shoreline, reef
+and cloud. The forest already running in the engine stands in for the forest of a thousand
+years ago. Period-exact plant life is not a goal.
+3. Core gameplay
+The player has one resource, height, and very few buttons. Most of what the bird does
+comes from where the player flies it.
+Verb Input What it does How it grows
+Soar and
+surf
+Stick to bank and pitch;
+one trigger to flap, one
+to tuck and dive
+Gliding is free and
+flapping drains stamina.
+Rising air gives height,
+and surfing the swell
+gives speed
+Each chapter adds one
+kind of air to read
+Call One button The flock regroups on
+you and answers. Near
+the canoe, the crew
+looks up and turns
+toward you
+The answer grows with
+the flock, from 0 to 12
+birds
+Ask the
+wind
+Hold the look button The wind thickens for a
+few seconds and shows
+the way
+It is taken away in the
+squall and inside cloud
+Catch No button: fly through a
+burst of fish
+A fish, a chime, and
+stamina
+Flock-mates lead you to
+fish; a frigatebird may
+chase you for the catch
+Join No button: pass within
+about 30 m of a wild
+white bird
+It falls in behind you The flock grows to 12
+3 / 30
+
+===== PAGE 4 =====
+Height is the resource. Every chapter asks the same question in a new place: can you get
+from here to there with the lift you can find? Height buys distance, speed and safety.
+Stamina buys height when there is no lift, and a full bar lasts about 25 seconds of flapping.
+No fail state. With stamina gone the tern can only glide. She drifts down to the nearest
+perch, or low over the water, until it returns. The cost is time and lost height, never a
+restart.
+One chapter is one day.
+Dusk is the hinge of every chapter. Whatever the day held, flying for land at dusk is what
+moves the canoe.
+4. Flight: the wind, the swell and lift
+Flying has to be fun for ten minutes with nothing to do. The first build of chapters 1 and 2
+was not, and this section is the fix. Test it in a five-minute loop of open sea and one ridge
+before changing any chapter.
+What went wrong in the first build.
+The sea asked nothing of the player. Between 2 and 17 m above open water the lift
+cancelled the sink exactly, and a constant push held about 80 km/h. The bird flew
+straight for ever with no input.
+Nothing was near the bird. Speed is felt from things rushing past close by. At 50 m
+over flat water nothing does, and a 50° field of view made it worse.
+Verb Input What it does How it grows
+Perch One button near a
+branch, ledge or the
+canoe
+Rest, save, wait for dusk More perches appear as
+you reach land
+￼
+the loop of one day · 6 steps
+4 / 30
+
+===== PAGE 5 =====
+Events were minutes apart. The design gave the journey its beats and left the
+second-to-second flying empty.
+What Journey's dunes teach.
+One wind, and it blows along the route. In every chapter the wind blows toward that
+chapter's goal. The real trade-wind direction is ignored. Ghost of Tsushima's wind was
+built on the same priority,
+"Volume Over Accuracy" (Rockenbeck, GDC 2021).
+One value that everything reads. A direction and a strength, plus noise. Spray,
+streaks on the water, the canopy, the canoe's sails and the clouds all move with it.
+Their model was a vector, noise and moving swirls, shown with about 100,000 particles
+on a PS4.
+What it gives the player. A tailwind toward the goal, a swell that runs the same way,
+and ridge lift on the slopes that face the player.
+Asking the wind. Holding the look button thickens the wind for a few seconds: more
+spray, denser streaks, louder.
+Unasked. After a minute off course, a stronger gust crosses the player's path.
+Taken away. In the squall the wind turns against the player. Inside cloud only its tone is
+left.
+The reading rule. Things rising mean lift. Things streaking sideways mean the way.
+Lesson In Journey Here
+The fun part is a corridor The levels are straight halls,
+which one critic compares to
+"an amusement park ride"
+(Terrell, Game Developer)
+The wind and the swell run
+along the route, so the sea is
+a track and not a void
+Speed comes after
+slowness
+Movement is slow at first and
+only later reaches "exuberant
+speed" (Gordon, The Ringer)
+The prologue is heavy, costly
+flapping. The first swell is
+the release
+Movement, picture and
+sound are one thing
+Sight and sound work with
+movement, and in the fast
+descent the camera swings
+side-on (Magrino,
+GamesRadar)
+Camera, field of view, wind
+noise and music all follow
+speed
+You are not alone in it Creatures fly beside the player
+and urge them down the slope
+(same article)
+The flock surfs the crests
+with you
+5 / 30
+
+===== PAGE 6 =====
+Tech notes from the Ghost of Tsushima wind talk. The deck is mostly videos and
+diagrams, so this is everything its text states, with what each point means for this engine.
+Swell surfing. The swell is the sea's dunes. All values are starting points.
+Their
+system
+What the slides say Use here
+Wind
+model
+A vector, plus noise, plus "vorticles"
+,
+plus displacement
+One wind value per chapter. A
+scrolling noise texture for gusts. A
+few moving swirl points near the bird.
+Displacement is the bird's own wake
+in spray and canopy when it flies low
+Particles Emitted, updated and drawn entirely
+on the GPU. About 100,000 of them.
+Written in an expression language
+that compiles to shader code, with
+new extensions that read the wind
+and the terrain
+bevy_
+hanabi is built the same way.
+Give its effects the wind as a
+property, and add a height lookup so
+spray hugs the swell and leaves
+follow slopes
+Vorticles Their own compute passes, read by
+the smoke and leaf particle passes
+Swirls make particles curl and not fly
+in straight lines. Place them behind
+wave crests, behind the canoe and in
+the lee of ridges
+Grass A compute pass turns a terrain
+height map and a grass-kind map into
+a list of blades. A second pass
+finalises it, and one indirect draw
+renders it. It also writes a grass
+height map
+The same pattern suits meadows
+where the bird lands. For the forest
+seen from the air, bending the
+canopy in the vertex shader by the
+wind value is enough
+Cloth Verlet integration with gravity, wind,
+inertia and damping, in a compute
+shader. Up to 1,152 joints. No full
+matrix solve. One slide just says
+"NaN"
+The canoe's two sails: a small Verlet
+grid driven by the same wind value.
+Clamp the time step so it cannot
+blow up
+Priority Quantity of motion over physical
+correctness
+Many cheap things moving with one
+wind will read better than one
+correct simulation
+Platform PS4 Whether the M2 Pro holds 100,000
+particles at 30 fps is untested
+6 / 30
+
+===== PAGE 7 =====
+Height slowly costs speed. Above 20 m there is no free push. A level glide gently loses
+speed, so energy comes only from the swell, from lift, and from height spent in a dive.
+That pulls the player down to the surface, where speed is felt.
+Something every few seconds.
+Flying fish burst from the wave face ahead of a fast bird. Flying through them catches
+one.
+Wild white birds join when the player passes within about 30 m.
+Foam lines on the water and rows of small cloud mark the fastest line. There is lift
+under the cloud row.
+The canoe gives a short lift off its sails, and its bow wave is a crest like any other.
+Lift over land and weather.
+Part Start value
+The swell 2 to 3 m high, 150 m from crest to crest, moving
+with the wind at about 45 km/h
+Surf zone Within 8 m of the water
+Down a face Adds speed, as any dive does
+Over a crest Crossing within 3 m of it gives a kick upward and
+about 20 km/h
+The chain Each clean crest in a row raises the top speed, from
+100 up to 160 km/h. Three in a row opens a layer of
+music
+Breaking the chain Climbing above 20 m, or four seconds without a
+crest
+Wingtip Touching the water with a wingtip throws spray
+and tightens the turn
+A mistake Hitting the water costs speed and the chain, and
+nothing else
+Lift Where it is How the player reads it First
+used
+Bird-marked lift Over feeding grounds and
+under small cumulus
+Other birds circling Chapter
+2
+7 / 30
+
+===== PAGE 8 =====
+How it is built. One wind value per chapter. Ridge lift is baked from the height map as
+wind speed times the slope facing the wind. The swell is one dominant wave train laid over
+the existing ocean, so the kick at a crest is computed from the wave's phase under the
+bird. Thermals and the gust front are placed volumes. Nothing is simulated at runtime.
+Speed is a feeling. The bird flies as fast as is fun: 70 km/h, 130, or more. No number is ever
+shown. The player reads speed from wind noise, a wider field of view, the camera
+dropping back, the wings tucking in, and spray. A dive turns height into speed and a pull-
+up turns most of it back into height.
+Other starting numbers.
+Lift Where it is How the player reads it First
+used
+Ridge lift Slopes that face the wind Canopy rippling uphill; cloud
+streaming off the crest
+Chapter
+3
+Thermals Sunlit slopes and valley
+heads from mid-morning
+Flat-based cumulus above;
+flock-mates circling
+Chapter
+3
+Gust front Ahead of a squall line The dark wall and whitecaps:
+strong, rough lift, then sink
+and rain
+Chapter
+4
+Valley wind and
+cloud base
+Up valleys by day,
+strongest just under the
+cloud
+Waterfall spray blowing
+upward; mist drawn up the
+slope
+Chapter
+5
+Quantity Start value
+Level glide 70 km/h
+Fast glide, spending height 130 km/h
+Full dive 200 km/h or more
+Slowest flight 30 km/h, flaring into the wind
+Glide ratio at 70 km/h 14 to 1, about 1.4 m/s of sink
+Flapping climb 3 m/s, costing 4 stamina per second
+Stamina 100, so 25 seconds of flapping and about 75 m of
+climb
+Recovery per second 1 gliding, 3 in lift or in a surf chain, 10 perched; a fish
+gives 40 at once
+8 / 30
+
+===== PAGE 9 =====
+What the numbers mean on the map. A still-air glide from 300 m covers 4.2 km. The
+channel between Moorea and Tahiti is about 17 km wide. Crossing it in one glide needs
+about 1,200 m of height, which is the height of Moorea's highest ridge. So the crossing is a
+real decision: climb the island first, or leave low and surf across.
+5. The flock and the canoe
+The flock is how progress shows, and the canoe is why the journey matters. Neither can
+be lost through player error, and neither ever makes the player wait.
+Flying close to the canoe. The bird is free to go anywhere, so the canoe is built for it:
+Landing. Four perches: the masthead, the two spar tips and the prow. Pressing perch
+near the canoe takes you to the nearest. The deck is not a perch.
+Quantity Start value
+Lift strength Ridge up to 4 m/s; thermals 2 to 5 m/s
+Rain Adds 30% to sink
+The flock The canoe
+What it is for Shows progress without a
+number. Makes the air readable
+Gives the flight a purpose and a
+place to rest
+How it answers
+the call
+The flock regroups on you and
+answers. Wild white birds join
+when you pass within about 30 m,
+with no button
+The crew looks up; the navigator
+raises an arm and turns toward you
+What it does
+unasked
+Surfs the crests beside you.
+Circles in the strongest lift within
+400 m. Peels off toward fish
+Sails a set course for the chapter,
+at a speed matched to your
+progress
+Size 0, then 3, 8 and 12 by the start of
+chapter 4. None after the squall.
+12 again at the summit
+About ten people on two hulls
+Can the player
+lose it?
+No. The squall takes the flock by
+script and the summit gives it
+back
+No. It cannot sink or be led astray
+Build cost Twelve copies of the bird on
+simple flocking rules
+One hero model, one shared rig,
+about a dozen looping animations
+9 / 30
+
+===== PAGE 10 =====
+Fast passes. At cruise speed a pass along the hull lasts under a second, with the
+camera about 3 m behind and above the bird.
+Hovering. Slow right down beside the deck and the bird flares into a hover 2 to 3 m up,
+looking down on heads and shoulders. This is the closest sustained view in the game.
+Reactions. Heads turn on a close pass. If you circle something in the water, a drifting
+coconut or a log, the crew steers for it and hauls it in.
+Never an escort mission. The canoe keeps up by itself and is never further than a
+minute's flight from where the chapter needs it. At the two reef passes, a bad line from
+the player makes it stop and wait for a better one. It is never wrecked.
+Resting on the canoe. Perching on it refills stamina, saves the game and offers one
+choice: wait here until dusk.
+6. The journey at a glance
+The journey runs west to east: open sea, Maiao, Moorea, the channel, Tahiti's summit, and
+the reef pass at the far end of Tahiti Iti. It takes about 3 hours 20 minutes. The wind blows
+along the route the whole way, until the squall.
+￼
+The orange line is flown and the dashed line is sailed at night. The terrain is the four-island
+height map from the current build.
+10 / 30
+
+===== PAGE 11 =====
+The shape is borrowed from Journey: a steady rise, one hard fall, and a release that climbs
+higher than anything before it.
+￼
+emotional arc · 6 chapters and the epilogue
+Chapter Place Sky New skill Ends when Minutes
+Prologue Open sea at night Storm, then
+grey dawn
+Glide and flap You reach the
+mast
+3
+1. The Empty
+Sea
+Open ocean west
+of Maiao
+Grey dawn
+clearing to blue
+Surfing the swell,
+catching fish,
+asking the wind
+The cloud tower
+appears
+10
+2. The Bird Pile A feeding ground,
+then Maiao
+Bright trade-
+wind day
+Gathering the
+flock, bird-marked
+lift
+The flock surfs
+with you to the
+low island at dusk
+15
+3. The Green
+Island
+Moorea: Opunohu
+Bay, Mount Rotui,
+the high ridge
+Clear morning,
+cumulus by
+noon
+Ridge lift, thermals,
+leading the canoe
+through a pass
+From the high
+ridge you see
+Tahiti across the
+channel
+45
+4. The Crossing The channel Calm, then a
+squall; it ends in
+the dark
+Storm flying You make landfall
+on Tahiti, alone
+35
+5. The Mountain
+That Makes the
+Clouds
+Tahiti: a west-
+coast valley up to
+Orohena
+Inside the
+cloud, then
+above it
+Valley wind, flying
+blind in cloud
+You perch on the
+summit, the flock
+returns, and you
+spot the sail
+45
+6. The Pass Tahiti Iti: the Te
+Pari cliffs to the
+pass at Teahupoo
+Golden
+afternoon to
+dusk
+Everything at once The canoe is
+through the reef
+and you choose
+your branch
+40
+Epilogue The branch Many days and
+nights
+Look and call only Credits 8
+11 / 30
+
+===== PAGE 12 =====
+Where the time goes. The two sea chapters are short on purpose. They are a surf run, and
+Moorea's ridges arrive inside the first half hour. The four island chapters carry the length.
+The long legs, such as the 75 km from Maiao to Moorea, are sailed at night while the bird
+sleeps on the mast.
+Length follows fun. Nothing is stretched to reach a running time. A chapter lasts as long
+as its flying stays good.
+Tetiaroa is not on the route. The atoll north of Tahiti is the reward after the credits: the
+seabird island, open in free flight.
+7. Chapter 1: The Empty Sea
+The first chapter is ten minutes long and has one job: make surfing the swell feel good.
+Prologue (3 minutes). A black screen, wind and rain. Lightning shows a white bird
+tumbling over black water, three times, each flash closer. Then a grey dawn with no land
+and almost no stamina, so the player learns at once that flapping is heavy and costs. A sail
+stands on the horizon. Reaching the mast and perching brings up the title.
+What the player sees. A grey-blue sea under a low sky that slowly opens. Long swells
+march away downwind, and spray streams off every crest in the same direction. The
+canoe is the only upright thing in the world: two pale sails, small, always somewhere
+behind. Colour returns through the chapter, from grey to slate to deep blue.
+Beats.
+1. Leave the mast. Glide, bank, flap. (2 min)
+2. The first swell. Dive down its face and pop over the crest: speed for nothing. After
+three crests in a row the music opens. (3 min)
+3. Flying fish burst from the wave face ahead. Fly through them and take the first fish. (2
+min)
+4. Ask the wind. Hold the look button: the spray thickens and streaks away down the
+swell. A line of foam leads the same way. (1 min)
+5. The cloud tower. At the end of the foam line the haze lifts, and a tower of cloud stands
+ahead, too still to be weather. The camera rises to hold it and the theme is heard for
+the first time. Dusk falls on the surf back to the mast. (2 min)
+Teaches. Glide and flap, surfing, catching fish, asking the wind, perching.
+Gate. None. The chapter ends at the cloud tower.
+Sound. Wind and water only, until the third crest in a row.
+12 / 30
+
+===== PAGE 13 =====
+8. Chapter 2: The Bird Pile
+In fifteen minutes the player gains company and makes the first landfall.
+What the player sees. A trade-wind morning: hard blue sky, rows of small cumulus,
+whitecaps. On the horizon, a smudge that becomes hundreds of birds wheeling over
+water that boils silver. Dark backs of tuna cut through the bait fish. Flying fish scatter.
+Boobies fold their wings and drop like spears, and a frigatebird hangs black above it all. By
+evening there is land: a low wooded hill behind a ring of pale green water and a white line
+of surf.
+Beats.
+1. Dawn. A row of small clouds runs downwind with lift under it. Surf and climb along it
+toward a smudge of birds. (3 min)
+2. Inside the bird pile. Fish burst everywhere, and flying through a burst takes one. (3
+min)
+3. Company. Pass close to a white bird and it falls in behind you. Three join, and they surf
+the crests with you. (2 min)
+4. The frigatebird. It chases you for your catch. Dive and jink to shake it, or lose the fish.
+Nothing worse happens. (2 min)
+5. The run to land. The whole pile lifts and streams downwind. Surf the swell with the
+flock, the canoe behind, to Maiao at dusk. The surf on its reef is the last crest. (5 min)
+Teaches. Gathering the flock, bird-marked lift, the escape dive.
+Gate. The run to land starts once three birds have joined.
+Why nobody stays. The island is small and low. From its one hill, a line of sharp peaks
+shows downwind under the cloud tower.
+True to the place. Tahitian bonito fishermen found fish by watching the flocks, with the
+red-footed booby as the bird to follow (Anderson, Tahitian Bonito Fishing).
+9. Chapter 3: The Green Island
+Moorea is the chapter of plenty. The player learns to climb on rising air, and the game
+shows what the engine can do.
+What the player sees. Dawn after a night's sail: black teeth of rock turning pink, then
+green, the first green after two chapters of blue. Two deep bays cut into the north coast
+with a mountain standing between them. Inside the reef the water is clear over white
+sand, with the dark shapes of rays and small sharks moving across it. Forest runs from the
+shore to the foot of the cliffs. By noon, cloud is building on the peaks.
+13 / 30
+
+===== PAGE 14 =====
+Beats.
+1. Dawn approach from the north-west. The flock wakes and lifts off the mast. (4 min)
+2. The pass into Opunohu Bay. Fly ahead of the canoe down the dark-blue channel
+between the breakers, and it follows your line. This is an easy rehearsal of the finale. (5
+min)
+3. The bay. Spinner dolphins, rays over the sand, and the first landing in forest, on a
+branch above the water. (6 min)
+4. Ridge lift. The wind strikes Mount Rotui. The canopy ripples uphill and flock-mates
+hang in the air above the slope. Climb the windward face without a wingbeat. (8 min)
+5. Thermals. Late in the morning cumulus forms over the valley head. Circle up under it.
+Five more birds join on the way. (7 min)
+6. The high ridge. From the crest the channel opens below, and beyond it stands Tahiti:
+huge, dark, its top lost in the cloud tower you have chased since the first day. (5 min)
+7. Humpbacks in the channel. A mother and calf lie at the reef edge. Dive to them, and
+she breaches as you pass. Whale song carries faintly under the surf. (5 min)
+8. Dusk. The crew camps on the beach, with fires. You roost above them, and four more
+white birds settle on the branch. (5 min)
+Teaches. Ridge lift, thermals, and leading the canoe through a pass.
+Gate. The high ridge, at about 1,200 m. It cannot be reached by flapping.
+Why they sail on. The cloud island is now in plain sight, and at dawn the canoe makes for
+it. Moorea is settled later, in the epilogue.
+10. Chapter 4: The Crossing
+The game takes everything away: the flock, the canoe, the light, and finally the music.
+What the player sees. A bright, calm morning that is too still. A dark wall stands on the
+northern horizon with a white line at its foot. Then the wind swings round and rain comes
+down like a curtain. The sea turns grey-green and streaked with foam, and the world
+shrinks to a few hundred metres. The canoe's sails come down to one small triangle.
+Lightning shows it once, twice, three times, further off each time. After that there are
+only waves, and the sound of surf somewhere ahead in the dark.
+Beats.
+1. Departure with the full flock of twelve and dolphins at the bow. The best flying so far.
+(6 min)
+2. The squall line. The wind backs to the north, and the gust front throws you upward.
+One minute of the strongest lift in the game. (4 min)
+14 / 30
+
+===== PAGE 15 =====
+3. The wall hits. Rain adds sink and gusts shove you sideways. The flock peels away one
+bird at a time, calling. Your call still works, but nothing answers. (7 min)
+4. Losing the canoe. Three lightning flashes show the sail, each one further off. (4 min)
+5. Alone. Stay low in the troughs, where the wind is weaker. A drifting tree trunk gives
+one short rest. (7 min)
+6. Night. Surf, then a black cliff. Land on a ledge. Rain, and no music. (7 min)
+Teaches. Storm flying: stay low, use the shelter of the waves, rest when you can.
+Gate. None. If stamina runs out, the wind carries the bird east and the chapter is only
+longer and lower.
+The rule for this chapter. Nothing the player does can keep the flock or the canoe. The
+loss must read as weather, never as a failed task. So there is no prompt, no objective and
+no way to try harder.
+11. Chapter 5: The Mountain That Makes the Clouds
+Alone on the big island, the player climbs through the cloud and comes out above it.
+What the player sees. A grey, dripping dawn on an empty shore. A river mouth, and a
+valley running inland between walls that vanish into cloud. Tree ferns, wet black rock, and
+waterfalls like white threads on every wall. Inside the cloud there is only white, the shapes
+of trees passing close, and a brighter patch overhead. Then the break-through: hard light,
+a floor of cloud to every horizon, a few dark summits standing out of it like islands, and far
+to the west the teeth of Moorea.
+Beats.
+1. Dawn on the ledge. Call, and only the echo comes back. (3 min)
+2. The valley mouth. Follow the river inland as the sun warms the slopes and the valley
+wind begins. (6 min)
+3. Forest birds answer your call but do not follow. This is their home. (4 min)
+4. The amphitheatre of waterfalls. Spray blowing upward marks the lift. Spiral up the
+wall. (8 min)
+5. Into the cloud. Fly toward the brightest patch. The wind's tone rises where the air
+rises. Trees loom and pass. (8 min)
+6. Above the cloud. Silence, then the theme, complete for the first time. (4 min)
+7. The summit ridge of Orohena. Perch on the highest rock in the game. One by one,
+white specks rise through the cloud: the flock, blown here too. Call, and they answer.
+(7 min)
+15 / 30
+
+===== PAGE 16 =====
+8. A glint far to the south-east. A sail, close under the cliffs at the end of the island. (5
+min)
+Teaches. Valley wind, and flying in cloud by light and sound.
+Gate. The summit perch.
+Why it works. The chapter starts as low as the game goes and ends as high as it goes, in
+height and in feeling. The player earns the view with nothing but the skills of the first
+three chapters.
+12. Chapter 6: The Pass
+The last chapter is the reward: the fastest flying in the game, then one careful job.
+What the player sees. Late-afternoon gold. A long ridge runs south-east, dropping out of
+the cloud into clear air. Beyond the narrow neck of land rises Tahiti Iti, a second, smaller
+mountain, green and trackless. On its far side the cliffs of Te Pari fall straight into the sea,
+with waterfalls dropping into the surf. A canoe with a torn sail lies close under them. West
+of the cliffs the reef begins again, and at its gap a wave stands up hollow and blue and
+breaks along the coral. Inside is a lagoon like a mirror, a valley mouth, and the sun going
+down.
+Beats.
+1. The dive off the summit with the whole flock, down a canyon in the cloud. The fastest
+the bird ever flies. (6 min)
+2. The long ridge to Tahiti Iti. Ridge lift carries you for kilometres without a wingbeat. (7
+min)
+3. Te Pari. Find the canoe under the cliffs and circle the mast. The navigator stands up. (5
+min)
+4. Lead them west along the cliffs, clear of the swell rebounding off the rock. They steer
+for you, and a call tightens their line. (7 min)
+5. The pass at Teahupoo. The wave breaks beside the channel. Find the dark-blue water
+and fly the line at mast height. The canoe comes through behind you. (7 min)
+6. The lagoon at sunset. The canoe grounds at the valley mouth. (3 min)
+7. The tree. Choose a bare branch on the slope above them and perch. One of the flock
+lands beside you. (5 min)
+Teaches. Nothing new. It uses everything.
+Gate. The canoe through the pass. A bad line makes it wait outside for the next set of
+waves. It is never wrecked.
+16 / 30
+
+===== PAGE 17 =====
+True to the place. The pass is real: Passe Havae, where the reef drops into deep water
+beside the wave at Teahupoo (National Geographic). Te Pari means "the cliffs"
+, a seven-
+mile coast with no road (National Geographic Traveller).
+13. Epilogue and free flight
+The epilogue is eight minutes on one branch while a thousand years go by. The player can
+only look around and call.
+1. The egg. One egg sits on the bare branch. Day and night pass with each slow turn of
+the camera.
+2. The valley changes. Each time the player looks back at the valley, it has moved on: the
+canoe hauled up the beach, then houses, then planted terraces, then a stone platform
+rising course by course, then more canoes in the lagoon.
+3. The chick. It hatches, grows, and one morning lets go of the branch. For thirty
+seconds the player flies as the chick: its first glide, out over the lagoon.
+4. The years blur. The forest grows back over the platform. A last slow turn shows the
+stones under the trees as they stand today, and a white bird on the same branch.
+Credits.
+The stone platform is the only temple in the game, and it is the payoff of the whole story: it
+is what the people built in the place the bird led them to.
+After the credits: free flight.
+All four islands are open, including Tetiaroa and its seabird colonies.
+The player picks any of the six skies from the chapters, storm included.
+The flock stays. Every perch works.
+A photo mode, and the signs not yet found: about thirty real sights, such as a whale, a
+waterfall, a reef pass and each summit.
+The nest loop from the earlier design (fish for a chick through a season) can follow as an
+update. It is not needed for release.
+14. Encounters
+The game has fourteen kinds of encounter, and each has one job. Nothing is there as
+decoration.
+17 / 30
+
+===== PAGE 18 =====
+Encounter Chapters Its job What to build Size
+The canoe and
+crew
+All Companion and
+purpose
+Hero model, one
+shared rig, about 12
+loops, two cloth sails
+Large
+The wind made
+visible
+All Shows the way and
+makes speed felt
+Spray particles,
+streaks on the water,
+canopy and sails
+moving together
+Medium
+The swell 1, 2, 4 The surface to surf One dominant wave
+train over the existing
+ocean, with the crest
+kick
+Medium
+Foam lines and
+cloud rows
+1, 2, 4 A track to follow at
+sea
+Streaks in the water
+shader; a row of small
+cumulus with lift under
+it
+Small
+The flock 2 to 6 Progress; marks lift;
+surfs with you
+The player's bird,
+twelve times, on
+flocking rules
+Small
+The bird pile 2 First food, first
+company, first
+spectacle
+Two more seabirds on
+the player's rig. Fish as
+surface effects only:
+splashes, flashes, dark
+backs
+Medium
+Flying fish 1, 2 Something to hit
+every few seconds;
+food
+Small schools bursting
+from wave faces
+Small
+Frigatebird 2 The only antagonist: it
+steals fish
+One model and a chase
+behaviour
+Medium
+Dolphins 2, 3, 4 Life at the surface;
+they mark the pass
+One model, two loops Medium
+Rays and reef
+sharks
+3 Life in the lagoon,
+seen from above
+Dark shapes moving
+under the water
+surface
+Small
+Humpback and
+calf
+3 The third traveller; the
+biggest single
+moment
+One model at two
+sizes; breach, blow and
+fluke; a large splash
+Large
+18 / 30
+
+===== PAGE 19 =====
+Anything not in this table is out of the game: no land mammals, no underwater scenes, no
+enemies, no ruins to explore.
+15. Art direction
+The game is photoreal, so the art direction is a light script: each chapter is one day with
+one sky, and the mood comes from real light and real air.
+Encounter Chapters Its job What to build Size
+Forest birds 5 Company that stays
+behind
+Calls and small distant
+shapes
+Small
+Waterfalls 3, 5, 6 Landmarks; their
+spray marks lift
+One effect at several
+scales
+Medium
+The stone
+platform and
+houses
+Epilogue The payoff A small kit of stones,
+thatch and terraces
+Medium
+Chapter Time of day Sky and air Colours The one image to
+get right
+1. The
+Empty Sea
+Dawn to
+dusk
+Low grey
+overcast
+breaking to haze,
+then clear
+Grey, slate, deep
+blue
+The cloud tower
+on the horizon, lit
+white above a grey
+sea
+2. The Bird
+Pile
+Morning to
+dusk
+Rows of trade
+cumulus; you can
+see 40 km
+Hard blue, white,
+silver, then
+turquoise at
+landfall
+The pile from a
+kilometre away: a
+column of white
+birds over a silver
+patch of sea
+3. The
+Green
+Island
+Dawn to
+dusk
+Clear, with
+cumulus on the
+peaks by noon
+Pink rock at dawn,
+deep green, clear
+lagoon
+From the high
+ridge: the channel,
+Tahiti, the cloud
+tower
+4. The
+Crossing
+Morning to
+night
+Squall: rain,
+lightning, 300 m
+of sight
+Grey-green, foam
+white, black
+The sail in a
+lightning flash, far
+away
+5. The
+Mountain
+Dawn to
+mid-
+afternoon
+Inside cloud, then
+clear above it
+Wet greens and
+black rock, then
+white and gold
+The moment of
+breaking through
+the cloud top
+19 / 30
+
+===== PAGE 20 =====
+What keeps it photoreal.
+Real sun. The sun sits where it would in the southern winter: in the northern sky,
+rising east-north-east and setting west-north-west. No coloured fill lights.
+Air does the mood. Haze, cloud, rain and exposure carry each chapter. There is no
+colour filter on top.
+Lift is marked by real things. Spray, mist, blown leaves and circling birds. Nothing
+glows.
+The interface never touches the world. No outlines, markers or icons over the scene.
+Camera.
+Chase camera. About 3 m behind and 1 m above the bird. The field of view is about 62°
+in a level glide and opens to about 90° at top speed.
+Skimming. Within 8 m of the water the camera drops to just above the bird's back and
+tilts up a little, so the surface rushes under the frame.
+Diving. The camera falls back to about 6 m.
+Three reveals. The camera leaves the bird for a few seconds at the cloud tower in
+chapter 1, at Tahiti from the ridge in chapter 3, and above the cloud in chapter 5. The
+player keeps control throughout.
+No cuts inside a chapter. Chapters change at night.
+The frame below is the current build, and it already sets the bar for the dusk of chapter 6.
+Chapter Time of day Sky and air Colours The one image to
+get right
+6. The Pass Late
+afternoon to
+dusk
+Clear, long
+shadows, haze in
+the valleys
+Gold, dark green,
+the blue face of
+the wave, a pink
+sky at the end
+The canoe coming
+through the pass
+beside the
+breaking wave
+20 / 30
+
+===== PAGE 21 =====
+￼
+The current build on 7 December 2026, with the debug readout painted out.
+16. Interface
+There is no permanent HUD. Everything the player needs is on the bird or in the world, and
+the little interface that exists appears once and fades.
+The player needs
+to know
+Where it is shown Optional aid, off by default
+Stamina On the bird: wingbeats slow and
+sound heavier
+A thin arc under the bird
+Speed Wind noise, field of view, camera
+distance, tucked wings, spray
+None. Never a number
+Where the lift is Things rising: spray blown upward,
+mist, circling birds
+Faint streaks in rising air within
+150 m
+Where to go Things streaking sideways: the
+wind always blows toward the
+goal. Holding the look button
+thickens it for a few seconds
+None
+The flock Count them None
+21 / 30
+
+===== PAGE 22 =====
+The speed and height readout in the current build stays as a debug overlay.
+Screens. The three mock-ups below are drawn over a frame from the current build.
+In flight. The frame with nothing on it, except in the moment shown: the ring of a call
+and a first-use prompt.
+Title. The game opens on live sea at dawn. The title in thin capitals, and three items:
+begin or continue, free flight (after the credits), options.
+Pause. The world dims. One arc runs from dawn on the left to dusk on the right, with
+the sun where the chapter's clock stands and six marks for the chapters. Chapters
+already reached can be replayed from their dawn.
+￼
+In flight, default. The ring is a call in progress and the prompt is a first use. A second later
+the screen is empty again.
+The player needs
+to know
+Where it is shown Optional aid, off by default
+The call A soft ring of disturbed air around
+the bird for half a second.
+Answers are heard from their
+direction
+Small ticks at the screen edge
+toward each answer
+What a button
+does
+First use only: one glyph and one
+word at the bottom centre, for
+three seconds
+Prompts always on
+Saving Perching None
+22 / 30
+
+===== PAGE 23 =====
+￼
+In flight with every aid on: the stamina arc under the bird, soft streaks where the air rises
+over the slope, and ticks at the screen edge toward the birds that answered.
+￼
+Title.
+23 / 30
+
+===== PAGE 24 =====
+￼
+Pause. The sun sits between chapters V and VI on the arc of the day.
+Chapter cards. At each dawn the chapter's Roman numeral and name show at the bottom
+left for four seconds. That is all the text in the game.
+Type. One sans-serif in a light weight, in capitals with wide spacing, white with a soft
+shadow, never taller than 4% of the screen.
+Controls.
+24 / 30
+
+===== PAGE 25 =====
+Accessibility.
+Each optional aid in the first table can be switched on separately.
+Flap can be a toggle, and the bird can level itself.
+The reef passes have a calm setting with longer gaps between waves.
+Sound cues have a visual twin, such as a caption for a call and its direction.
+Camera shake and the change in field of view can be reduced.
+Every control can be remapped, with a one-handed layout.
+17. Music and sound
+Music does the work an interface would otherwise do: it tells the player how the flight is
+going.
+Action Gamepad Keyboard and mouse
+Bank and pitch Left stick Mouse
+Look around Right stick Hold right button and move
+Flap, hold to climb Right trigger Space
+Tuck and dive Left trigger Shift
+Flare and brake B Ctrl
+Call, hold for a long call A E
+Perch X F
+Ask the wind, hold Y Q
+Photo mode D-pad up P
+Pause Menu Esc
+Layer Driven by Heard
+Wind Airspeed and bank Always
+Surf layer Clean crests in a row It opens at three crests and falls
+away when the chain breaks
+The theme, on one
+solo voice or flute
+Story beats First at the cloud tower,
+complete above the cloud, in
+full at the pass
+25 / 30
+
+===== PAGE 26 =====
+Amount. About 40 minutes of music, delivered as separate layers. The rest of the game is
+wind, water, rain, surf, the creak of the hulls and, in chapter 3, whale song under the surf.
+Who makes it. A composer is the one place where money is better spent than time.
+Polynesian instruments and voices belong in the score only if Polynesian musicians play
+and sing them.
+18. Scope and build order
+The engine and the islands exist. What remains is one flight model, one canoe, a dozen
+animals, two weather set-pieces and the music.
+Layer Driven by Heard
+The call The player's button, pitched to
+fit the harmony of the moment
+Whenever the player calls
+Flock voices Size of the flock In answer to each call, richer as
+the flock grows
+Lift tone Rate of climb without flapping A soft rising drone in lift. In
+cloud it is the main guide
+Pulse, on low drums Distance to the canoe Near the canoe. It stops when
+the canoe is lost
+Strings or choir The arc in section 6 At the three reveals and in the
+dive of chapter 6
+Silence Script The end of chapter 4 and the
+start of chapter 5
+Area Today Left to build
+Islands, forest,
+sea, sky
+Running in the current build
+at real scale
+Reef passes and lagoon life, cloud you
+can fly through, the squall
+The wind Not visible One wind value that spray, water
+streaks, canopy and sails all read;
+asking the wind
+The swell An ocean with nothing to surf One dominant wave train and the kick
+at each crest
+The bird Modelled, rigged and flying Surfing, energy that drains with
+height, the new camera; flare, hover
+and perch
+26 / 30
+
+===== PAGE 27 =====
+The first gate is the one that matters. The first build went straight to chapters 1 and 2
+without passing it, and they were boring to play. Phase 1 is now the swell, the wind and the
+camera from section 4, tested on a short stretch of sea and one ridge.
+Risks.
+Area Today Left to build
+The flock A first version Joining by flying close; surfing with
+the player
+The canoe A first version Cloth sails, crew loops, reactions
+Animals The bird pile, in a first version The other encounters in section 14
+Chapters 1 and 2, built once and found
+boring
+1 and 2 rebuilt short around surfing;
+then 3 to 6 and the epilogue
+Interface A debug readout Title, pause, prompts, options
+Music and sound Some sound About 40 minutes in layers, and the
+ambience
+￼
+build order · 5 phases, 5 gates
+Risk Why it matters What to do
+Flying is not fun without
+goals
+Every chapter rests on it,
+and the first build failed
+here
+Phase 1 tests nothing else:
+surfing, wind and camera in
+a five-minute loop
+Long empty stretches The open sea has no
+landmarks
+Two short sea chapters, the
+wind as a guide, and
+something to hit every few
+seconds
+27 / 30
+
+===== PAGE 28 =====
+19. Cultural care
+The story shows the first people reaching Tahiti. That is the history of living Tahitians, so a
+Polynesian adviser should see it before the canoe is built.
+Risk Why it matters What to do
+The squall annoys instead of
+moving
+It takes control away from
+the player
+No objectives in it, short
+hard sections, and tests
+with strangers
+The canoe looks cheap up
+close
+The bird can fly anywhere The perch rules in section 5;
+spend the character budget
+here
+Particles, cloud and storm
+cost too much on the M2 Pro
+100,000 wind particles is
+untested, and chapters 4
+and 5 are built on cloud and
+storm
+Measure particles in phase 1,
+and cloud and storm at the
+start of phase 3, at the
+target frame rate
+The story mishandles
+Tahitian history
+It is the origin story of living
+people
+Section 19
+A lot for one person to fill Solo project Chapters 1 to 3 make a
+complete demo; the gates
+decide the rest
+Subject What to ask
+The story itself Is a bird leading the first canoe a story Tahitians
+would welcome from an outsider?
+The canoe Are the hulls, the rig and the sails right for a
+voyaging canoe of these islands?
+The navigator and crew How they stand, watch and signal; dress and hair;
+who and what is aboard
+The stone platform May a marae be shown being built, and in ruin?
+Marae were political, cultural and ceremonial
+centres (Tahiti Tourisme)
+Names Chapter and place names in Tahitian, spelled
+correctly
+Music Who plays and sings (section 17)
+28 / 30
+
+===== PAGE 29 =====
+Limits the design already keeps. No ceremony is shown. No god, legend or ancestor is
+named or invented. Nobody speaks. The game shows an arrival and a building, and nothing
+else.
+Where to start. French Polynesia's culture and heritage service in Papeete, and one of the
+voyaging societies that sail these canoes today. The adviser is paid and credited.
+20. Open questions
+21. Sources
+Locating land, Science Learning Hub: land-finding birds and other signs used by
+Pacific wayfinders
+High-precision radiocarbon dating shows recent and rapid initial human colonization
+of East Polynesia, Wilmshurst, Hunt, Lipo and Anderson, PNAS: settlement of the
+Society Islands
+White tern, New Zealand Birds Online: the egg on a bare branch, feeding at the
+surface
+The whale season in The Islands of Tahiti, Tahiti Tourisme
+Sacred sites of The Islands of Tahiti, Tahiti Tourisme: what marae were
+Tahitian Bonito Fishing, Eugene Anderson, University of California: finding fish by the
+flocks
+Which bird? The build has a white-tailed tropicbird. The story is written for the white
+tern, because that is the bird navigators followed. Keeping the tropicbird costs
+nothing and changes one thing: the ending moves from a bare branch to a cliff ledge.
+The summit. The height map tops out at 1,836 m, and Orohena is really about 2,240 m.
+Chapter 5 ends on that summit, so it needs correcting.
+Surf numbers. Swell size, the kick at a crest and the top speed are guesses until the
+five-minute loop is played.
+Particles. Does the M2 Pro hold 100,000 wind particles at 30 fps?
+Release shape. All six chapters at once, or chapters 1 to 3 first as a demo?
+The squall. How long can the player be left with no goal before it stops working?
+Night. Is there any night flying, or does every night pass on a perch?
+People. Who is the adviser, and who is the composer?
+Windows. Which PC is the second test machine?
+Pictures. A frame from the build for each chapter's one image in section 15, as they
+come to exist.
+29 / 30
+
+===== PAGE 30 =====
+These monster waves test even the most daring surfers, National Geographic: Passe
+Havae at Teahupoo
+Hiking, surf culture and island life in south-east Tahiti, National Geographic Traveller:
+Te Pari
+Blowing from the West: Simulating Wind in Ghost of Tsushima, Bill Rockenbeck, GDC
+2021 slides: the wind model, particles, grass and cloth
+Why Journey is one of the greatest games ever made, Tom Magrino, GamesRadar:
+movement, camera and companions in the descent
+The End of the Journey, Richard Terrell, Game Developer: the levels as corridors
+Ten Years Ago,
+'Journey' Made a Convincing Case That Video Games Could Be Art,
+Lewis Gordon, The Ringer: slow first, fast later
+The first build: the flight code in the game on 8 December 2026 ( journey_
+air.rs and
+game.rs )
+Terrain: the four-island height map in the current build, from the Copernicus GLO-30
+elevation model
+30 / 30

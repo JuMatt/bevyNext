@@ -5,6 +5,49 @@ The design is the user's "Trade Wind — The Tern and the Canoe: Journey Design"
 no fail state. This file says how that design is realised in `examples/3d/meshlet_forest`, and
 where the build is thinner than the design. It is the reference for anyone continuing the work.
 
+## The design was updated on 8 December 2026: what is still to build
+
+The text of the updated design is in `journey_design_2026-12-08.txt` (from the PDF). It
+replaces the flight of the first build (section 4: the first build's sea "asked nothing of the
+player") and rebuilds chapters 1 and 2 around surfing. This list is the work against it; tick
+what is done *and seen working*.
+
+Phase 1, the gate: flying is fun for ten minutes with nothing to do
+- [ ] One wind per chapter, blowing toward the chapter's goal; everything reads it (swell,
+      sails, spray, streaks, clouds, sound)
+- [ ] The swell: one wave train, 2 to 3 m, 150 m crest to crest, 45 km/h with the wind, drawn
+      in the sea and known to the flight (and to what floats)
+- [ ] Surfing: within 8 m; down a face adds speed; a crest crossed within 3 m kicks up and
+      adds 20 km/h; the chain raises top speed 100 to 160 km/h; broken above 20 m or after 4 s;
+      wingtip spray tightens the turn; hitting the water costs speed and the chain
+- [ ] Above 20 m no free push: a level glide slowly loses speed
+- [ ] Speeds: 70 km/h level, 130 fast, 200+ dive, 30 flaring; flare and brake; hover by the canoe
+- [ ] Camera: 3 m behind, 1 m above; 62 to 90 degrees with speed; skim framing within 8 m;
+      6 m back in a dive
+- [ ] The wind made visible: spray off crests, streaks on the water, canopy, sails; asking the
+      wind (hold look); the gust when off course; taken away in squall and cloud
+- [ ] Something every few seconds: flying fish ahead of a fast bird (caught by flying through,
+      a chime), wild birds joining within 30 m, foam lines and cloud rows with lift, lift off
+      the canoe's sails, its bow wave a crest
+Phase 2: chapters 1 and 2 rebuilt short (sections 7, 8)
+- [ ] Prologue and chapter 1 beats (ends at the cloud tower; no gate)
+- [ ] Chapter 2 beats (gate: three birds joined; the pile streams downwind to Maiao)
+Phase 3: chapters 3 to 6 and the epilogue against sections 9 to 13
+- [ ] 3 (pass rehearsal with a waiting canoe, five then four more birds, camp fires)
+- [ ] 4 (no prompt, no objective; the call unanswered)   - [ ] 5   - [ ] 6 (torn sail, sets at the pass)
+- [ ] Epilogue (look and call only; the valley moves on when looked back at; credits)
+Phase 4: interface (section 16) and free flight (section 13)
+- [ ] Title on live sea; pause arc with chapters to replay; call ring; cards 4 s
+- [ ] Optional aids (stamina arc, lift streaks, answer ticks, prompts always on)
+- [ ] Accessibility (flap toggle, self-levelling, calm passes, captions, less shake and
+      field-of-view change), remapping, the controls of the table
+- [ ] Photo mode; free flight after the credits with the six skies, the flock, the signs
+Phase 5: music in layers (section 17)
+- [ ] Surf layer, theme (first, complete, full), call in harmony, flock voices, lift tone,
+      drum pulse by the canoe, strings at the reveals, silence
+Also asked for on 8 December: the sea drawn better still; the clouds drawn better.
+Open in the design itself: the summit (the model tops out at 1,836 m; Orohena is 2,240 m).
+
 ## Where the code is
 
 | File | What it holds |
