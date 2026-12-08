@@ -1089,15 +1089,17 @@ pub fn verbs(
         }
     }
     // Skim: low over a boil, or among flying fish in the air, the bill takes one
-    if controls.act && matches!(bird.perch, Perch::Flying) && here.y < 5.0 && !life.carrying {
+    // (no button: flying through them is enough, design section 3)
+    if matches!(bird.perch, Perch::Flying) && here.y < 7.0 && !life.carrying {
         let in_boil = life.boils.iter().any(|(c, r)| c.xz().distance(here.xz()) < *r);
-        let in_school = life.schools.iter().any(|s| s.distance(here) < 16.0);
+        let in_school = life.schools.iter().any(|s| s.distance(here) < 11.0);
         if in_boil || in_school {
             life.carrying = true;
             life.events.push(LifeEvent::Caught);
             air.stamina = (air.stamina + 40.0).min(100.0);
             life.spawn.push(Spawn::new(Kind::Splash, here.with_y(0.1)).many(5, 0.4));
             life.hear(ShotKind::Splash, 0.12, here);
+            life.hear(ShotKind::Chime, 1.0, here);
         }
     }
 }
@@ -1203,7 +1205,7 @@ pub fn creatures(
                 // (circling: a few beats, a glide; climbing: beating all the way)
                 let burst = if ((now * 0.23 + c.phase).fract()) < 0.45 { 1.0 } else { 0.0 };
                 c.effort = if c.kind == Kind::Rising && c.at.y < c.home.y - 8.0 { 1.0 } else { burst };
-                if called && c.at.distance(here) < 190.0 && life.flock + joined < 12 {
+                if (c.at.distance(here) < 32.0 || (called && c.at.distance(here) < 120.0)) && !perched && life.flock + joined < 12 {
                     c.kind = Kind::Flock;
                     c.index = life.flock + joined;
                     joined += 1;

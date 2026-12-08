@@ -185,6 +185,8 @@ pub struct Journey {
     /// minute of it, and a gust crosses its path unasked).
     pub asked: f32,
     astray: f32,
+    /// Seconds until flying fish next burst from a wave ahead of a fast, low bird.
+    fish_due: f32,
 }
 
 impl Default for Journey {
@@ -225,6 +227,7 @@ impl Default for Journey {
             silence: false,
             asked: 0.0,
             astray: 0.0,
+            fish_due: 12.0,
         }
     }
 }
@@ -611,7 +614,23 @@ fn air(time: Res<Time>, j: Res<Journey>, island: Option<Res<tahiti::Island>>, or
     air.lift = airs::lift_at(dem, &j.env, here);
     air.wind = airs::push_at(&j.env, here, time.elapsed_secs());
     air.sink = 1.0 + 0.3 * j.env.rain;
+    // The canoe: a short lift off its sails, and a bird hovering by it is carried along with it
+    air.carry = Vec3::ZERO;
+    if life.canoe.shown {
+        let canoe = life.canoe.position();
+        let off = (here - canoe).xz().length();
+        if off < 22.0 && (4.0..30.0).contains(&(here.y - canoe.y)) {
+            air.lift += 2.6 * (1.0 - off / 22.0);
+        }
+        if off < 80.0 {
+            air.carry = origin_free(life.canoe.heading * life.canoe.speed);
+        }
+    }
     life.marked = airs::marked_lift(&j.env, here, 400.0);
+}
+
+fn origin_free(v: Vec2) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.y)
 }
 
 /// `JOURNEY_AUTO=1`: presses what the objective needs pressed.
@@ -804,6 +823,8 @@ struct Ctx<'a> {
     flying: bool,
     resting: bool,
     hold: Option<u32>,
+    /// The bird's airspeed, metres per second.
+    speed: f32,
     dt: f32,
     events: Vec<LifeEvent>,
     place: Option<Place>,
@@ -930,6 +951,7 @@ fn story(
         flying: matches!(bird.perch, Perch::Flying),
         resting: matches!(bird.perch, Perch::Resting { since, .. } if since > 0.6),
         hold: bird.hold,
+        speed: bird.speed,
         dt,
         events,
         place: None,
@@ -990,6 +1012,18 @@ fn story(
         }
     } else {
         c.j.t += dt;
+        // Something every few seconds (design section 4): low and fast over the open sea,
+        // flying fish burst from the wave face ahead; flying through them takes one
+        if matches!(c.j.chapter, 1 | 2 | 4) && c.flying && c.air.at_sea && c.air.above < 12.0 && c.speed > 22.0 && c.j.sky.rain < 0.5 {
+            c.j.fish_due -= dt;
+            if c.j.fish_due < 0.0 {
+                c.j.fish_due = 9.0 + 8.0 * (c.j.t * 1.7).sin().abs();
+                let way = c.forward.with_y(0.0).normalize_or(Vec3::X);
+                let side = way.cross(Vec3::Y) * 14.0 * (c.j.t * 3.1).sin();
+                let at = c.here.with_y(0.0) + way * (c.speed * 4.5).max(110.0) + side;
+                c.life.spawn.push(Spawn::new(Kind::FlyingFish, at).many(12, 8.0).going(way * 9.0));
+            }
+        }
         match c.j.chapter {
             0 => prologue(&mut c),
             1 => empty_sea(&mut c),
@@ -1062,7 +1096,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
             // Night, the storm's last hour, far out at sea
             c.j.clock_to = 4.6;
             c.j.sky = Sky { visibility: 700.0, fog: Vec3::new(0.16, 0.19, 0.24), cover: 0.3, dark: 1.0, rain: 1.0, ..Sky::fair() };
-            c.j.env = AirEnv { rain: 1.0, gusts: 5.0, ..airs::trade(14.0) };
+            c.j.env = AirEnv { rain: 1.0, gusts: 5.0, ..airs::toward(Vec2::X, 14.0) };
             c.life.canoe.place(p.sea_start + east * 2400.0, east);
             c.life.canoe.shown = false;
             c.place = Some(Place::Air(Ctx::sea(p.sea_start, 30.0), Vec3::X));
@@ -1070,6 +1104,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
         1 => {
             c.j.clock_to = 7.5;
             c.j.sky = Sky { visibility: 9000.0, fog: Vec3::new(0.5, 0.54, 0.58), cover: 0.35, ..Sky::fair() };
+            c.j.env = airs::toward(Vec2::X, 9.0);
             if !c.life.canoe.shown || c.life.canoe.at.distance(p.sea_start) > 20_000.0 {
                 c.life.canoe.place(p.sea_start + east * 2400.0, east);
             }
@@ -1082,6 +1117,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
         2 => {
             c.j.clock_to = 8.3;
             c.j.sky = Sky { cover: 0.62, cloud_base: 900.0, tower: true, ..Sky::fair() };
+            c.j.env = airs::toward(p.maiao_beach.xz() - p.pile, 9.5);
             c.life.canoe.place(p.pile + Vec2::new(-7000.0, 600.0), east);
             c.life.canoe.mode = CanoeMode::Hold;
             c.life.pile_at = Ctx::sea(p.pile, 0.0);
@@ -1160,7 +1196,7 @@ fn prologue(c: &mut Ctx) {
                 c.j.clock = 6.2;
                 c.j.clock_to = 7.0;
                 c.j.sky = Sky { visibility: 8000.0, fog: Vec3::new(0.45, 0.48, 0.52), cover: 0.3, ..Sky::fair() };
-                c.j.env = airs::trade(9.0);
+                c.j.env = airs::toward(Vec2::X, 9.0);
                 c.life.canoe.shown = true;
                 let from = c.life.canoe.at;
                 c.life.canoe.sail(&[from + Vec2::X * 30_000.0]);
@@ -1189,114 +1225,96 @@ fn prologue(c: &mut Ctx) {
     }
 }
 
-/// Chapter 1: an ocean with nothing in it, and three signs to find for the crew.
+/// Chapter 1, the empty sea (design section 7): ten minutes with one job, to make surfing
+/// the swell feel good. It ends at the cloud tower; nothing gates it.
 fn empty_sea(c: &mut Ctx) {
     let east = Vec3::X;
     let ahead = c.life.canoe.position() + east * 900.0;
     match c.j.beat {
         0 => {
-            // Leave the mast
-            c.go(ahead + Vec3::Y * 40.0, 150.0);
+            // Leave the mast: glide, bank, flap
+            c.go(ahead + Vec3::Y * 30.0, 150.0);
             if c.flying && c.here.distance(c.life.canoe.position()) > 260.0 {
                 c.next();
             }
         }
         1 => {
-            // The swells: low along them, height held for nothing
-            c.go(ahead + Vec3::Y * 8.0 + east * 600.0, 150.0);
-            if c.flying && c.air.lift > 1.0 && c.here.y < 17.0 {
-                c.j.acc[0] += c.dt;
+            // The first swell: down its face and over the crest, speed for nothing. Three
+            // crests in a row and the music opens (the score follows the chain itself)
+            c.go(c.here.with_y(3.0) + east * 400.0, 150.0);
+            if c.j.t > 4.0 {
+                c.prompt(2, "LEFT TRIGGER   DIVE TO THE SWELL");
             }
-            if c.j.acc[0] > 22.0 || c.j.t > 150.0 {
+            c.j.acc[0] = c.j.acc[0].max(c.air.chain as f32);
+            if c.j.acc[0] >= 3.0 || c.j.t > 170.0 {
                 c.next();
             }
         }
         2 => {
-            // Flying fish burst from a wave ahead: the first fish
+            // Flying fish burst from the wave face ahead: through them, and the first fish
             if c.first() {
-                let at = c.here.with_y(0.0) + c.forward.with_y(0.0).normalize_or(east) * 220.0;
-                c.life.spawn.push(Spawn::new(Kind::FlyingFish, at).many(14, 9.0).going(east * 7.0));
-                c.j.acc[1] = 1.0;
+                let at = c.here.with_y(0.0) + c.forward.with_y(0.0).normalize_or(east) * 190.0;
+                c.life.spawn.push(Spawn::new(Kind::FlyingFish, at).many(14, 9.0).going(east * 9.0));
+                c.j.fish_due = 14.0;
             }
             let school = c.life.schools.first().copied().unwrap_or(c.here + east * 100.0);
-            c.go(school.with_y(2.5), 22.0).act = true;
-            if c.over(school.xz(), 60.0) {
-                c.prompt(2, "SQUARE   SKIM");
-            }
+            c.go(school.with_y(2.5), 22.0);
             if c.happened(LifeEvent::Caught) {
                 c.j.signs[0] = true;
                 c.life.carrying = false;
                 c.next();
             }
-            // (they do not get away for good: a new school if this one is lost)
-            if c.j.t > 60.0 * c.j.acc[1] {
-                c.j.acc[1] += 1.0;
-                let at = c.here.with_y(0.0) + c.forward.with_y(0.0).normalize_or(east) * 200.0;
-                c.life.spawn.push(Spawn::new(Kind::FlyingFish, at).many(14, 9.0).going(east * 6.0));
+            // (they do not get away for good: another school if this one is lost)
+            if c.life.schools.is_empty() && c.j.t > 3.0 {
+                c.j.fish_due = c.j.fish_due.min(2.0);
             }
         }
         3 => {
-            // A coconut adrift: circle it, and the canoe comes for it
+            // Ask the wind: the spray thickens and streaks away down the swell
             if c.first() {
-                let at = c.life.canoe.position() + east * 700.0 + Vec3::Z * 380.0;
-                c.life.spawn.push(Spawn::new(Kind::Coconut, at.with_y(0.0)));
-                c.j.acc[1] = at.x;
-                c.j.acc[2] = at.z;
+                c.j.sky = Sky { visibility: 30_000.0, fog: Vec3::new(0.55, 0.62, 0.7), cover: 0.7, ..Sky::fair() };
+                c.j.clock_to = 10.5;
             }
-            let nut = c.life.coconut.unwrap_or(Vec3::new(c.j.acc[1], 0.0, c.j.acc[2]));
-            let o = c.go(nut + Vec3::Y * 14.0, 60.0);
-            o.circle = true;
-            if c.over(nut.xz(), 90.0) && c.here.y < 60.0 {
+            c.go(c.life.canoe.position() + east * 4000.0 + Vec3::Y * 4.0, 300.0);
+            if c.j.t > 3.0 {
+                c.prompt(4, "TRIANGLE (HOLD)   ASK THE WIND");
+            }
+            if c.j.asked > 0.8 {
                 c.j.acc[0] += c.dt;
             }
-            if c.j.acc[0] > 7.0 && c.life.canoe.mode != CanoeMode::To(nut.xz()) {
-                c.life.canoe.mode = CanoeMode::To(nut.xz());
-                c.life.canoe.attention = 10.0;
-            }
-            if matches!(c.life.canoe.mode, CanoeMode::To(_)) && c.life.canoe.at.distance(nut.xz()) < 14.0 {
-                c.life.coconut_hauled = true;
-                c.j.signs[1] = true;
-                let from = c.life.canoe.at;
-                c.life.canoe.sail(&[from + Vec2::X * 30_000.0]);
+            if c.j.acc[0] > 3.0 || c.j.t > 90.0 {
                 c.next();
             }
         }
         4 => {
-            // Dark seabirds, low and fast, all one way: land is somewhere
+            // The cloud tower: the haze lifts, and a tower of cloud stands ahead, too still to
+            // be weather. The camera rises to hold it; the theme, for the first time
             if c.first() {
-                let at = c.here + Vec3::new(-700.0, 0.0, 160.0);
-                c.life.spawn.push(Spawn::new(Kind::Passing, at.with_y(5.0)).many(11, 26.0).going(east * 31.0));
-            }
-            c.go(ahead + Vec3::Y * 60.0, 200.0);
-            if c.j.t > 26.0 {
-                c.next();
-            }
-        }
-        5 => {
-            // Noon: the haze lifts, and a tower of cloud stands on the eastern horizon
-            if c.first() {
-                c.j.clock_to = 12.2;
+                c.j.clock_to = 13.0;
                 c.j.sky = Sky { tower: true, cover: 0.85, ..Sky::fair() };
             }
-            c.go(ahead + Vec3::Y * 80.0, 200.0);
-            if c.j.t > 24.0 && c.j.acc[0] == 0.0 {
+            c.go(ahead + Vec3::Y * 40.0, 200.0);
+            if c.j.t > 16.0 && c.j.acc[0] == 0.0 {
                 c.j.acc[0] = 1.0;
                 let tower = c.p.tahiti_top + Vec3::Y * 3500.0;
-                c.reveal(tower, 8.0);
+                c.reveal(tower, 9.0);
                 c.theme(1);
                 c.j.signs[2] = true;
             }
-            if c.j.t > 40.0 {
+            if c.j.t > 34.0 {
                 c.next();
             }
         }
         _ => {
-            // Dusk: back to the mast
+            // Dusk falls on the surf back to the mast
             if c.first() {
                 c.j.clock_to = 17.5;
             }
             let mast = c.canoe_mast();
             c.go(mast, 70.0).act = true;
+            if c.near(mast, 200.0) {
+                c.prompt(1, "SQUARE   PERCH");
+            }
             if c.on_canoe() && c.j.t > 6.0 {
                 c.finish();
             }
@@ -1337,22 +1355,21 @@ fn bird_pile(c: &mut Ctx) {
             }
         }
         2 => {
-            // Inside the pile: skim among the diving birds
-            c.go(pile + Vec3::Y * 2.5, 60.0).act = true;
+            // Inside the pile: fish burst everywhere; through a burst, and one is taken
+            c.go(pile + Vec3::Y * 2.5, 60.0);
             if c.happened(LifeEvent::Caught) {
                 c.life.carrying = false;
                 c.next();
             }
         }
         3 => {
-            // The first call: white birds answer and fall in behind
+            // Company: pass close to a white bird and it falls in behind. Three join
             if c.first() {
                 c.life.spawn.push(Spawn::new(Kind::Wild, pile + Vec3::new(60.0, 22.0, 30.0)).many(5, 25.0));
             }
-            let o = c.go(pile + Vec3::new(60.0, 22.0, 30.0), 120.0);
-            o.call = true;
+            let o = c.go(pile + Vec3::new(60.0, 22.0, 30.0), 25.0);
             o.circle = true;
-            if c.j.t > 3.0 {
+            if c.j.t > 12.0 {
                 c.prompt(3, "CROSS   CALL");
             }
             if c.life.flock >= 3 {
@@ -1364,7 +1381,7 @@ fn bird_pile(c: &mut Ctx) {
             if c.first() {
                 c.life.frigate_hunts = true;
             }
-            c.go(pile + Vec3::Y * 2.5, 60.0).act = true;
+            c.go(pile + Vec3::Y * 2.5, 60.0);
             if c.happened(LifeEvent::Stolen) || c.happened(LifeEvent::Shaken) || c.j.t > 80.0 {
                 c.life.frigate_hunts = false;
                 c.life.carrying = false;
@@ -1383,7 +1400,8 @@ fn bird_pile(c: &mut Ctx) {
             }
             let o = c.go(Vec3::new(c.j.acc[1], 300.0, c.j.acc[2]), 110.0);
             o.circle = true;
-            if c.here.y > 260.0 || c.j.t > 150.0 {
+            // (offered, not asked: the run to land does not wait for the climb)
+            if c.here.y > 140.0 || c.j.t > 45.0 {
                 c.next();
             }
         }
@@ -2727,6 +2745,7 @@ struct WorldSound {
     blow: Handle<crate::sounds::Shot>,
     conch: Handle<crate::sounds::Shot>,
     reply: [Handle<crate::sounds::Shot>; 3],
+    chime: Handle<crate::sounds::Shot>,
     /// When a small splash, a reply and the conch were last heard, and when the conch is due
     /// (it answers a call a moment after it).
     last: [f32; 3],
@@ -2745,6 +2764,7 @@ fn world_sound_setup(mut commands: Commands, mut scenes: ResMut<Assets<crate::so
         blow: shot(ShotKind::Blow, 1.0),
         conch: shot(ShotKind::Conch, 1.0),
         reply: [0.9, 1.04, 1.17].map(|size| shot(ShotKind::Reply, size)),
+        chime: shot(ShotKind::Chime, 1.0),
         last: [-10.0; 3],
         conch_due: None,
     };
@@ -2935,6 +2955,10 @@ fn world_sound(
                     play(&mut commands, &sound.reply[((size - 0.9) / 0.3 * 2.99).clamp(0.0, 2.0) as usize], near(d, 140.0).max(0.3));
                     played += 1;
                 }
+            }
+            ShotKind::Chime => {
+                play(&mut commands, &sound.chime, 0.8);
+                played += 1;
             }
             ShotKind::Conch => {
                 // (the crew answer a call with the conch, a breath after it, and not every time)

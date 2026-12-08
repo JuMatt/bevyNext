@@ -1136,6 +1136,8 @@ pub enum ShotKind {
     Blow,
     Conch,
     Reply,
+    /// A fish taken on the wing: two small bright notes.
+    Chime,
 }
 
 pub struct ShotDecoder {
@@ -1218,6 +1220,21 @@ impl Iterator for ShotDecoder {
                 let tone = p.sin() + (0.5 + 0.3 * bright) * (2.0 * p).sin() + (0.2 + 0.35 * bright) * (3.0 * p).sin() + 0.28 * bright * (4.0 * p).sin() + 0.15 * bright * (5.0 * p).sin();
                 let l0 = self.lp(0, white, 1300.0);
                 (tone * 0.3 + l0 * 0.25) * swell * 0.62
+            }
+            ShotKind::Chime => {
+                if time > 0.9 {
+                    return None;
+                }
+                // (a fifth, the second note a breath after the first, both ringing off)
+                let mut out = 0.0;
+                for (at, freq) in [(0.0, 1174.7), (0.09, 1760.0)] {
+                    let local = time - at;
+                    if local >= 0.0 {
+                        let p = local * freq * TAU_F;
+                        out += (p.sin() + 0.25 * (2.0 * p).sin() + 0.1 * (3.01 * p).sin()) * (-local / 0.16).exp() * (local / 0.004).min(1.0);
+                    }
+                }
+                out * 0.16
             }
             ShotKind::Reply => {
                 // Another tern answering: the player's call, shorter, at its own pitch, from away off

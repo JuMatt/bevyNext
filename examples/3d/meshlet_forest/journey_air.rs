@@ -121,6 +121,12 @@ pub struct AirEnv {
     pub gusts: f32,
 }
 
+/// The wind of a chapter (design section 4: "one wind, and it blows along the route"): to
+/// where the chapter is going, at `speed` metres per second.
+pub fn toward(to: Vec2, speed: f32) -> AirEnv {
+    AirEnv { wind_to: to.normalize_or(Vec2::X), wind_speed: speed, waves: true, ..default() }
+}
+
 /// The trade wind: from the east-south-east at `speed` metres per second.
 pub fn trade(speed: f32) -> AirEnv {
     AirEnv { wind_to: Vec2::new(-0.94, -0.34), wind_speed: speed, waves: true, ..default() }
@@ -156,14 +162,8 @@ pub fn lift_at(dem: Option<&Dem>, env: &AirEnv, p: Vec3) -> f32 {
     };
     let ground = dem.ground(p.x, p.z);
     if ground <= 0.0 {
-        // Wave lift: a few metres over the swell of the open sea, height held for nothing
-        if env.waves && dem.coast_distance(p.x, p.z) > 400.0 {
-            let above = p.y;
-            if (2.0..17.0).contains(&above) {
-                let band = ((above - 2.0) / 2.0).min(1.0) * ((17.0 - above) / 5.0).min(1.0);
-                lift = lift.max(1.45 * (1.0 + 0.3 * env.rain) * band);
-            }
-        }
+        // (nothing for nothing over the sea: the first build held the bird's height there,
+        // and the sea asked nothing of the player. Its energy is in the swell now: `game::surf`)
         return lift;
     }
     // Ridge lift: the wind climbing the slope it meets, sinking down the lee

@@ -10,19 +10,27 @@ where the build is thinner than the design. It is the reference for anyone conti
 The text of the updated design is in `journey_design_2026-12-08.txt` (from the PDF). It
 replaces the flight of the first build (section 4: the first build's sea "asked nothing of the
 player") and rebuilds chapters 1 and 2 around surfing. This list is the work against it; tick
-what is done *and seen working*.
+what is done *and seen working* (`[~]`: built and run on the autopilot, not yet played by hand).
+
+Notes on what was built (8 December): the swell is 75 m crest to crest at 36 km/h, not the
+design's 150 m at 45 km/h (a gliding bird met a crest only every 20 s); `SURF_TEST=height` holds
+the bird over the swell and logs each crest; the wind's particles are `trade_wind_wind.wesl`
+(20 000, `WIND_PARTICLES`); `JOURNEY_ASK=1` holds the ask button; chapters 0 to 2 have a wind
+that blows east along the route (3 to 6 still have the trade wind of the first build); the
+score (`sounds::Score`) is wired by `journey::score_state`; `SCORE_DUMP=dir` writes it as WAVs;
+the render height is a setting (720, 900, 1080; `RENDER_SWITCH=h` changes it 25 s in).
 
 Phase 1, the gate: flying is fun for ten minutes with nothing to do
-- [ ] One wind per chapter, blowing toward the chapter's goal; everything reads it (swell,
+- [~] One wind per chapter, blowing toward the chapter's goal; everything reads it (swell,
       sails, spray, streaks, clouds, sound)
-- [ ] The swell: one wave train, 2 to 3 m, 150 m crest to crest, 45 km/h with the wind, drawn
+- [~] The swell: one wave train, 2 to 3 m, 150 m crest to crest, 45 km/h with the wind, drawn
       in the sea and known to the flight (and to what floats)
-- [ ] Surfing: within 8 m; down a face adds speed; a crest crossed within 3 m kicks up and
+- [~] Surfing: within 8 m; down a face adds speed; a crest crossed within 3 m kicks up and
       adds 20 km/h; the chain raises top speed 100 to 160 km/h; broken above 20 m or after 4 s;
       wingtip spray tightens the turn; hitting the water costs speed and the chain
-- [ ] Above 20 m no free push: a level glide slowly loses speed
+- [~] Above 20 m no free push: a level glide slowly loses speed
 - [ ] Speeds: 70 km/h level, 130 fast, 200+ dive, 30 flaring; flare and brake; hover by the canoe
-- [ ] Camera: 3 m behind, 1 m above; 62 to 90 degrees with speed; skim framing within 8 m;
+- [~] Camera: 3 m behind, 1 m above; 62 to 90 degrees with speed; skim framing within 8 m;
       6 m back in a dive
 - [ ] The wind made visible: spray off crests, streaks on the water, canopy, sails; asking the
       wind (hold look); the gust when off course; taken away in squall and cloud
@@ -30,7 +38,7 @@ Phase 1, the gate: flying is fun for ten minutes with nothing to do
       a chime), wild birds joining within 30 m, foam lines and cloud rows with lift, lift off
       the canoe's sails, its bow wave a crest
 Phase 2: chapters 1 and 2 rebuilt short (sections 7, 8)
-- [ ] Prologue and chapter 1 beats (ends at the cloud tower; no gate)
+- [~] Prologue and chapter 1 beats (ends at the cloud tower; no gate)
 - [ ] Chapter 2 beats (gate: three birds joined; the pile streams downwind to Maiao)
 Phase 3: chapters 3 to 6 and the epilogue against sections 9 to 13
 - [ ] 3 (pass rehearsal with a waiting canoe, five then four more birds, camp fires)
