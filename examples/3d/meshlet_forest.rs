@@ -886,7 +886,8 @@ fn main() {
             slice_count: 12,
             // (12.5 cm finest texels, still below a pixel at 720p: the twelve slices then reach
             // 32 km around the camera, not 8, which from high up ended the waves in a hard line)
-            base_texel_size: 1.0 / 8.0,
+            base_texel_size: 1.0 / env_or("WATER_TEXELS_PER_M", 8.0_f32),
+            resolution: env_or("WATER_LOD_RES", 256u32),
             ..default()
         })
         // Fewer whitecaps than the library's Monahan-Woolf calibration at this wind: the
@@ -894,9 +895,11 @@ fn main() {
         // per 0.01 of the cutoff)
         .insert_resource(bevy_fft::prelude::OceanSurfaceSettings {
             // (`OCEAN_FOAM`, `OCEAN_CHOP`, `OCEAN_AMP`: to try other sea states)
-            foam_cutoff: bevy_fft::prelude::OceanSurfaceSettings::default().foam_cutoff - env_or("OCEAN_FOAM", 0.04_f32),
-            far_foam_cutoff: bevy_fft::prelude::OceanSurfaceSettings::default().far_foam_cutoff - env_or("OCEAN_FOAM", 0.04_f32),
-            choppiness: env_or("OCEAN_CHOP", bevy_fft::prelude::OceanSurfaceSettings::default().choppiness),
+            foam_cutoff: bevy_fft::prelude::OceanSurfaceSettings::default().foam_cutoff - env_or("OCEAN_FOAM", 0.12_f32),
+            far_foam_cutoff: bevy_fft::prelude::OceanSurfaceSettings::default().far_foam_cutoff - env_or("OCEAN_FOAM", 0.12_f32),
+            // (crests drawn in sharper than the library has them, 0.35: its sea was all rounded
+            // backs; the breaking threshold above is lowered to go with it, the same clean sea)
+            choppiness: env_or("OCEAN_CHOP", 0.7_f32),
             amplitude: env_or("OCEAN_AMP", 1.0_f32),
             ..default()
         })

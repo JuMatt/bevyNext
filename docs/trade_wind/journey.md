@@ -139,6 +139,22 @@ can be begun (`journey::start_at`). `GAME_CHAPTER=n` does the same from the comm
 more in rain): a calm morning's sea in the channel, a heavy one in the storm and the squall.
 `OCEAN_WIND`, `OCEAN_SWELL_WIND`, `OCEAN_CHOP`, `OCEAN_AMP`, `OCEAN_FOAM` try other seas.
 
+The sea's drawing was sharpened for every mode (8 December 2026), after it was found soft and
+flat beside other FFT oceans. Three things, the first two in `bevy_fft` (`surface.wesl`, bench
+patches, not committed there):
+
+- near the eye the reflection lobe is no longer widened by the whole of the unresolved slope
+  variance (the data holds nearly every wave there): each facet mirrors its own part of the
+  sky, which is what draws the relief;
+- four sliding layers of the ripple field stand for the waves the LOD data is too coarse for
+  (its texels are half a metre wide a few tens of metres out, where a pixel covers a hand's
+  breadth): centimetre ripples near the eye, metre waves further out;
+- choppiness 0.7 (the library's 0.35 gave rounded backs), with the breaking threshold lowered
+  to keep the same clean sea.
+
+Doubling the LOD data's resolution (`WATER_LOD_RES=512 WATER_TEXELS_PER_M=16`) costs 5 ms and
+shows little; anti-aliasing was not the cause.
+
 ## Where the build is thinner than the design
 
 Stated plainly, so nobody takes the build for the finished four-hour game:
