@@ -553,14 +553,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         + (value_noise(xz / 13.0 + 7.0) - 0.5) * 6.0;
     let streaks = value_noise(xz / 6.0 + vec2<f32>(globals.time * 0.6, 0.0));
     let along = value_noise(xz / 220.0) * 6.0;
-    let swell_set = 0.5 + 0.5 * sin(globals.time * 0.45 + along);
+    // (in chapter 6 the swell comes in sets the story times: `map_origin.z`, 0 a lull, 1 a set;
+    // the surf in a lull is a third of a set's, the lip barely there)
+    let story_set = select(1.0, map_origin.z, map_origin.w > 0.5);
+    let swell_set = (0.5 + 0.5 * sin(globals.time * 0.45 + along)) * story_set;
+    let set_surf = select(1.0, mix(0.3, 1.25, story_set), map_origin.w > 0.5);
     let reef_closed = 1.0 - reef_open;
     // The break line: a few metres wide, broken where the wave has not yet closed out
     // (squared by multiplying: `pow` of a negative base is NaN on the GPU, and a NaN in the
     // foam's alpha blackened whole frames)
-    let lip_x = (reef_fine - 8.0) / 4.0;
+    // (seen from far off and high up, as from a ridge, the line keeps a couple of pixels'
+    // width and its gaps, too small to see, are filled: the reef reads as white lines of surf)
+    let far_line = smoothstep(400.0, 3000.0, distance);
+    let lip_x = (reef_fine - 8.0) / (4.0 + distance * 0.0016);
     let lip = exp(-lip_x * lip_x) * (0.6 + 0.4 * swell_set)
-        * smoothstep(0.25, 0.6, value_noise(xz / 5.0 + vec2<f32>(globals.time * 0.8, 0.0)));
+        * mix(smoothstep(0.25, 0.6, value_noise(xz / 5.0 + vec2<f32>(globals.time * 0.8, 0.0))), 0.8, far_line);
     // Whitewater behind it: bands moving in, torn into streaks (fine noise, two octaves, cut
     // hard so it reads as foam and gaps, not grey cells)
     let front = fract(globals.time * 0.07 - reef_fine / 120.0 + along * 0.05);
@@ -585,7 +592,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let strings = 1.0 - smoothstep(0.0, 0.3, walls);
     let lace = mix(1.0, smoothstep(0.3, 0.62, fine * 0.55 + strings * 0.45), 0.8 * lace_near);
     let foam_texture = smoothstep(0.45, 0.65, tear * 0.7 + streaks * 0.3) * lace;
-    var foam = reef_closed * saturate(lip * (0.8 + 0.2 * foam_texture) * mix(1.0, 0.45 + 0.55 * lace, lace_near) + rolling * foam_texture * 0.9);
+    var foam = reef_closed * saturate((lip * (0.8 + 0.2 * foam_texture) * mix(1.0, 0.45 + 0.55 * lace, lace_near) + rolling * foam_texture * 0.9) * set_surf);
     // The shore break (`swash`): the bore coming in, a foam front with torn whitewater
     // behind it, growing as it nears the sand; and the foam left afloat off the beach after
     // each run-up, thinning until the next

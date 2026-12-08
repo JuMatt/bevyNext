@@ -1612,7 +1612,8 @@ pub struct OceanMaterial {
     /// Wind direction x, z, wave strength, unused.
     #[uniform(1)]
     pub waves: Vec4,
-    /// x, y: map coordinates of the render origin (see `origin.rs`).
+    /// x, y: map coordinates of the render origin (see `origin.rs`); z: the reef's surf in sets
+    /// (0 a lull, 1 a set), w: 1 while there are sets (`journey::pass_sets`).
     #[uniform(7)]
     pub origin: Vec4,
     /// Per texel: sea depth (m), distance to the coast (m), distance to the reef crest (m,
@@ -2867,7 +2868,8 @@ pub fn apply_origin(
     let ids: Vec<_> = oceans.ids().collect();
     for id in ids {
         if let Some(mut m) = oceans.get_mut(id) {
-            m.origin = shift;
+            // (z and w are the reef's sets, `journey::pass_sets`)
+            (m.origin.x, m.origin.y) = (shift.x, shift.y);
         }
     }
     let ids: Vec<_> = waters.ids().collect();

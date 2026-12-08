@@ -18,8 +18,23 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> swell_phase: vec4<f32>;
 /// rgb: the light the spray gives back; a: how much spray there is (none over land).
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> light: vec4<f32>;
-/// x: the sea's height as drawn; y: the swell's speed; z: how strongly the streaks show unasked.
+/// x: the sea's height as drawn; y: the swell's speed; z: how strongly the streaks show unasked;
+/// w: 1 when the lift streaks are asked for.
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> more: vec4<f32>;
+/// The air's rise about the bird (m/s): an 8 by 8 grid, four cells to a vector.
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> lift: array<vec4<f32>, 16>;
+/// The grid's middle (x, the bird's height, z) and the size of a cell, metres.
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> lift_grid: vec4<f32>;
+
+/// The air's rise at `p` (x, z), from the grid (nothing outside it).
+fn lift_here(p: vec2<f32>) -> f32 {
+    let cell = (p - lift_grid.xz) / lift_grid.w + 4.0;
+    if any(cell < vec2<f32>(0.0)) || any(cell >= vec2<f32>(8.0)) {
+        return 0.0;
+    }
+    let n = u32(cell.y) * 8u + u32(cell.x);
+    return lift[n / 4u][n % 4u];
+}
 
 const TAU: f32 = 6.2831853;
 
@@ -87,6 +102,24 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         let high = smoothstep(0.75 * swell.z, 1.15 * swell.z, top);
         let share = step(fract(seed.x * 17.7 + seed.z * 3.1), 0.35 + 0.65 * asked);
         alpha = light.a * high * share * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.45, 1.0, age)) * (0.75 + 0.25 * asked);
+    } else if kind < 0.7 && more.w > 0.5 {
+        // A lift streak (an aid): a soft thread rising where the air rises, drifting with the
+        // wind, the more of them and the faster the stronger the lift
+        let span = lift_grid.w * 8.0;
+        let period = 2.2 + 1.6 * fract(seed.z * 7.7);
+        let age = fract(t / period + life_seed);
+        let foot = lift_grid.xz + (seed.xz - 0.5) * span;
+        let rise = lift_here(foot);
+        let wind_dir = vec3<f32>(wind.x, 0.0, wind.y);
+        let up = vec3<f32>(0.0, 1.0, 0.0) * (1.5 + 1.2 * rise) + wind_dir * 1.5;
+        centre = vec3<f32>(foot.x, lift_grid.y - 14.0 + seed.y * 26.0, foot.y) + up * age * period;
+        along = normalize(up);
+        long = 2.0 + 2.5 * fract(seed.y * 13.3) + 0.6 * rise;
+        width = 0.05 + 0.04 * fract(seed.x * 5.3);
+        let to = length(centre - eye);
+        alpha = smoothstep(0.4, 2.0, rise) * smoothstep(3.0, 9.0, to) * (1.0 - smoothstep(60.0, 90.0, to))
+            * smoothstep(0.0, 0.25, age) * (1.0 - smoothstep(0.6, 1.0, age)) * 0.9;
+        alpha *= step(more.x + 0.3, centre.y);
     } else {
         // A streak in the air: a thread of the wind itself, running the way to go; it curls
         // a little as it runs, and is there for a couple of seconds

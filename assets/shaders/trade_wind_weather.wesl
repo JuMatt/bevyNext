@@ -22,7 +22,8 @@ import bevy_pbr::prepass::utils::prepass_depth;
 /// Tower: centre x, z, base and top altitude. Squall: a point on its foot (x, z) and the way it
 /// moves (x, z). Sea of cloud: its top's altitude, its relief. Haze: scale height, rain.
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> place: vec4<f32>;
-/// Tower: radius, lean of its top (x, z). Squall: top altitude, depth behind the front,
+/// Tower: radius, lean of its top (x, z), how much it is a cap (0 the tall tower with its
+/// anvil, 1 a cap of cumulus on the summits). Squall: top altitude, depth behind the front,
 /// half its length. Haze: gloom (0 day, 1 storm).
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> extent: vec4<f32>;
 /// xy: map coordinates (x, z) of the render origin.
@@ -116,14 +117,18 @@ fn tower_density(p: vec3<f32>, detailed: bool) -> f32 {
     }
     let lean = extent.yz * h * h;
     let r = length(p.xz - place.xy - lean) / extent.x;
-    let envelope = mix(1.0, 0.66, smoothstep(0.05, 0.6, h)) + 0.35 * (1.0 - smoothstep(0.0, 0.16, h)) + 0.85 * smoothstep(0.72, 0.95, h);
+    let cap = extent.w;
+    // (a cap: a broad dome, wide at its base and rounding over, with no anvil)
+    let tower_shape = mix(1.0, 0.66, smoothstep(0.05, 0.6, h)) + 0.35 * (1.0 - smoothstep(0.0, 0.16, h)) + 0.85 * smoothstep(0.72, 0.95, h);
+    let cap_shape = 1.05 * sqrt(max(1.0 - h * h * 1.1, 0.0)) + 0.2 * (1.0 - smoothstep(0.0, 0.2, h));
+    let envelope = mix(tower_shape, cap_shape, cap);
     if r > envelope + 0.75 {
         return 0.0;
     }
-    // Turrets: lumps a few kilometres across, rising slowly
-    let q = (p + vec3<f32>(0.0, -globals.time * 3.0, 0.0)) / 2700.0;
+    // Turrets: lumps a few kilometres across (a cap's, one or two), rising slowly
+    let q = (p + vec3<f32>(0.0, -globals.time * 3.0, 0.0)) / mix(2700.0, 1500.0, cap);
     let lumps = noise3(q) * 0.62 + noise3(q * 2.13 + vec3<f32>(7.3, 1.1, 4.7)) * 0.38;
-    var d = envelope - r + (lumps - 0.5) * 1.45;
+    var d = envelope - r + (lumps - 0.5) * mix(1.45, 1.7, cap);
     d *= smoothstep(0.0, 0.035, h) * (1.0 - smoothstep(0.9, 1.0, h));
     if d <= 0.0 {
         return 0.0;
@@ -311,22 +316,46 @@ fn billow(p: vec2<f32>) -> f32 {
     return 1.0 - abs(2.0 * n - 1.0);
 }
 
-/// The top of the cloud at `xz`, as an altitude: broad swells of it, heaped with smaller ones.
+/// Heaps: the rounded tops of cumulus packed side by side, as a sea of cloud is made (0 to 1):
+/// a dome in each cell of a jittered grid (`p` in cells), its own size and height, the highest
+/// of its neighbours' and its own; between them, creases.
+fn heaps(p: vec2<f32>) -> f32 {
+    // (the four cells nearest: the domes are kept within reach of them, centred in their
+    // cell's middle half and no wider than three quarters of a cell)
+    let base = floor(p - 0.5);
+    var best = 0.0;
+    for (var j = 0; j <= 1; j++) {
+        for (var i = 0; i <= 1; i++) {
+            let c = base + vec2<f32>(f32(i), f32(j));
+            let centre = c + 0.25 + 0.5 * vec2<f32>(hash2(c), hash2(c + 19.7));
+            let size = 0.5 + 0.28 * hash2(c + 41.3);
+            let d = length(p - centre) / size;
+            let dome = sqrt(max(1.0 - d * d, 0.0)) * (0.6 + 0.4 * hash2(c + 7.1));
+            best = max(best, dome);
+        }
+    }
+    return best;
+}
+
+/// The top of the cloud at `xz`, as an altitude: broad swells of it, heaped with cumulus
+/// tops of a kilometre and, in the shading, of a few hundred metres.
 fn cloud_top(xz: vec2<f32>, fine: bool) -> f32 {
     let q = xz + vec2<f32>(globals.time * 2.0, globals.time * 0.7);
     let rot = mat2x2<f32>(0.8, -0.6, 0.6, 0.8);
-    var h = 0.36 * noise2(q / 5200.0) + 0.3 * billow(rot * q / 1900.0 + vec2<f32>(3.1, 7.7));
+    // (the heaps' cells warped a little, so they do not line up)
+    let warp = vec2<f32>(noise2(q / 2100.0), noise2(q / 2100.0 + 9.0)) * 700.0;
+    var h = 0.22 * noise2(q / 6200.0) + 0.55 * heaps(rot * (q + warp) / 1100.0);
     if fine {
-        h += 0.22 * billow(q / 640.0 + vec2<f32>(11.0, 5.0)) + 0.12 * billow(rot * q / 230.0);
+        h += 0.18 * heaps((q - warp) / 380.0 + vec2<f32>(5.0, 2.0)) + 0.05 * billow(rot * q / 120.0);
     } else {
-        h += 0.17;
+        h += 0.1;
     }
     return place.x - place.y * (1.0 - h);
 }
 
 fn cloud_sea(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
     let top = place.x;
-    if eye.y <= cloud_top(eye.xz, true) {
+    if eye.y <= cloud_top(eye.xz, false) - 0.1 * place.y {
         return vec4<f32>(0.0);
     }
     // From above the highest crest: straight down to it first
@@ -341,7 +370,9 @@ fn cloud_sea(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
     var t_before = t;
     for (var i = 0; i < 64; i++) {
         let p = eye + ray * t;
-        let above = p.y - cloud_top(p.xz, t < 30000.0);
+        // (the march follows the coarse heaps only; the fine ones are found by the search
+        // below and drawn in the shading: nine cells a scale is dear at every step)
+        let above = p.y - cloud_top(p.xz, false);
         if above < 0.0 {
             hit = true;
             break;
@@ -367,7 +398,7 @@ fn cloud_sea(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
     for (var k = 0; k < 5; k++) {
         let m = 0.5 * (a + b);
         let p = eye + ray * m;
-        if p.y - cloud_top(p.xz, m < 30000.0) < 0.0 { b = m; } else { a = m; }
+        if p.y - cloud_top(p.xz, false) < 0.0 { b = m; } else { a = m; }
     }
     t = b;
     if t > t_scene {
@@ -386,23 +417,36 @@ fn cloud_sea(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
     let c0 = billow(q / 85.0);
     let cx = billow((q + vec2<f32>(e, 0.0)) / 85.0);
     let cz = billow((q + vec2<f32>(0.0, e)) / 85.0);
-    let normal = normalize(vec3<f32>(h0 - hx + (c0 - cx) * curd, e * 0.2, h0 - hz + (c0 - cz) * curd));
+    let normal = normalize(vec3<f32>(h0 - hx + (c0 - cx) * curd, e * 0.35, h0 - hz + (c0 - cz) * curd));
     let towards_sun = lights.directional_lights[0].direction_to_light;
-    let sunlight = sunlight_at(p, towards_sun);
-    // Soft shadow from the crests towards the sun
-    let ahead = p + towards_sun * 320.0;
-    let shadow = saturate(1.0 - (cloud_top(ahead.xz, fine) - ahead.y) / 60.0);
-    let lambert = saturate(dot(normal, towards_sun) * 0.75 + 0.25) * mix(0.35, 1.0, shadow);
-    // The hollows are blue with the sky's light, the crests white
+    // (its light white, a little warm: the dawn's orange taken mostly out of it, as the eye
+    // takes it out of anything so white)
+    let sun_raw = sunlight_at(p, towards_sun);
+    let sun_grey = dot(sun_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let sunlight = mix(vec3<f32>(sun_grey) * vec3<f32>(1.04, 1.0, 0.94), sun_raw, 0.35);
+    // Long soft shadows in the folds: the crests between here and the sun, a few steps along
+    // the light (a low sun throws them hundreds of metres)
+    var shadow = 1.0;
+    for (var k = 1; k <= 4; k++) {
+        let along = 90.0 * f32(k * k);
+        let ahead = p + towards_sun * along;
+        let over = cloud_top(ahead.xz, false) - ahead.y;
+        shadow = min(shadow, saturate(1.0 - over / (25.0 + along * 0.12)));
+    }
+    let lit = saturate(dot(normal, towards_sun));
+    let wrap = saturate(dot(normal, towards_sun) * 0.6 + 0.4);
+    // The hollows blue with the sky's light, the crests white
     let depth = saturate((top - h0) / place.y);
-    let sky_light = sunlight * vec3<f32>(0.50, 0.62, 0.90) * 0.75;
-    var colour = sunlight * vec3<f32>(1.0, 0.99, 0.97) * (0.12 + 0.95 * lambert) * mix(1.0, 0.55, depth * depth) + sky_light * mix(0.35, 0.75, depth);
-    // Silver towards the sun
-    colour += sunlight * pow(saturate(dot(ray, towards_sun)), 6.0) * 0.35;
-    let seen = exp(-t / 90000.0);
-    colour = mix(sunlight * vec3<f32>(0.80, 0.86, 0.95) * 1.05, colour, seen);
-    // Wisps where it laps round a mountain
-    let lap = smoothstep(0.0, 140.0, t_scene - t);
+    let sky_light = sunlight * vec3<f32>(0.38, 0.52, 0.95) * mix(0.5, 0.26, depth);
+    // (in a crest's shadow only the sky lights it, with a little light wrapped round)
+    var colour = sunlight * (0.06 + 0.9 * mix(wrap * 0.22, lit, shadow)) * mix(1.0, 0.7, depth * depth) + sky_light;
+    // Silver at the edges toward the sun
+    colour += sunlight * pow(saturate(dot(ray, towards_sun)), 6.0) * 0.3 * (1.0 - abs(normal.y));
+    let seen = exp(-t / 120000.0);
+    colour = mix(sunlight * vec3<f32>(0.78, 0.85, 0.97) * 1.0, colour, seen);
+    // Wisps where it laps round a mountain: torn, not a clean line
+    let torn = noise2(p.xz / 60.0 + globals.time * 0.05) * 0.7 + noise2(p.xz / 17.0) * 0.3;
+    let lap = smoothstep(0.0, 60.0 + 260.0 * torn, t_scene - t);
     return vec4<f32>(colour, lap * kind.y);
 }
 

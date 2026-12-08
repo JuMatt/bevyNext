@@ -357,9 +357,16 @@ pub(super) fn load_options() -> (GameSettings, Bindings) {
             }
         }
     }
-    // (`GAME_AIDS=1`: the stamina arc, captions and answer ticks on for this run, to look at them)
+    // (`GAME_AIDS=1`: the stamina arc, captions, answer ticks and lift streaks on for this run,
+    // to look at them; `GAME_LEVEL=1`, `GAME_CALM=1`: hold height, calm reef passes)
     if env_or("GAME_AIDS", 0u8) != 0 {
-        (s.aid_stamina, s.captions, s.aid_answers) = (true, true, true);
+        (s.aid_stamina, s.captions, s.aid_answers, s.aid_lift) = (true, true, true, true);
+    }
+    if env_or("GAME_LEVEL", 0u8) != 0 {
+        s.assist_level = true;
+    }
+    if env_or("GAME_CALM", 0u8) != 0 {
+        s.calm_passes = true;
     }
     if let Ok(blur) = std::env::var("GAME_BLUR") {
         s.motion_blur = blur.trim() != "0";

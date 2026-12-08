@@ -189,6 +189,8 @@ pub struct Journey {
     settle: f32,
     card: Option<(String, f32)>,
     title: f32,
+    /// The credits, rolling: seconds since they began (negative: not rolling).
+    credits: f32,
     prompt: Option<(&'static str, f32)>,
     seen: u32,
     pub objective: Objective,
@@ -231,6 +233,11 @@ pub struct Journey {
     /// (a bit each, as `SIGHTS` lists them).
     free_sky: usize,
     sights: u64,
+    /// Sets of waves at the reef passes (chapter 6, design section 12): seconds into the
+    /// rhythm, and how hard the surf is breaking now (0 a lull, 1 a set; negative: no sets,
+    /// the reef's own steady surf).
+    set_clock: f32,
+    pub sets: f32,
 }
 
 impl Default for Journey {
@@ -249,6 +256,9 @@ impl Default for Journey {
             settle: 0.0,
             card: None,
             title: 0.0,
+            credits: -1.0,
+            set_clock: 0.0,
+            sets: -1.0,
             prompt: None,
             seen: 0,
             objective: Objective::default(),
@@ -519,6 +529,7 @@ impl Plugin for JourneyPlugin {
             .add_systems(Startup, score_setup)
             .add_systems(Update, score_state.after(super::fly))
             .add_systems(Update, sea_state)
+            .add_systems(Update, pass_sets.run_if(in_state(Screen::Playing)))
             .add_systems(Update, call_ring.after(super::fly).run_if(in_state(Screen::Playing)))
             .add_systems(Update, wind_shown.after(super::chase_camera).after(swell_state))
             .init_resource::<airs::Swell>()
@@ -1029,8 +1040,10 @@ fn story(
     if let Some((chapter, beat)) = c.j.change {
         if c.j.fade >= 0.999 {
             if chapter > 7 && chapter != FREE {
-                // The credits are over: back to the menu, the journey told
+                // The credits are over: back to the menu, the journey told (the title's free
+                // flight is now the journey's own)
                 save(0);
+                mark_finished();
                 c.j.places = None;
                 c.j.change = None;
                 flight.active = None;
@@ -1046,6 +1059,7 @@ fn story(
             c.j.first = true;
             c.j.settle = 2.5;
             c.j.reveal = None;
+            c.j.credits = -1.0;
             c.cue.fixed = None;
             if (1..=6).contains(&chapter) {
                 save(chapter);
@@ -1069,14 +1083,17 @@ fn story(
             match std::env::var("JOURNEY_VIEW").as_deref() {
                 Ok("ridge") => {
                     c.j.clock_to = 11.4;
-                    c.j.sky = Sky { cover: 0.72, cloud_base: 1450.0, tower: true, ..Sky::fair() };
+                    c.j.sky = Sky { cover: 0.72, cloud_base: 1450.0, tower: true, visibility: 240_000.0, ..Sky::fair() };
                     c.life.canoe.place(c.p.bay, Vec2::NEG_Y);
                     c.life.canoe.mode = CanoeMode::Hold;
                     let at = c.p.ridge + Vec3::Y * 90.0;
                     c.place = Some(Place::Air(at, (c.p.tahiti_top - at).with_y(-250.0)));
                 }
                 Ok("above") => {
-                    let at = c.p.summit + Vec3::new(-700.0, 160.0, 500.0);
+                    // (mid-morning, the sun low in the east-north-east and to the left: the
+                    // picture is lit from one side, its folds in long shadow)
+                    c.j.clock_to = 8.4;
+                    let at = c.p.summit + Vec3::new(-700.0, 160.0, -500.0);
                     c.place = Some(Place::Air(at, (c.p.summit - at).with_y(-120.0)));
                 }
                 _ => {}
@@ -1213,7 +1230,9 @@ fn enter(c: &mut Ctx, chapter: usize) {
         }
         3 => {
             c.j.clock_to = 6.5;
-            c.j.sky = Sky { cover: 0.95, tower: true, ..Sky::fair() };
+            // (the clear morning of the target picture: Tahiti green across the channel, not a
+            // blue ghost; 110 km of haze hid nearly half of it at 35 km)
+            c.j.sky = Sky { cover: 0.95, tower: true, visibility: 240_000.0, ..Sky::fair() };
             c.life.canoe.place(p.moorea_off, (p.pass_out - p.moorea_off).normalize());
             c.life.canoe.mode = CanoeMode::Hold;
             c.place = Some(Place::Perch(life::PERCH_MAST));
@@ -1330,6 +1349,18 @@ fn prologue(c: &mut Ctx) {
 
 /// The chapter number that stands for free flight after the credits.
 pub const FREE: usize = 9;
+
+/// The credits, a line (or two, split by `|`) at a time over the epilogue's last view.
+/// (Placeholder wording, to be settled by the author.)
+const CREDITS: [&str; 6] = [
+    "THE TERN AND THE CANOE",
+    "A JOURNEY ACROSS THE SOCIETY ISLANDS",
+    "DESIGN, CODE, SOUND|MADE BY HAND",
+    "BUILT WITH BEVY",
+    "TYPE|MONA SANS",
+    "FOR THE NAVIGATORS|WHO FOLLOWED THE BIRDS TO LAND",
+];
+const CREDIT_SECS: f32 = 5.0;
 
 /// Where free flight starts, if the menu chose a place (map coordinates), taken once.
 static FREE_START: Mutex<Option<Vec3>> = Mutex::new(None);
@@ -2146,7 +2177,15 @@ fn the_pass(c: &mut Ctx) {
                 c.here.xz().distance(w[0] + ab * t)
             }).fold(f32::MAX, f32::min);
             let good = off < 170.0 && c.here.y < 40.0;
-            c.life.canoe.top_speed = if good { 14.0 } else { 0.5 };
+            // (the canoe goes in only between sets; once it has gone in, it keeps on, as long as
+            // the line is good. A set or a bad line: it waits outside for the next lull)
+            let lull = c.j.sets < 0.35;
+            if good && (lull || c.j.acc[2] > 0.0) {
+                c.j.acc[2] = 1.0;
+            } else if !good {
+                c.j.acc[2] = 0.0;
+            }
+            c.life.canoe.top_speed = if c.j.acc[2] > 0.0 { 14.0 } else { 0.5 };
             c.go(Ctx::sea(p.havae[3], 9.0), 150.0);
             if c.life.canoe.arrived() {
                 c.life.canoe.top_speed = 22.0;
@@ -2356,7 +2395,12 @@ fn epilogue(c: &mut Ctx) {
             }
         }
         _ => {
-            if c.j.t > 12.0 {
+            // The title, then the credits over the branch and the two birds on it
+            if c.j.t > 12.0 && c.j.credits < 0.0 {
+                c.j.credits = 0.0;
+            }
+            if c.j.credits > CREDITS.len() as f32 * CREDIT_SECS + 3.0 {
+                c.j.credits = -1.0;
                 c.finish();
             }
         }
@@ -2652,12 +2696,17 @@ fn weather(
             }
             Weather::Tower => {
                 *visible = if tower_on > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
-                // (its base at the cumulus layer's, its anvil where the high wind shears it)
-                let (base, top, radius) = (sky.cloud_base.max(900.0) + 150.0, 10_000.0, 6800.0);
-                let lean = Vec2::new(-5200.0, 2600.0);
+                // (its base at the cumulus layer's, its anvil where the high wind shears it. That
+                // is the sign seen from a hundred kilometres out; from Moorea and nearer it is
+                // what the island wears on a fair day: a cap of cumulus sat on its summits, no
+                // anvil, a few kilometres high, its turrets smaller)
+                let cap = 1.0 - ((eye_map.xz().distance(tower_at.xz()) - 45_000.0) / 25_000.0).clamp(0.0, 1.0);
+                let base = sky.cloud_base.max(900.0).min(1400.0 + 250.0 * (1.0 - cap)) + 150.0 * (1.0 - cap);
+                let (top, radius) = (10_000.0 + (3800.0 - 10_000.0) * cap, 6800.0 + 1700.0 * cap);
+                let lean = Vec2::new(-5200.0, 2600.0) * (1.0 - 0.85 * cap);
                 m.kind.y = tower_on;
                 m.place = Vec4::new(tower_at.x, tower_at.z, base, top);
-                m.extent = Vec4::new(radius, lean.x, lean.y, 0.0);
+                m.extent = Vec4::new(radius, lean.x, lean.y, cap);
                 let reach = radius * 2.6;
                 t.translation = origin.render(Vec3::new(tower_at.x + lean.x * 0.5, (base + top) * 0.5, tower_at.z + lean.y * 0.5));
                 t.scale = Vec3::new(reach, (top - base) * 0.5, reach);
@@ -2683,7 +2732,7 @@ fn weather(
                 let above = eye_map.y > top - 420.0;
                 *visible = if sea_on > 0.0 && above { Visibility::Inherited } else { Visibility::Hidden };
                 m.kind.y = sea_on;
-                m.place = Vec4::new(top, 330.0, 0.0, 0.0);
+                m.place = Vec4::new(top, 520.0, 0.0, 0.0);
                 t.translation = eye.translation;
                 t.scale = Vec3::splat(15_000.0);
             }
@@ -2748,6 +2797,47 @@ fn sea_state(
         let speed = if cascade.index == 0 { swell } else { *wind };
         if (settings.wind_speed - speed).abs() > 0.08 {
             settings.wind_speed = speed;
+        }
+    }
+}
+
+/// Sets of waves at the reef passes (design section 12: "a bad line makes it wait outside for
+/// the next set of waves"; section 16: "the reef passes have a calm setting with longer gaps
+/// between waves"). From Te Pari to the lagoon the reef's surf comes in sets: a dozen seconds
+/// of heavy breaking, then a lull. The rhythm is kept here, read by the pass's beat (the
+/// canoe goes in only in a lull) and given to the sea's shader (`map_origin.z`, the set; `w`
+/// 1 while there are sets).
+fn pass_sets(
+    time: Res<Time>,
+    flight: Res<Flight>,
+    settings: Res<super::GameSettings>,
+    mut j: ResMut<Journey>,
+    mut oceans: ResMut<Assets<tahiti::OceanMaterial>>,
+    mut shown: Local<f32>,
+) {
+    let on = flight.active == Some(Mode::Journey) && j.chapter == 6 && (3..=5).contains(&j.beat);
+    let wanted = if on {
+        j.set_clock += time.delta_secs().min(0.05) * j.speed.max(1.0);
+        // (calm: the same sets, twice as far apart)
+        let period = if settings.calm_passes { 100.0 } else { 50.0 };
+        let into = j.set_clock % period;
+        // (three waves building, breaking, dying: about 14 s of a set)
+        let set = super::smoothstep(0.0, 3.0, into) * (1.0 - super::smoothstep(11.0, 16.0, into));
+        j.sets = set;
+        set
+    } else {
+        j.set_clock = 0.0;
+        j.sets = -1.0;
+        -1.0
+    };
+    if (wanted - *shown).abs() < 0.01 {
+        return;
+    }
+    *shown = wanted;
+    let ids: Vec<_> = oceans.ids().collect();
+    for id in ids {
+        if let Some(mut m) = oceans.get_mut(id) {
+            (m.origin.z, m.origin.w) = if wanted < 0.0 { (0.0, 0.0) } else { (wanted, 1.0) };
         }
     }
 }
@@ -2861,10 +2951,22 @@ pub struct WindMaterial {
     /// The spray's light, and how much spray there is.
     #[uniform(3)]
     light: Vec4,
-    /// The sea's height as drawn, the swell's speed, how much the streaks show unasked.
+    /// The sea's height as drawn, the swell's speed, how much the streaks show unasked; w: 1
+    /// when the lift streaks are asked for (`GameSettings::aid_lift`).
     #[uniform(4)]
     more: Vec4,
+    /// The air's rise about the bird, m/s, on an 8 by 8 grid (row by row, four to a vector),
+    /// for the lift streaks.
+    #[uniform(5)]
+    lift: [Vec4; 16],
+    /// The grid's middle (render x, the bird's height, render z) and the size of a cell.
+    #[uniform(6)]
+    lift_grid: Vec4,
 }
+
+/// The lift streaks' grid: cells a side, metres a cell.
+const LIFT_CELLS: usize = 8;
+const LIFT_CELL: f32 = 22.0;
 
 impl Material for WindMaterial {
     fn vertex_shader() -> bevy::shader::ShaderRef {
@@ -2915,6 +3017,7 @@ fn wind_shown(
     mut winds: ResMut<Assets<WindMaterial>>,
     mut shown: Query<(&mut Visibility, &mut Transform, &MeshMaterial3d<WindMaterial>), (With<WindShown>, Without<Camera3d>, Without<Bird>)>,
     mut made: Local<bool>,
+    (settings, island): (Res<super::GameSettings>, Option<Res<tahiti::Island>>),
 ) {
     let (Ok(eye), Ok((bird, b))) = (cameras.single(), birds.single()) else {
         return;
@@ -2948,7 +3051,7 @@ fn wind_shown(
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, kinds);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, corners);
         mesh.insert_indices(bevy::mesh::Indices::U32(indices));
-        let material = winds.add(WindMaterial { wind: Vec4::ZERO, swell: Vec4::ZERO, swell_phase: Vec4::ZERO, light: Vec4::ONE, more: Vec4::ZERO });
+        let material = winds.add(WindMaterial { wind: Vec4::ZERO, swell: Vec4::ZERO, swell_phase: Vec4::ZERO, light: Vec4::ONE, more: Vec4::ZERO, lift: [Vec4::ZERO; 16], lift_grid: Vec4::ZERO });
         commands.spawn((WindShown, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
     }
     let dt = time.delta_secs().min(0.05);
@@ -2990,7 +3093,26 @@ fn wind_shown(
             let spray = ((speed - 3.0) / 6.0).clamp(0.0, 1.3) * ((swell.amplitude - 0.3) / 0.6).clamp(0.0, 1.0) * env_or("WIND_SPRAY", 0.0_f32);
             let light = if journey { j.veil * 1.6 + Vec3::splat(0.4 * (1.0 - 0.85 * j.sky_now.dark)) } else { Vec3::splat(1.6) };
             m.light = light.extend(spray);
-            m.more = Vec4::new(sea, swell.speed, if blind { 0.0 } else { 0.045 }, 0.0);
+            // The lift streaks (an aid, design section 16: "soft streaks where the air rises"):
+            // the air's rise sampled about the bird, on a grid fixed to the map so it does not
+            // swim as she flies
+            let lift_on = journey && settings.aid_lift && !blind;
+            if lift_on {
+                let dem = island.as_ref().map(|i| &*i.dem);
+                let half = LIFT_CELLS as f32 * 0.5;
+                let snap = (here.xz() / LIFT_CELL).round() * LIFT_CELL;
+                for row in 0..LIFT_CELLS {
+                    for col in 0..LIFT_CELLS {
+                        let at = snap + (Vec2::new(col as f32, row as f32) + 0.5 - half) * LIFT_CELL;
+                        let rise = airs::lift_at(dem, &j.env, Vec3::new(at.x, here.y, at.y)).max(0.0);
+                        let n = row * LIFT_CELLS + col;
+                        m.lift[n / 4][n % 4] = rise;
+                    }
+                }
+                let middle = origin.render(Vec3::new(snap.x, here.y, snap.y));
+                m.lift_grid = Vec4::new(middle.x, b.translation.y, middle.z, LIFT_CELL);
+            }
+            m.more = Vec4::new(sea, swell.speed, if blind { 0.0 } else { 0.045 }, if lift_on { 1.0 } else { 0.0 });
         }
     }
 }
@@ -3150,6 +3272,7 @@ fn world_sound(
     birds: Query<(&Bird, &Transform)>,
     creatures: Query<&life::Creature>,
     mut sound: ResMut<WorldSound>,
+    mut captions: ResMut<super::Captions>,
 ) {
     use crate::sounds::ShotKind;
     let heard = std::mem::take(&mut life.heard);
@@ -3261,6 +3384,8 @@ fn world_sound(
                     sound.last[1] = now;
                     play(&mut commands, &sound.reply[((size - 0.9) / 0.3 * 2.99).clamp(0.0, 2.0) as usize], near(d, 140.0).max(0.3));
                     played += 1;
+                    // (its visual twin: a caption, and a tick at the screen's edge toward it)
+                    captions.push("ANSWER", Some(origin.render(at)));
                 }
             }
             ShotKind::Chime => {
@@ -3271,6 +3396,7 @@ fn world_sound(
                 // (the crew answer a call with the conch, a breath after it, and not every time)
                 if now - sound.last[2] > 16.0 && sound.conch_due.is_none() {
                     sound.conch_due = Some((now + 1.3, near(d, 170.0).max(0.25)));
+                    captions.push("CONCH", Some(origin.render(at)));
                 }
             }
         }
@@ -3456,6 +3582,8 @@ struct Card;
 struct Prompt;
 #[derive(Component)]
 struct Title;
+#[derive(Component)]
+struct CreditLine;
 
 /// The fade between chapters, the chapter's card (bottom left, four seconds), first-use prompts
 /// (bottom centre, three seconds) and the title. Nothing else is ever on the screen, unless an
@@ -3474,6 +3602,7 @@ fn interface(
     mut cards: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<Card>, Without<Prompt>, Without<Title>)>,
     mut prompts: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<Prompt>, Without<Card>, Without<Title>)>,
     mut titles: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<Title>, Without<Card>, Without<Prompt>)>,
+    mut credit_lines: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<CreditLine>, Without<Title>, Without<Card>, Without<Prompt>)>,
 ) {
     use super::interface::{fade, spaced, thin};
     const CARD_SECS: f32 = 4.0;
@@ -3490,6 +3619,9 @@ fn interface(
                 });
                 h.spawn(Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(40.0), justify_content: JustifyContent::Center, ..default() }).with_children(|t| {
                     t.spawn((Title, Node { margin: UiRect::left(Val::Px(56.0 * 0.55)), ..default() }, Text::new(""), spaced(&font, 56.0, 0.55), TextColor(Color::WHITE)));
+                });
+                h.spawn(Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(42.0), justify_content: JustifyContent::Center, ..default() }).with_children(|t| {
+                    t.spawn((CreditLine, Node { margin: UiRect::left(Val::Px(30.0 * 0.3)), ..default() }, Text::new(""), TextLayout::justify(Justify::Center), spaced(&font, 30.0, 0.3), TextColor(Color::WHITE)));
                 });
             });
         return;
@@ -3543,6 +3675,22 @@ fn interface(
         }
     } else {
         *idle = 0.0;
+    }
+    for (mut text, mut colour, mut shadow) in &mut credit_lines {
+        if j.credits >= 0.0 {
+            // One line at a time, each faded in and out
+            let k = (j.credits / CREDIT_SECS) as usize;
+            let line = CREDITS.get(k).map(|l| l.replace('|', "\n")).unwrap_or_default();
+            if text.0 != line {
+                text.0 = line;
+            }
+            fade(&mut colour, &mut shadow, ease(j.credits % CREDIT_SECS, CREDIT_SECS, 1.2) * 0.9);
+        } else {
+            fade(&mut colour, &mut shadow, 0.0);
+        }
+    }
+    if j.credits >= 0.0 {
+        j.credits += dt;
     }
     for (mut text, mut colour, mut shadow) in &mut titles {
         if j.title > 0.0 {

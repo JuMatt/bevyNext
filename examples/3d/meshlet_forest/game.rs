@@ -2056,6 +2056,12 @@ fn fly(
         if tuck > 0.0 && forward.y > -0.75 {
             pitch_rate -= tuck * 0.9;
         }
+        // ("Hold height", design section 16: the bird can level itself) with the stick left
+        // alone, the nose eases back to level: a glide that holds its height as well as the air
+        // lets it, and no pitch to keep correcting
+        if settings.assist_level && pitch_in.abs() < 0.12 && tuck <= 0.0 && brake_in <= 0.5 {
+            pitch_rate += (-forward.y.clamp(-1.0, 1.0).asin() * 1.8).clamp(-0.9, 0.9);
+        }
         if flap_in > 0.0 {
             air.stamina = (air.stamina - 4.0 * flap_in * dt).max(0.0);
         } else {

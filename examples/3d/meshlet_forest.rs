@@ -1269,6 +1269,11 @@ fn setup(
                 multiscattering_lut_dirs: 32,
                 multiscattering_lut_samples: 10,
                 sky_view_lut_size: UVec2::new(256, 128),
+                // (the haze the physical air lays over the land stops growing past this:
+                // Bevy's 32 km turned Tahiti, 35 km off across the channel, into a blue ghost
+                // where the journey's chapter 3 wants it green under its cap of cloud. Further
+                // off, the journey's own veil fades the world into the horizon. `AERIAL_MAX`)
+                aerial_view_lut_max_distance: env_or("AERIAL_MAX", if config.tahiti.is_some() { 14_000.0 } else { 3.2e4 }),
                 ..default()
             },
         ));
