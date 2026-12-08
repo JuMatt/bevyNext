@@ -1358,6 +1358,8 @@ fn green_island(c: &mut Ctx) {
             // breakers; the canoe follows the line
             if c.first() {
                 c.life.canoe.sail(&[p.pass_out, p.pass_mid, p.pass_in, p.bay]);
+                // (full morning by the bay: its rays and its sand are for seeing)
+                c.j.clock_to = 8.2;
             }
             c.go(Ctx::sea(p.bay, 12.0), 200.0);
             if c.life.canoe.arrived() || (c.over(p.bay, 250.0) && c.j.t > 120.0) {
@@ -2197,24 +2199,30 @@ fn weather(
         let mut positions = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut walk = |from: Vec3, to: Vec3, width: f32, seed: u32| {
-            let n = 26;
+            // (a leader's path: long sways with short kinks on them, never straight for long)
+            let n = 56;
+            let span = (to - from).length();
             let mut last = from;
+            let mut drift = Vec3::ZERO;
             for i in 1..=n {
                 let h = |q: u32| { let mut v = ((seed * 131 + i as u32) * 97 + q).wrapping_mul(0x9E37_79B9); v ^= v >> 15; v = v.wrapping_mul(0x2C1B_3C6D); (v >> 8) as f32 / (1u32 << 24) as f32 };
                 let f = i as f32 / n as f32;
-                let wander = (to - from).length() * 0.045;
-                let next = if i == n { to } else { from.lerp(to, f) + Vec3::new((h(1) - 0.5) * wander, 0.0, (h(2) - 0.5) * wander) + (last - from.lerp(to, f - 1.0 / n as f32)) * 0.7 };
-                let w = width * (1.0 - 0.5 * f);
+                drift = drift * 0.82 + Vec3::new(h(1) - 0.5, 0.0, h(2) - 0.5) * span * 0.035;
+                let kink = Vec3::new(h(3) - 0.5, 0.0, h(4) - 0.5) * span * 0.012;
+                // (the sway dies away at both ends, which are where they are)
+                let next = if i == n { to } else { from.lerp(to, f) + (drift + kink) * (f * (1.0 - f) * 4.0).min(1.0) };
+                let w = width * (1.0 - 0.45 * f);
                 let base = positions.len() as u32;
                 positions.extend([[last.x - w, last.y, last.z], [last.x + w, last.y, last.z], [next.x - w, next.y, next.z], [next.x + w, next.y, next.z], [last.x, last.y, last.z - w], [last.x, last.y, last.z + w], [next.x, next.y, next.z - w], [next.x, next.y, next.z + w]]);
                 indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 4, base + 5, base + 6, base + 5, base + 7, base + 6]);
                 last = next;
             }
         };
-        // (in a unit box: a kilometre tall when shown; the main stroke and two forks)
-        walk(Vec3::new(0.06, 1.0, 0.0), Vec3::ZERO, 0.0035, 1);
-        walk(Vec3::new(0.035, 0.62, 0.01), Vec3::new(0.2, 0.3, 0.08), 0.0016, 2);
-        walk(Vec3::new(0.02, 0.38, 0.0), Vec3::new(-0.12, 0.16, -0.05), 0.0013, 3);
+        // (in a unit box: a kilometre or three tall when shown; the stroke and its forks)
+        walk(Vec3::new(0.09, 1.0, 0.02), Vec3::ZERO, 0.0022, 1);
+        walk(Vec3::new(0.06, 0.66, 0.015), Vec3::new(0.22, 0.34, 0.09), 0.0012, 2);
+        walk(Vec3::new(0.03, 0.4, 0.01), Vec3::new(-0.13, 0.17, -0.06), 0.0011, 3);
+        walk(Vec3::new(0.14, 0.5, 0.05), Vec3::new(0.3, 0.41, 0.02), 0.0009, 4);
         let count = positions.len();
         let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
@@ -2320,7 +2328,7 @@ fn weather(
     if j.strikes != struck.1 {
         struck.1 = j.strikes;
         // (ahead and to one side, a different place each time)
-        let turn = (now_s * 7.31).sin() * 0.9;
+        let turn = (now_s * 7.31).sin() * 0.5;
         let ahead = (Quat::from_rotation_y(turn) * *eye.forward()).with_y(0.0).normalize_or(Vec3::X);
         struck.0 = (eye.translation + ahead * (sky.visibility * 0.8).clamp(300.0, 6000.0)).with_y(origin.render(Vec3::ZERO).y);
     }

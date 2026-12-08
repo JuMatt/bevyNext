@@ -62,39 +62,93 @@ Positions are latitude and longitude, turned into map coordinates by `Dem::world
 | 6 The Pass | Tahiti Iti, Te Pari, Hava'e | The canoe through the pass | The dive, the ridge, Te Pari, leading west, the pass, the lagoon, the branch |
 | Epilogue | The branch | Time | The egg, the valley's centuries, the chick's glide, the stones under the trees |
 
+## Weather, as drawn
+
+`journey.rs` (`weather`, `rain`) and two shaders.
+
+- **`trade_wind_weather.wesl`**: four things, each marched on the inside of a box with no depth
+  test (the shader stops at the prepass's depth itself), ordered in the blended pass by the
+  material's `order`:
+  - the **veil**: haze, rain, murk and night over the whole view, hiding what is far by how far
+    it is, thinning with height in fair weather (so the horizon goes before the zenith) and
+    uniform in a squall or inside cloud. It replaced `DistanceFog` and the three shells of murk
+    of the first pass, which left a grey wall with a pale lid in hazy weather;
+  - the **tower** of cloud over Tahiti: a volume with a flat base, turrets and an anvil, lit by
+    a short march to the sun, paling with distance;
+  - the **squall**: a shelf of dark cloud running out ahead of its rain, shafts of rain under
+    it, kept abreast of the eye; it comes on over the bird and goes on;
+  - the **sea of cloud** seen from above: a height field with billows, shaded steeper than it
+    is, summits standing out of it.
+- **`trade_wind_rain.wesl`**: the rain is 11 000 particles moved in the vertex shader (each
+  drop's place in a box, its size and fall are in the mesh; the time gives where it is: falling,
+  carried by the wind, swept by gusts, in a box that goes with the eye). Each is a small body of
+  water drawn out along its way past the eye. Where it meets the sea near the eye the CPU
+  throws up small crowns of spray. (A mesh rewritten on the CPU every frame was tried first: it
+  never reached the GPU in this fork.)
+- **Lightning**: a flash of the sun from overhead, the veil and the clouds lit from within, a
+  jagged bolt where it struck, and thunder (`sounds::Storm`, which is also the rain's hiss).
+- **Cumulus**: the existing layer (`trade_wind_clouds.wesl`) with two changes for the journey's
+  skies: bodies reach full height a little way in from their edge (they were cones), with
+  turrets; and the journey keeps the layer 620 m deep.
+- `WEATHER_OFF=bits` hides the veil (1), the tower (2), the squall (4), the sea of cloud (8);
+  `JOURNEY_FLASH=seconds` strikes lightning that often.
+
+## What moves
+
+- **The flock** (and the wild birds that join it) is drawn with the player's own rigged model
+  (`RIGGED_BIRD`), its wings worked as hers are (`journey_life::rigs`): beating when she beats,
+  when they climb and to catch up, the hands lagging the arms, swept back in a fast glide,
+  folded at the roost; each banks into its turns. They keep station on her velocity.
+- **The canoe**: sails that fill and slacken, the steering paddle, foam down both hulls and
+  spray off the bows; the crew lean against the roll, look about them, turn their heads to the
+  bird when she is near or calls, and the navigator's arm goes up.
+- **Whales** come up to breathe (the back rolls through the surface, a blow), move flukes and
+  fins, and breach with white water; **dolphins** beat their tails through each leap.
+- **Rays** are drawn on the water as their shadow (the sea is opaque to what swims under it).
+- **Spray** everywhere is the bird's own wake's drops and foam (`TrailBit`).
+
 ## Where the build is thinner than the design
 
 Stated plainly, so nobody takes the build for the finished four-hour game:
 
 - **Length.** Each chapter's beats exist and chain, but a chapter plays in 8 to 15 minutes, not
   35 to 45: the long legs are shortened and the canoe sails faster than a real one.
-- **Crew.** Rigid figures. Heads turn to the bird and the navigator's arm rises; there are no
-  looping body animations.
-- **Sea life.** The whales, dolphins and fish are rigid models moved along arcs; fish boils,
-  rays and sharks are drawn on the water.
-- **Sound.** Wind, the bird's call and the existing music; no whale song, surf bed or theme
-  written for the journey.
+- **Crew.** Rigid figures that lean with the hull, look about and turn to the bird; the
+  navigator's arm rises. No walking, paddling or hauling.
+- **Sea life.** Whales and dolphins move tail and fins on rigid bodies; fish boils and rays
+  are drawn on the water.
+- **Sound.** Wind, the bird's call, the existing music, and synthesised rain and thunder; no
+  whale song, surf bed or theme written for the journey.
 - **Interface.** Chapter cards and first-use prompts only; no pause arc, photo mode,
   accessibility options or remapping.
 - **Free flight after the credits** is the existing free flight; the thirty signs are not there.
 
 ## What has been checked, and how
 
-The Mac's screen was locked for most of this work, so nothing was played by hand. Checked:
+Nothing here was played by hand: the Mac's screen was locked for most of the work, and a
+locked screen gives black window shots. Everything below was seen in stills read from the
+720p render image (`STILL_IMAGE=2`: no interface on them), the bird flown by `JOURNEY_AUTO=1`.
 
-- Every chapter from the prologue to the epilogue runs its beats in order and hands over to
-  the next under `JOURNEY_AUTO=1`, except the end of chapter 6: there the canoe was seen
-  sailing its course to the pass behind the bird and waiting when the bird flew wide, but the
-  test was not run long enough to see it through, ground and the bird take its branch.
-- Stills (`STILL_IMAGE=2`, 720p, no interface on them) of: the bird on the masthead; the canoe
-  and crew at sea; dawn and the cloud tower in chapter 1; the pile's birds; Moorea at dawn; the
-  squall's rain and gloom; the cloud's floor from above with the summits standing out of it;
-  the canoe under Tahiti Iti; the glade with houses, terraces and the platform; the nest tree.
-- Not looked at: the prologue's lightning, the frigatebird's chase, the dolphins, the whale's
-  breach, the rays, the flying fish, the forest birds, the squall wall as it comes, the
-  inside of the cloud, the flock (formation, circling in lift, leaving), the crew's heads
-  turning and the navigator's arm, the cards, prompts and title, the pass with the canoe
-  in it, the egg and chick on the branch. These are written and compile; expect to tune them.
+- **The whole journey chains**: one run from the prologue (`JOURNEY=0 JOURNEY_SPEED=4
+  JOURNEY_JUMP=1`) went through every beat of chapters 0 to 5 and into chapter 6; chapter 6
+  from the pass to the branch and the epilogue to its last beat were run on their own. The QA
+  pass found and fixed one thing that stopped the journey: the canoe halted its following
+  distance short of the end of its course and never "arrived" (the Hava'e pass).
+- **Seen and judged right**: the canoe and crew close to; the navigator's arm and the heads at
+  a call; the wake and the dolphins at the bows; the flock in formation in the player's model;
+  boobies, noddies, the frigatebird's model; the pile over its fish; whales surfacing, the
+  breach and its white water; dolphins, flying fish, rays, the coconut, the drift log (rebuilt:
+  it was a pale, regular club); the cloud tower from 130 km and from Moorea; the hazy morning of
+  chapter 1; the squall coming on, the rain in it; the prologue's night storm with rain,
+  lightning and its bolt; the climb through cloud and the sea of cloud with its summits; the
+  valley and falls of chapter 5 in mist; the landing beach and glade; the epilogue from the
+  branch (egg, houses, more houses, chick, the forest back).
+- **Not seen**: the chapter cards, the prompts and the title (interface: needs an unlocked
+  screen); the frigatebird's chase; the forest birds of chapter 5; the flock settling beside
+  the bird at the last roost (only its arrival); the crew and sails *in motion* (stills show
+  poses, not movement); thunder and rain as sound (synthesised, never listened to).
+- **Frame times** in these runs (720p, M2 Pro, MetalFX): 16 to 24 ms at sea and in the storm,
+  23 to 30 ms near land.
 
 ## Test switches
 
@@ -105,8 +159,15 @@ The Mac's screen was locked for most of this work, so nothing was played by hand
 - `JOURNEY_SPEED=x`: the story clock and the autopilot run x times faster.
 - `JOURNEY_LOG=1`: logs each beat as it starts.
 - `JOURNEY_JUMP=1` (with the autopilot): long legs are skipped.
-- `JOURNEY_CAM=canoe[,distance]`, `pile` or `site`: the camera stands off the canoe, the bird
-  pile or the epilogue's glade.
+- `JOURNEY_CAM=<what>[,distance[,height[,bearing[,field of view]]]]`: a camera that stands off
+  something and looks at it: `canoe`, `crew`, `bird`, `pile`, `site`, `nest`, `at` (the
+  objective), or the nearest creature of a kind (`flock`, `wild`, `frigate`, `tern`, `booby`,
+  `noddy`, `passing`, `fish`, `dolphin`, `whale`, `calf`, `ray`, `coconut`, `log`, `forest`).
+  `JOURNEY_ORBIT=degrees a second` takes it round.
+- `STILLS=n,seconds` (with `SCREENSHOT=`): n more stills, one every so many seconds: a strip of
+  film, to look at what moves. `GAME_BLUR=0` keeps a moving test camera sharp.
+- `JOURNEY_FLASH=seconds`: lightning that often. `WEATHER_OFF=bits`: hide the veil (1), tower
+  (2), squall (4), sea of cloud (8).
 - `JOURNEY_HUD=1`: speed, height and the story's state as text.
 - `STILL_IMAGE=2` (with `SCREENSHOT=`): the still is read from the render image, which is drawn
   even when the screen is locked or the window covered.
