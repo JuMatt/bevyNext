@@ -173,6 +173,13 @@ pub struct Journey {
     /// Signs found for the crew in chapter 1: the fish, the coconut, the cloud.
     signs: [bool; 3],
     flock_goal: usize,
+    /// The score (`sounds::Score`): the theme's hearings (a count, with which form in its
+    /// fraction: .1 its opening, .2 complete, .3 in full), the strings' swells, the held
+    /// strings of the last dive (0 to 1), and the silence the story asks for.
+    theme: f32,
+    swells: u32,
+    dive: f32,
+    silence: bool,
 }
 
 impl Default for Journey {
@@ -207,6 +214,10 @@ impl Default for Journey {
             log: env_or("JOURNEY_LOG", 0u8) != 0,
             signs: [false; 3],
             flock_goal: 0,
+            theme: 0.0,
+            swells: 0,
+            dive: 0.0,
+            silence: false,
         }
     }
 }
@@ -445,7 +456,12 @@ impl Plugin for JourneyPlugin {
             .add_audio_source::<crate::sounds::Shot>()
             .add_systems(Startup, (storm_sound, world_sound_setup))
             .add_systems(Update, world_sound.after(super::chase_camera).after(rain))
+            .add_audio_source::<crate::sounds::Score>()
+            .add_systems(Startup, score_setup)
+            .add_systems(Update, score_state.after(super::fly))
             .add_systems(Update, sea_state)
+            .init_resource::<airs::Swell>()
+            .add_systems(Update, swell_state.before(super::read_controls))
             .init_resource::<Journey>()
             .init_resource::<Life>()
             .add_systems(Startup, life::setup_life)
@@ -624,7 +640,7 @@ fn auto_controls(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut c
 
 /// `JOURNEY_AUTO=1`: flies the bird to the objective (by hand of God: it turns and climbs
 /// as needed, to check the chapters can be played through, not to play them well).
-fn auto_steer(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut birds: Query<(&mut Bird, &mut Transform)>) {
+fn auto_steer(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut birds: Query<(&mut Bird, &mut Transform)>, swell: Res<airs::Swell>, air: Res<Air>, mut told: Local<(u32, f32)>) {
     if !j.auto || j.fade > 0.5 {
         return;
     }
@@ -632,6 +648,22 @@ fn auto_steer(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut bird
         return;
     };
     if !matches!(bird.perch, Perch::Flying) {
+        return;
+    }
+    // `SURF_TEST=height`: the bird is held that many metres over the swell, flying with it,
+    // and the flight model does the rest: what each crest gives is logged
+    if let Ok(height) = std::env::var("SURF_TEST").map(|h| h.parse::<f32>().unwrap_or(2.0)) {
+        let here = origin.map(t.translation);
+        let level = Vec3::new(swell.to.x, 0.0, swell.to.y);
+        t.look_to(level, Vec3::Y);
+        let sea = swell.height(here.xz());
+        t.translation.y += (sea + height - here.y) * (6.0 * time.delta_secs()).min(1.0);
+        told.1 += time.delta_secs();
+        if air.crests != told.0 || told.1 > 3.0 {
+            told.0 = air.crests;
+            told.1 = 0.0;
+            info!("Surf: crests {} chain {} speed {:.1} m/s ({:.0} km/h) cruise {:.1} above {:.1} m.", air.crests, air.chain, bird.speed, bird.speed * 3.6, air.cruise, air.above);
+        }
         return;
     }
     let dt = time.delta_secs().min(0.05);
@@ -831,6 +863,14 @@ impl Ctx<'_> {
     }
     fn reveal(&mut self, at: Vec3, seconds: f32) {
         self.j.reveal = Some((at, seconds));
+        // (the strings rise with every reveal)
+        if seconds > 5.0 {
+            self.j.swells += 1;
+        }
+    }
+    /// The theme is heard: 1 its opening phrase, 2 complete, 3 in full.
+    fn theme(&mut self, form: u32) {
+        self.j.theme = self.j.theme.floor() + 1.0 + 0.1 * form as f32;
     }
     fn canoe_mast(&self) -> Vec3 {
         self.life.canoe.position() + Vec3::Y * 9.5
@@ -1231,6 +1271,7 @@ fn empty_sea(c: &mut Ctx) {
                 c.j.acc[0] = 1.0;
                 let tower = c.p.tahiti_top + Vec3::Y * 3500.0;
                 c.reveal(tower, 8.0);
+                c.theme(1);
                 c.j.signs[2] = true;
             }
             if c.j.t > 40.0 {
@@ -1725,6 +1766,7 @@ fn mountain(c: &mut Ctx) {
                 c.j.sky.cover = 1.1;
                 c.j.env.thermals.push(Thermal { at: p.summit.xz(), radius: 600.0, strength: 3.0, bottom: top - 100.0, top: p.summit.y + 260.0 });
                 c.reveal(p.summit + Vec3::Y * 40.0, 7.0);
+                c.theme(2);
             }
             c.go(p.summit + Vec3::Y * 80.0, 300.0);
             if c.over(p.summit.xz(), 700.0) {
@@ -2420,6 +2462,101 @@ fn sea_state(
             settings.wind_speed = speed;
         }
     }
+}
+
+/// The swell kept current and given to the water's shader: its phase run on, its height
+/// eased to what the chapter has (higher in the storm, low where the story is not at sea),
+/// its heading the wind's (changed only behind a fade: a train that swung round on screen
+/// would jump under the bird).
+fn swell_state(
+    time: Res<Time>,
+    j: Res<Journey>,
+    flight: Res<Flight>,
+    origin: Res<MapOrigin>,
+    mut swell: ResMut<airs::Swell>,
+    surfaces: Query<&MeshMaterial3d<bevy_fft::prelude::WaterSurfaceMaterial>, With<bevy_fft::prelude::WaterSurfaceTag>>,
+    mut materials: ResMut<Assets<bevy_fft::prelude::WaterSurfaceMaterial>>,
+) {
+    use std::f32::consts::TAU;
+    let dt = time.delta_secs().min(0.05);
+    let journey = flight.active == Some(Mode::Journey);
+    if journey {
+        swell.amplitude_to = env_or("SWELL", if j.env.waves { 1.1 + 0.4 * j.env.rain } else { 0.4 });
+        if j.fade > 0.9 && j.env.wind_to.length_squared() > 0.5 {
+            swell.to = j.env.wind_to.normalize();
+        }
+    } else {
+        swell.amplitude_to = env_or("SWELL", 0.8);
+    }
+    let rate = if j.fade > 0.9 { 10.0 } else { 0.15 };
+    swell.amplitude += (swell.amplitude_to - swell.amplitude).clamp(-rate * dt, rate * dt);
+    swell.phase = (swell.phase - swell.k() * swell.speed * dt).rem_euclid(TAU);
+    swell.group = (swell.group - 0.011 * swell.speed * 0.5 * dt).rem_euclid(TAU);
+    for surface in &surfaces {
+        if let Some(mut material) = materials.get_mut(&surface.0) {
+            let settings = &mut material.extension.settings;
+            settings.swell = Vec4::new(swell.to.x, swell.to.y, swell.amplitude, swell.k());
+            settings.swell_phase = Vec4::new(swell.phase, origin.offset.x, origin.offset.y, swell.group);
+        }
+    }
+}
+
+/// The journey's music (`sounds::Score`): its controls, kept current by [`score_state`].
+#[derive(Resource)]
+struct ScoreSound(crate::sounds::Score);
+
+fn score_setup(mut commands: Commands, mut scores: ResMut<Assets<crate::sounds::Score>>) {
+    let score = crate::sounds::Score::default();
+    commands.spawn((AudioPlayer(scores.add(score.clone())), PlaybackSettings::LOOP));
+    commands.insert_resource(ScoreSound(score));
+}
+
+/// What the music follows (design section 17): the chain of crests, the air's rise, the
+/// canoe's nearness, the flock's size, each call, and what the story asks (the theme, the
+/// strings, silence).
+fn score_state(
+    screen: Res<State<Screen>>,
+    flight: Res<Flight>,
+    settings: Res<super::GameSettings>,
+    controls: Res<Controls>,
+    j: Res<Journey>,
+    life: Res<Life>,
+    air: Res<Air>,
+    origin: Res<MapOrigin>,
+    score: Res<ScoreSound>,
+    birds: Query<(&Bird, &Transform)>,
+    mut calls: Local<f32>,
+) {
+    let s = &score.0;
+    let on = *screen.get() == Screen::Playing && flight.active == Some(Mode::Journey);
+    s.volume.set(if on && settings.music > 0 { settings.music_level as f32 / 10.0 } else { 0.0 });
+    let Ok((bird, t)) = birds.single() else {
+        return;
+    };
+    if !on {
+        return;
+    }
+    // (a chapter's colour is set behind its fade, never under a tune)
+    if j.fade > 0.9 {
+        s.chapter.set(j.chapter as f32);
+    }
+    let flying = matches!(bird.perch, Perch::Flying);
+    s.surf.set(if flying { air.chain as f32 } else { 0.0 });
+    s.lift.set(if flying && bird.flapping < 0.3 { air.lift.clamp(0.0, 6.0) } else { 0.0 });
+    // (inside cloud: nothing to see by, in no rain)
+    s.cloud.set(((1.0 - j.sky_now.visibility / 500.0) * (1.0 - j.sky_now.rain)).clamp(0.0, 1.0));
+    let here = origin.map(t.translation);
+    let canoe = life.canoe.position().distance(here);
+    s.pulse.set(if life.canoe.shown { (1.0 / (1.0 + (canoe / 180.0).powi(2))).clamp(0.0, 1.0) } else { 0.0 });
+    s.flock.set(life.flock as f32);
+    if controls.call {
+        *calls += 1.0;
+        s.call.set(*calls);
+    }
+    s.theme.set(j.theme);
+    s.swell.set(j.swells as f32);
+    s.dive.set(j.dive);
+    s.silence.set(if j.silence || j.fade > 0.5 { 1.0 } else { 0.0 });
 }
 
 /// The world's sounds (`sounds::Scene`, `sounds::Shot`): the levels the game keeps current,

@@ -84,11 +84,32 @@ struct Air {
     sink: f32,
     /// 0 to 100. Flapping spends it; gliding, rising air, a perch and a fish give it back.
     stamina: f32,
+    /// The speed a level glide settles at, metres per second: 70 km/h low down and in lift,
+    /// less above 20 m where nothing gives the bird energy, more while a chain of crests lasts.
+    cruise: f32,
+    /// Surfing the swell (design section 4): clean crests crossed in a row, seconds since the
+    /// last, where the bird was against the nearest crest last frame (radians of the wave),
+    /// how many crests it has ever taken (what hears and shows them counts on from there),
+    /// and the upward kick of the last, metres per second, dying away.
+    chain: u32,
+    since_crest: f32,
+    crest_side: f32,
+    crests: u32,
+    pop: f32,
+    /// Metres above the water (or the ground, or the canopy) last frame.
+    above: f32,
+    /// Over the sea, away from land.
+    at_sea: bool,
+    /// A wingtip is in the water (0 to 1); the bird struck the water this frame.
+    wingtip: f32,
+    hit: bool,
+    /// What the bird is carried along with when it hovers by something that moves (the canoe).
+    carry: Vec3,
 }
 
 impl Default for Air {
     fn default() -> Self {
-        Self { lift: 0.0, wind: Vec3::ZERO, sink: 1.0, stamina: 100.0 }
+        Self { lift: 0.0, wind: Vec3::ZERO, sink: 1.0, stamina: 100.0, cruise: 19.4, chain: 0, since_crest: 0.0, crest_side: 0.0, crests: 0, pop: 0.0, above: 100.0, at_sea: false, wingtip: 0.0, hit: false, carry: Vec3::ZERO }
     }
 }
 
@@ -132,6 +153,9 @@ pub struct GameSettings {
     /// Music and sound effects (wind, the bird's call) levels, 0 to 10.
     pub music_level: u8,
     pub sfx_level: u8,
+    /// The height the world is rendered at, in pixels (720, 900 or 1080), before the upscale
+    /// to the window's 1440.
+    pub render_height: u32,
 }
 
 /// What the flight is: whether one is under way (the menu then offers to resume), and a new
@@ -506,6 +530,7 @@ impl Plugin for GamePlugin {
                 music: 2,
                 music_level: 7,
                 sfx_level: 10,
+                render_height: env_or("HEIGHT", 720u32),
             })
             .init_resource::<Flight>()
             .init_resource::<Controls>()
@@ -562,7 +587,7 @@ impl Plugin for GamePlugin {
                     .after(read_controls)
                     .run_if(in_state(Screen::Playing)),
             )
-            .add_systems(Update, apply_settings);
+            .add_systems(Update, (apply_settings, switch_resolution, apply_resolution).chain());
     }
 }
 
@@ -1406,6 +1431,7 @@ fn menu_items(screen: Screen, flight: &Flight, settings: &GameSettings, course: 
             format!("Motion blur: {}", on(settings.motion_blur)),
             format!("Invert pitch: {}", on(settings.invert_pitch)),
             format!("Display: {}", if settings.fullscreen { "Fullscreen" } else { "Windowed" }),
+            format!("Render resolution: {}p  (shown at 1440p)", settings.render_height),
             "Audio".into(),
             "Back".into(),
         ],
@@ -1625,7 +1651,14 @@ fn menu_input(
             0 => settings.motion_blur = !settings.motion_blur,
             1 => settings.invert_pitch = !settings.invert_pitch,
             2 => settings.fullscreen = !settings.fullscreen,
-            3 => next.set(Screen::Audio),
+            3 => {
+                settings.render_height = match settings.render_height {
+                    h if h < 900 => 900,
+                    h if h < 1080 => 1080,
+                    _ => 720,
+                }
+            }
+            4 => next.set(Screen::Audio),
             _ => next.set(Screen::Menu),
         },
         Screen::Audio => match selected.0 {
@@ -1699,10 +1732,37 @@ fn menu_input(
     }
 }
 
+/// The render resolution follows the setting (with MetalFX: the image the 3D camera draws
+/// into is resized, and the scaler remade for it).
+#[cfg(target_os = "macos")]
+fn apply_resolution(settings: Res<GameSettings>, mut images: ResMut<Assets<Image>>, fx: Option<ResMut<crate::metalfx::MetalFxImages>>) {
+    if let Some(mut fx) = fx
+        && fx.input_size.y != settings.render_height.min(fx.output_size.y)
+    {
+        crate::metalfx::set_input_height(&mut images, &mut fx, settings.render_height);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apply_resolution() {}
+
+/// `RENDER_SWITCH=height`: the setting is changed to that 25 seconds in, as the menu would
+/// (to check the change while running, where no key can be pressed).
+fn switch_resolution(time: Res<Time>, mut settings: ResMut<GameSettings>) {
+    if time.elapsed_secs() > 25.0
+        && let Ok(h) = std::env::var("RENDER_SWITCH")
+        && let Ok(h) = h.parse::<u32>()
+        && settings.render_height != h
+    {
+        settings.render_height = h;
+    }
+}
+
 /// Motion blur and music follow the settings.
 fn apply_settings(
     mut commands: Commands,
     settings: Res<GameSettings>,
+    flight: Res<Flight>,
     screen: Res<State<Screen>>,
     cameras: Query<(Entity, Has<MotionBlur>), With<Camera3d>>,
     sounds: Option<Res<Sounds>>,
@@ -1735,7 +1795,9 @@ fn apply_settings(
         }
     }
     if let Some(s) = sounds {
-        s.music_volume.set(if settings.music > 0 { 0.7 * settings.music_level as f32 / 10.0 } else { 0.0 });
+        // (the journey has its own score: the tunes of the other modes are not played over it)
+        let tunes = settings.music > 0 && flight.active != Some(Mode::Journey);
+        s.music_volume.set(if tunes { 0.7 * settings.music_level as f32 / 10.0 } else { 0.0 });
         // The wind only while flying, at the effects level
         s.wind_volume.set(if playing { settings.sfx_level as f32 / 10.0 } else { 0.0 });
         s.music_track.set(settings.music.saturating_sub(1) as f32);
@@ -1892,10 +1954,13 @@ fn fly(
     flight: Res<Flight>,
     mut air: ResMut<Air>,
     spots: Res<PerchSpots>,
+    swell: Res<journey_air::Swell>,
 ) {
+    let dem = island.as_ref().map(|i| i.dem.clone());
     let island = island.as_ref().map(|i| Land::new(i, &origin));
     let dt = time.delta_secs().min(0.05);
     let journey = flight.active == Some(Mode::Journey);
+    air.hit = false;
     // What it leaves in the sand at `p` (render coordinates), heading along `h`
     // (off unless `SAND_MARKS=1`, with the shuffle that makes most of them: set aside for now.
     // The marks are shapes drawn into the sand's shading, not sand that is moved)
@@ -2184,15 +2249,21 @@ fn fly(
         if flap_in > 0.0 {
             air.stamina = (air.stamina - 4.0 * flap_in * dt).max(0.0);
         } else {
-            air.stamina = (air.stamina + if air.lift > 0.5 { 3.0 } else { 1.0 } * dt).min(100.0);
+            air.stamina = (air.stamina + if air.lift > 0.5 || air.chain > 0 { 3.0 } else { 1.0 } * dt).min(100.0);
         }
+    }
+    // Flaring (the brake held): the bird can slow right down, to a hover on beating wings
+    // while it has the strength, beside the canoe's deck or over anything it wants to look at
+    let hover = if journey && brake_in > 0.5 && air.stamina > 0.0 { 1.0 - smoothstep(6.0, 11.0, bird.speed) } else { 0.0 };
+    if hover > 0.0 {
+        air.stamina = (air.stamina - 2.5 * hover * dt).max(0.0);
     }
     // No loops: the nose stops short of straight up or down
     if (forward.y > 0.94 && pitch_rate > 0.0) || (forward.y < -0.94 && pitch_rate < 0.0) {
         pitch_rate = 0.0;
     }
     // Stall: too slow, the nose drops
-    if bird.speed < 10.0 {
+    if bird.speed < 10.0 && hover <= 0.0 {
         pitch_rate -= (10.0 - bird.speed) * 0.25;
     }
     // Near the ceiling, the nose is pushed down
@@ -2204,16 +2275,28 @@ fn fly(
     t.rotate(Quat::from_axis_angle(right, pitch_rate * dt));
     // A banked bird turns: g tan(bank) / speed, about the vertical
     let bank = (-t.right().y).clamp(-0.98, 0.98).asin();
-    let yaw_rate = 9.81 * bank.tan().clamp(-3.0, 3.0) / bird.speed.max(8.0) + roll_in * 0.25;
+    // (a wingtip in the water pulls the turn tighter)
+    air.wingtip = if air.at_sea && air.above < 1.3 && bank.abs() > 0.45 && bird.speed > 12.0 { 1.0 } else { (air.wingtip - 4.0 * dt).max(0.0) };
+    let yaw_rate = (9.81 * bank.tan().clamp(-3.0, 3.0) / bird.speed.max(8.0) + roll_in * 0.25) * (1.0 + 0.6 * air.wingtip);
     if bird.roll_left <= 0.0 {
         t.rotate(Quat::from_rotation_y(-yaw_rate * dt));
     }
     // Speed
     let forward = *t.forward();
-    let thrust = 2.2 + flap_in * if journey { 5.0 } else { 9.0 };
-    let drag = 0.0045 * bird.speed * bird.speed * (1.0 + brake_in * 2.5) * (1.0 - 0.45 * tuck);
+    // The journey's glide (design section 4): low over the sea or the land, and in rising air,
+    // a level glide holds 70 km/h; above 20 m with nothing under the wings it slowly loses
+    // speed, so that energy has to be found: in the swell, in lift, in height spent. A chain
+    // of crests holds the speed each one gave, while it lasts
+    let top = 27.8 + 2.78 * air.chain.min(6) as f32;
+    if journey {
+        let to = if air.chain > 0 { top * 0.94 } else if air.above < 20.0 || air.lift > 0.5 { 19.4 } else { 14.5 };
+        let down = if air.cruise > 19.4 { 2.5 } else { 0.3 };
+        air.cruise += (to - air.cruise).clamp(-down * dt, 8.0 * dt);
+    }
+    let thrust = if journey { 0.0045 * air.cruise * air.cruise + flap_in * 5.0 } else { 2.2 + flap_in * 9.0 };
+    let drag = 0.0045 * bird.speed * bird.speed * (1.0 + brake_in * 2.5) * (1.0 - 0.45 * tuck) + if journey { brake_in * 3.0 } else { 0.0 };
     bird.speed += (thrust - drag - 9.81 * forward.y * 0.9) * dt;
-    bird.speed = bird.speed.clamp(7.0, 80.0);
+    bird.speed = bird.speed.clamp(if journey && brake_in > 0.5 { 1.5 } else { 7.0 }, 80.0);
     // (a tired bird beats slowly; one with nothing left holds its wings out)
     let beat = if journey { flap_in * (0.55 + 0.45 * (air.stamina / 30.0).min(1.0)) } else { flap_in };
     bird.flapping += ((beat.max(if bird.speed < 14.0 && (!journey || air.stamina > 0.0) { 0.8 } else { 0.0 })) - bird.flapping) * (4.0 * dt).min(1.0);
@@ -2221,8 +2304,19 @@ fn fly(
     if journey {
         // Gliding sinks 1.4 m/s (14 to 1 at cruise), more in rain; flapping climbs 3; the
         // air's own rise or fall and the wind's drift on top
-        t.translation.y += (air.lift - 1.4 * air.sink + 3.0 * flap_in) * dt;
-        t.translation += air.wind * dt;
+        // (close over the water the air under the wings bears the bird up: the sink falls
+        // away in the last few metres, as it does for every seabird that skims)
+        let cushion = if air.at_sea { 0.3 + 0.7 * smoothstep(1.0, 7.0, air.above) } else { 1.0 };
+        air.pop *= (-2.2 * dt).exp();
+        t.translation.y += (air.lift - 1.4 * air.sink * cushion * (1.0 - hover) + 3.0 * flap_in + air.pop) * dt;
+        t.translation += (air.wind + air.carry * hover) * dt;
+    }
+    if hover > 0.0 {
+        // (hovering: the body nose-up on beating wings)
+        bird.flare += (0.7 * hover - bird.flare) * (5.0 * dt).min(1.0);
+        bird.flapping = bird.flapping.max(hover);
+    } else if matches!(bird.perch, Perch::Flying) {
+        bird.flare *= (-5.0 * dt).exp();
     }
     // Bounds: the ceiling, the canopy and the sea (brushing them slows and lifts the bird)
     t.translation.y = t.translation.y.min(ceiling);
@@ -2231,8 +2325,22 @@ fn fly(
         // Over land, clear of the canopy; over the sea, the bird may skim to 60 cm off the water (the swell)
         let ground = island.ground(x, z);
         let margin = if ground < 0.0 { SKIM_FLOOR } else { 1.5 };
-        let surface = ground.max(0.0) + 24.0 * island.forest_cover(x, z) * 0.85 + margin;
+        // (over the sea, the swell under the bird is the surface)
+        let here = origin.map(t.translation).xz();
+        let sea = if ground < 0.0 { swell.height_at(dem.as_deref(), here) } else { 0.0 };
+        let surface = ground.max(0.0) + sea + 24.0 * island.forest_cover(x, z) * 0.85 + margin;
+        air.above = t.translation.y - (surface - margin);
+        air.at_sea = ground < -1.0;
+        if journey {
+            surf(&mut air, &mut bird, &swell, here, dt);
+        }
         if t.translation.y < surface {
+            // (flown into the water, not laid along it: it costs speed and the chain)
+            if journey && ground < 0.0 && forward.y * bird.speed < -4.0 {
+                bird.speed *= 0.6;
+                air.chain = 0;
+                air.hit = true;
+            }
             t.translation.y = surface;
             bird.speed *= 1.0 - 0.8 * dt;
             let f = *t.forward();
@@ -2244,6 +2352,37 @@ fn fly(
         }
     }
     sounds.wind_speed.set(bird.speed);
+}
+
+/// Surfing the swell (design section 4). Within 8 m of the water, a crest crossed within 3 m
+/// of its top kicks the bird upward and gives it 20 km/h; each clean crest in a row raises the
+/// speed it may keep, from 100 to 160 km/h. The chain breaks above 20 m, or when a crest is
+/// missed (the time to the next one and half as much again, and never less than 4 seconds).
+fn surf(air: &mut Air, bird: &mut Bird, swell: &journey_air::Swell, here: Vec2, dt: f32) {
+    use std::f32::consts::TAU;
+    air.since_crest += dt;
+    if !air.at_sea || swell.amplitude < 0.3 {
+        air.chain = 0;
+        air.crest_side = 0.0;
+        return;
+    }
+    let theta = swell.theta(here);
+    let side = theta - (theta / TAU).round() * TAU;
+    let crossed = air.crest_side != 0.0 && side.signum() != air.crest_side.signum() && side.abs() < 1.0 && air.crest_side.abs() < 1.0;
+    air.crest_side = if side == 0.0 { 1e-4 } else { side };
+    if crossed && air.above < 3.0 {
+        air.chain += 1;
+        air.crests += 1;
+        air.since_crest = 0.0;
+        let top = 27.8 + 2.78 * air.chain.min(6) as f32;
+        bird.speed = (bird.speed + 5.5).min(top.max(bird.speed));
+        air.pop = 2.6;
+    }
+    // (how long until the next crest comes under, at the speed the bird closes on the train)
+    let closing = (bird.speed - swell.speed).abs().max(6.0);
+    if air.above > 20.0 || air.since_crest > (1.5 * swell.length / closing).max(4.0) {
+        air.chain = 0;
+    }
 }
 
 /// Once the rigged model's scene is in, the bones the game moves get their parts: the
@@ -2335,7 +2474,10 @@ fn water_trail(
     mut carry: Local<f32>,
     mut seed: Local<u32>,
     origin: Res<MapOrigin>,
+    air: Res<Air>,
+    swell: Res<journey_air::Swell>,
 ) {
+    let dem = island.as_ref().map(|i| i.dem.clone());
     let island = island.as_ref().map(|i| Land::new(i, &origin));
     let Some(assets) = assets else {
         return;
@@ -2352,13 +2494,16 @@ fn water_trail(
         if bit.spray {
             bit.velocity.y -= 9.81 * dt;
             t.translation += bit.velocity * dt;
-            if t.translation.y < 0.0 {
+            if t.translation.y < swell.height_at(dem.as_deref(), origin.map(t.translation).xz()) - 0.1 {
                 bit.age = bit.life;
             }
             t.scale = Vec3::splat(bit.size * (1.0 - 0.5 * k));
         } else {
-            // The wake spreads sideways as it fades
+            // The wake spreads sideways as it fades, and rides the swell that passes under it
             t.scale = foam_scale(bit.size, k);
+            if origin.map(t.translation).y < 3.0 {
+                t.translation.y = swell.height_at(dem.as_deref(), origin.map(t.translation).xz()) + 0.06;
+            }
         }
         let fade = if bit.spray { &assets.drop_fade } else { &assets.foam_fade };
         let step = ((k * fade.len() as f32) as usize).min(fade.len() - 1);
@@ -2373,8 +2518,14 @@ fn water_trail(
     if island.ground(p.x, p.z) >= 0.0 {
         return;
     }
-    let height = p.y - SKIM_FLOOR;
-    let strength = (1.0 - height / 1.0).clamp(0.0, 1.0).powf(0.7) * ((bird.speed - 8.0) / 25.0).clamp(0.3, 1.0);
+    let height = air.above - SKIM_FLOOR;
+    let sea = p.y - air.above;
+    let mut strength = (1.0 - height / 1.0).clamp(0.0, 1.0).powf(0.7) * ((bird.speed - 8.0) / 25.0).clamp(0.3, 1.0);
+    // (a wingtip cutting the water throws its own spray; striking the water, a burst of it)
+    strength = strength.max(0.8 * air.wingtip).max(if air.hit { 1.0 } else { 0.0 });
+    if air.hit {
+        *carry += 0.2;
+    }
     if strength <= 0.0 {
         *carry = 0.0;
         return;
@@ -2388,7 +2539,7 @@ fn water_trail(
     *carry += dt;
     while *carry > 0.025 {
         *carry -= 0.025;
-        let at = Vec3::new(p.x, 0.06, p.z) - forward * 0.2;
+        let at = Vec3::new(p.x, sea + 0.06, p.z) - forward * 0.2 - b.right().with_y(0.0) * (-b.right().y).signum() * 0.9 * air.wingtip;
         // (each patch a little turned and shifted, so they merge into one wake)
         let size = 0.25 + 0.25 * strength;
         let twist = (rand() - 0.5) * 0.6;
@@ -2668,7 +2819,11 @@ fn chase_camera(
     birds: Query<(&Bird, &Transform), Without<Camera3d>>,
     mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
     origin: Res<MapOrigin>,
+    air: Res<Air>,
+    swell: Res<journey_air::Swell>,
+    mut framing: Local<(f32, f32)>,
 ) {
+    let dem = island.as_ref().map(|i| i.dem.clone());
     let island = island.as_ref().map(|i| Land::new(i, &origin));
     let (Ok((bird, b)), Ok((mut c, mut projection))) = (birds.single(), cameras.single_mut()) else {
         return;
@@ -2708,18 +2863,28 @@ fn chase_camera(
     orbit.y = (orbit.y + controls.look.y * 1.4 * dt).clamp(-0.6, 1.1);
     // (high enough to see the bird's back and spread wings, not their edges)
     // (the journey's camera sits closer and lower, and drops back as the bird gathers speed)
-    let fast = ((bird.speed - 22.0) / 30.0).clamp(0.0, 1.0);
-    let behind = if journey { -forward * (4.4 + 3.6 * fast) + Vec3::Y * (1.7 + 0.6 * fast) } else { -forward * 5.5 + Vec3::Y * 2.6 } * k_cam;
+    // The journey's (design section 15): about 3 m behind and 1 m above; skimming, within 8 m
+    // of the water, it drops to just over the bird's back and tilts up a little, so the
+    // surface rushes under the frame; in a dive it falls back to about 6 m
+    let fast = ((bird.speed - 19.4) / 25.0).clamp(0.0, 1.0);
+    let skim_now = if journey && air.at_sea && matches!(bird.perch, Perch::Flying) { 1.0 - smoothstep(3.0, 8.0, air.above) } else { 0.0 };
+    let dive_now = if journey { smoothstep(0.25, 0.7, -forward.y) * smoothstep(20.0, 32.0, bird.speed) } else { 0.0 };
+    framing.0 += (skim_now - framing.0) * (1.0 - (-2.5 * dt).exp());
+    framing.1 += (dive_now - framing.1) * (1.0 - (-2.5 * dt).exp());
+    let (skim, dive) = *framing;
+    let behind = if journey { -forward * (3.9 + 0.7 * fast + 2.4 * dive) + Vec3::Y * (1.3 - 0.6 * skim + 0.3 * dive) } else { -forward * 5.5 + Vec3::Y * 2.6 } * k_cam;
     let level = forward.with_y(0.0).normalize_or(Vec3::NEG_Z);
     let side = level.cross(Vec3::Y);
     let offset = Quat::from_rotation_y(-orbit.x) * Quat::from_axis_angle(side, -orbit.y) * behind;
     let desired = b.translation + offset;
-    let k = 1.0 - (-7.0 * dt).exp();
+    // (the journey's camera keeps close at any speed: an easy follow left the bird a speck
+    // ten metres ahead at 160 km/h)
+    let k = 1.0 - (-if journey { 20.0 } else { 7.0 } * dt).exp();
     c.translation = c.translation.lerp(desired, k);
     if let Some(island) = island {
         // (over land it may come down near a resting bird; over the sea it stays clear of the swell)
         let g = island.ground(c.translation.x, c.translation.z);
-        let ground = if g > 0.0 { g + 0.35 } else { 1.0 };
+        let ground = if g > 0.0 { g + 0.35 } else { 0.45 + swell.height_at(dem.as_deref(), origin.map(c.translation).xz()).max(0.0) };
         c.translation.y = c.translation.y.max(ground);
     }
     // The view leans a little with the bird's bank, but not with a barrel roll: during one (and
@@ -2730,7 +2895,7 @@ fn chase_camera(
     // Behind, it looks ahead of the bird; swung round, at the bird
     let round = orbit.x.min(std::f32::consts::TAU - orbit.x);
     let swung = (round / 1.2).max(orbit.y.abs() / 0.6).min(1.0);
-    let mut target = (b.translation + (forward * 10.0 - Vec3::Y * 0.6) * k_cam).lerp(b.translation, swung);
+    let mut target = (b.translation + (forward * 10.0 - Vec3::Y * (0.6 - 1.3 * skim)) * k_cam).lerp(b.translation, swung);
     // The journey's cues: the look button swings the view to the goal; a reveal lifts the
     // camera off the bird to hold what it has come upon. The bird stays in hand throughout
     let wanted = if !journey {
@@ -2751,8 +2916,10 @@ fn chase_camera(
     let look = Transform::from_translation(c.translation).looking_at(target, up);
     c.rotation = c.rotation.slerp(look.rotation, (1.0 - (-10.0 * dt).exp()).min(1.0));
     if let Projection::Perspective(p) = projection.as_mut() {
+        // (the journey's: 62 degrees in a level glide, opening to 90 at top speed)
         let wide = ((bird.speed - 20.0) / 40.0).clamp(0.0, 1.0);
-        p.fov = (50.0 + 18.0 * wide).to_radians();
+        let wanted = if journey { 62.0 + 28.0 * fast * fast.sqrt() } else { 50.0 + 18.0 * wide };
+        p.fov += (wanted.to_radians() - p.fov) * (1.0 - (-3.0 * dt).exp());
     }
 }
 

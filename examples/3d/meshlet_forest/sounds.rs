@@ -1252,6 +1252,789 @@ impl Decodable for Shot {
     }
 }
 
+// ---- The score ----
+
+/// The journey's music, in layers the game opens and closes: with every control at rest it
+/// is silent, for wind and water are the game's main sound and music is rare.
+/// `volume` 0 to 1, the level of it all. `surf`: the clean crests surfed in a row; the surf
+/// layer opens at three, grows a little up to eight, and falls away when the chain breaks.
+/// `theme`: each change plays the theme once, in the form its fraction names: .1 the opening
+/// phrase alone on the flute, .2 the whole melody over a quiet pad, .3 the whole melody with
+/// strings and drums (any other fraction stops it). `lift`: the rate of climb without
+/// flapping, m/s (0 to 6), a drone that rises with it, faint in clear air and plain inside
+/// cloud (`cloud` 0 to 1). `pulse` 0 to 1: how near the canoe is, a slow low drum. `swell`:
+/// each change is one swell of strings, twelve seconds long. `dive` 0 to 1 holds a climbing
+/// string texture. `call`: each change is the bird calling, answered by soft voices on the
+/// harmony of the moment, as many as half the flock (`flock` 0 to 12, none at 0). `silence`
+/// 0 to 1: everything fades out over three seconds, and back when it is let go. `chapter`
+/// 0 to 7 colours the tempo and the brightness (4 is the dark one, and turns to the minor).
+#[derive(Asset, TypePath, Clone, Default)]
+pub struct Score {
+    pub volume: Shared,
+    pub surf: Shared,
+    pub theme: Shared,
+    pub lift: Shared,
+    pub cloud: Shared,
+    pub pulse: Shared,
+    pub swell: Shared,
+    pub dive: Shared,
+    pub call: Shared,
+    pub flock: Shared,
+    pub silence: Shared,
+    pub chapter: Shared,
+}
+
+/// The share of the way to its target a smoothed level goes each sample, to take about
+/// `seconds` over it.
+const fn ease(seconds: f32) -> f32 {
+    1.0 / (seconds * RATE as f32)
+}
+
+const REST: i32 = 0;
+/// The theme, in D with a lydian turn (the G sharp of bar 11): sixteen bars of four beats,
+/// each entry a length in beats and a note. Bars 1 to 4 ask (and end open, on E), 5 to 8
+/// answer, 9 to 12 climb to the high E and come down through the G sharp, 13 to 16 are the
+/// opening again, brought home to D.
+const THEME: &[(f32, i32)] = &[
+    (1.5, 74), (0.5, 81), (2.0, 78),
+    (1.0, 76), (1.0, 78), (2.0, 81),
+    (1.5, 83), (0.5, 81), (1.0, 78), (1.0, 74),
+    (3.0, 76), (1.0, REST),
+    (1.5, 74), (0.5, 81), (2.0, 78),
+    (1.0, 76), (1.0, 78), (2.0, 81),
+    (1.0, 83), (1.0, 86), (1.0, 83), (1.0, 81),
+    (3.0, 78), (1.0, REST),
+    (1.0, 81), (1.0, 83), (2.0, 86),
+    (1.5, 88), (0.5, 86), (2.0, 81),
+    (1.0, 83), (1.0, 81), (1.0, 80), (1.0, 78),
+    (3.0, 76), (1.0, REST),
+    (1.5, 74), (0.5, 81), (2.0, 78),
+    (1.0, 76), (1.0, 78), (2.0, 81),
+    (1.5, 83), (0.5, 81), (1.0, 78), (1.0, 76),
+    (4.0, 74),
+];
+/// The entries of the opening phrase (the first hearing stops on its long E).
+const THEME_OPENING: usize = 11;
+/// The chords: a bass note and three above it. D, G (with the F sharp: lydian), B minor,
+/// A without its third, D over F sharp, E major (the lydian second), and A higher up for
+/// the top of the dive.
+const SCORE_CHORDS: [[i32; 4]; 7] = [
+    [38, 57, 62, 66],
+    [43, 59, 62, 66],
+    [47, 59, 62, 66],
+    [45, 57, 59, 64],
+    [42, 57, 62, 66],
+    [40, 56, 59, 64],
+    [45, 64, 69, 71],
+];
+/// The chord under each bar of the theme.
+const THEME_CHORDS: [usize; 16] = [0, 1, 2, 3, 0, 1, 2, 4, 1, 3, 5, 3, 0, 1, 3, 0];
+/// The theme's beats a minute, and the surf layer's and the canoe's pulse.
+const THEME_TEMPO: f32 = 66.0;
+const SURF_TEMPO: f32 = 120.0;
+const PULSE_TEMPO: f32 = 60.0;
+/// Each chapter's colour: its tempo against the written one, its brightness, and whether
+/// it leans on B minor (the same notes, the darker end of them).
+const COLOURS: [(f32, f32, bool); 8] = [
+    (1.0, 1.0, false),
+    (0.97, 0.95, false),
+    (1.03, 1.05, false),
+    (1.0, 1.0, false),
+    (0.88, 0.6, true),
+    (0.94, 0.9, false),
+    (1.06, 1.15, false),
+    (1.0, 1.0, false),
+];
+
+/// A longer reverb than the tunes' (six combs, three all-passes; about three seconds).
+struct Hall {
+    combs: Vec<(Vec<f32>, usize, f32)>,
+    passes: Vec<(Vec<f32>, usize)>,
+}
+
+impl Hall {
+    fn new() -> Self {
+        let combs = [2473usize, 2767, 3217, 3557, 3907, 4127].map(|n| (vec![0.0; n], 0, 0.0)).to_vec();
+        let passes = [1051usize, 337, 113].map(|n| (vec![0.0; n], 0)).to_vec();
+        Self { combs, passes }
+    }
+    fn process(&mut self, x: f32) -> f32 {
+        let mut out = 0.0;
+        for (buffer, at, low) in &mut self.combs {
+            let y = buffer[*at];
+            *low = y * 0.5 + *low * 0.5;
+            buffer[*at] = x + *low * 0.85;
+            *at += 1;
+            if *at == buffer.len() {
+                *at = 0;
+            }
+            out += y;
+        }
+        out /= 6.0;
+        for (buffer, at) in &mut self.passes {
+            let b = buffer[*at];
+            buffer[*at] = out + b * 0.5;
+            out = b - out * 0.5;
+            *at += 1;
+            if *at == buffer.len() {
+                *at = 0;
+            }
+        }
+        out
+    }
+}
+
+/// A struck or sung note from a small pool: it swells to its `peak` and dies away, its
+/// pitch sliding from where it starts to `to` (a drum's skin falling slack). One that is
+/// struck again while it still sounds carries on from where it is, so nothing clicks.
+#[derive(Clone, Copy, Default)]
+struct Strike {
+    phase: f32,
+    freq: f32,
+    to: f32,
+    amp: f32,
+    peak: f32,
+    rising: bool,
+    attack: f32,
+    decay: f32,
+    slide: f32,
+    /// A strike to come: samples until it, its pitch and its peak.
+    wait: u32,
+    then: (f32, f32),
+}
+
+impl Strike {
+    /// `attack` and `fall` are in seconds.
+    fn new(attack: f32, fall: f32, slide: f32) -> Self {
+        Self { attack: ease(attack), decay: 1.0 - ease(fall), slide: ease(slide), ..default() }
+    }
+    fn hit(&mut self, from: f32, to: f32, peak: f32) {
+        self.freq = from;
+        self.to = to;
+        self.peak = peak;
+        self.rising = true;
+    }
+    fn hit_after(&mut self, samples: u32, freq: f32, peak: f32) {
+        self.wait = samples.max(1);
+        self.then = (freq, peak);
+    }
+    /// Moves on a sample; its loudness now (its phase is there for the caller's timbre).
+    fn tick(&mut self) -> f32 {
+        if self.wait > 0 {
+            self.wait -= 1;
+            if self.wait == 0 {
+                let (freq, peak) = self.then;
+                self.hit(freq, freq, peak);
+            }
+        }
+        if !self.rising && self.amp < 1e-5 {
+            self.amp = 0.0;
+            return 0.0;
+        }
+        self.freq += (self.to - self.freq) * self.slide;
+        self.phase = (self.phase + self.freq / RATE as f32).fract();
+        if self.rising {
+            self.amp += (self.peak * 1.1 - self.amp) * self.attack;
+            if self.amp >= self.peak {
+                self.rising = false;
+            }
+        } else {
+            self.amp *= self.decay;
+        }
+        self.amp
+    }
+}
+
+/// The solo flute: one voice that slides from note to note (legato), a soft attack, breath
+/// in the tone, and a vibrato that comes in once a note has been held a moment.
+#[derive(Default)]
+struct Flute {
+    gate: bool,
+    freq: f32,
+    to: f32,
+    phase: f32,
+    env: f32,
+    /// The small dip that tongues a note joined to the last.
+    dip: f32,
+    age: f32,
+    vibrato: f32,
+    low: [f32; 2],
+    poles: [f32; 2],
+}
+
+impl Flute {
+    fn start(&mut self, freq: f32) {
+        if self.gate && self.env > 0.05 {
+            self.dip = 0.3;
+        } else {
+            self.freq = freq;
+        }
+        self.to = freq;
+        self.gate = true;
+        self.age = 0.0;
+    }
+    fn next(&mut self, white: f32) -> f32 {
+        if !self.gate && self.env < 1e-4 {
+            self.env = 0.0;
+            return 0.0;
+        }
+        let dt = 1.0 / RATE as f32;
+        self.freq += (self.to - self.freq) * ease(0.022);
+        self.dip *= 1.0 - ease(0.07);
+        let target = if self.gate { 1.0 - self.dip } else { 0.0 };
+        let k = if target > self.env {
+            ease(0.07)
+        } else if self.gate {
+            ease(0.03)
+        } else {
+            ease(0.14)
+        };
+        self.env += (target - self.env) * k;
+        self.age += dt;
+        let depth = smooth01((self.age - 0.3) / 0.5);
+        self.vibrato = (self.vibrato + 5.1 * dt).fract();
+        let wave = (self.vibrato * TAU_F).sin() * depth;
+        self.phase = (self.phase + self.freq * (1.0 + 0.0045 * wave) * dt).fract();
+        let p = self.phase * TAU_F;
+        let e = self.env;
+        // (blown harder, brighter)
+        let tone = p.sin() + (0.22 + 0.12 * e) * (2.0 * p).sin() + 0.09 * e * (3.0 * p).sin() + 0.03 * e * (4.0 * p).sin();
+        // Breath: a band of noise about 1.5 to 5 kHz, most of it as the note speaks
+        self.low[0] += (white - self.low[0]) * self.poles[0];
+        self.low[1] += (self.low[0] - self.low[1]) * self.poles[1];
+        let breath = (self.low[0] - self.low[1]) * (0.05 + 0.5 * (target - e).max(0.0));
+        (tone * 0.5 * (1.0 + 0.05 * wave) + breath) * e
+    }
+}
+
+/// One chord of the strings: four notes, two saws to each a few cents apart.
+#[derive(Default)]
+struct Bank {
+    chord: usize,
+    freq: [f32; 4],
+    gain: f32,
+    phase: [f32; 8],
+}
+
+impl Bank {
+    fn set(&mut self, chord: usize) {
+        self.chord = chord;
+        self.freq = SCORE_CHORDS[chord].map(midi);
+    }
+}
+
+/// A saw wave with its step rounded off (it would alias otherwise).
+fn saw(phase: f32, dt: f32) -> f32 {
+    let mut v = 2.0 * phase - 1.0;
+    if phase < dt {
+        let t = phase / dt;
+        v -= t + t - t * t - 1.0;
+    } else if phase > 1.0 - dt {
+        let t = (phase - 1.0) / dt;
+        v -= t * t + t + t + 1.0;
+    }
+    v
+}
+
+/// Lets through what is quiet as it is and rounds off what is loud, never past 0.9.
+fn knee(x: f32) -> f32 {
+    let a = x.abs();
+    if a < 0.5 {
+        x
+    } else {
+        x.signum() * (0.5 + 0.4 * ((a - 0.5) / 0.4).tanh())
+    }
+}
+
+pub struct ScoreDecoder {
+    score: Score,
+    noise: Noise,
+    hall: Hall,
+    t: u32,
+    /// The controls as last read (every 32 samples), and what follows them smoothly.
+    want: [f32; 7],
+    volume: f32,
+    open: f32,
+    bright: f32,
+    tempo: f32,
+    minor: bool,
+    /// The theme under way: its form (0 none), samples played and to a beat, the next entry
+    /// and the samples left of this one, the last half beat the drums looked at, the beats
+    /// since its last note.
+    heard_theme: f32,
+    form: u32,
+    played: u32,
+    beat: f32,
+    index: usize,
+    left: f32,
+    half: i32,
+    tail: f32,
+    flute: Flute,
+    pad: f32,
+    /// The strings: two chords crossfading, their level and cut-off, the swell and the dive.
+    banks: [Bank; 2],
+    active: usize,
+    strings: f32,
+    cutoff: f32,
+    string_low: [f32; 2],
+    heard_swell: f32,
+    swell_t: f32,
+    dive: f32,
+    dive_t: f32,
+    tremolo: f32,
+    /// The surf layer: its level, the samples to its next eighth, where in its four bars.
+    surf: f32,
+    surf_wait: f32,
+    surf_step: usize,
+    mallets: [Strike; 8],
+    mallet_at: usize,
+    /// The lift tone: the climb and the cloud followed smoothly, its phases, its breathing.
+    lift: f32,
+    cloud: f32,
+    drone: [f32; 3],
+    /// The canoe's pulse, and the drums it shares with the theme.
+    pulse: f32,
+    pulse_wait: f32,
+    pulse_step: usize,
+    drums: [Strike; 3],
+    drum_at: usize,
+    thump: f32,
+    thump_low: f32,
+    /// The voices that answer a call.
+    heard_call: f32,
+    calls: [Strike; 12],
+    call_at: usize,
+    calling: u32,
+    /// Samples since anything last sounded (after the reverb's tail, nothing is computed).
+    idle: u32,
+}
+
+impl ScoreDecoder {
+    /// The chord of the moment: the theme's bar, the strings', the surf layer's, or home.
+    fn harmony(&self) -> usize {
+        if self.form > 0 {
+            THEME_CHORDS[((self.beat / 4.0) as usize).min(15)]
+        } else if self.strings > 0.01 {
+            self.banks[self.active].chord
+        } else if self.surf > 0.01 {
+            self.surf_chord(self.surf_step.max(1) - 1)
+        } else if self.minor {
+            2
+        } else {
+            0
+        }
+    }
+    fn surf_chord(&self, step: usize) -> usize {
+        let bar = (step / 8) % 4;
+        if self.minor { [2, 1, 0, 3][bar] } else { [0, 1, 2, 3][bar] }
+    }
+    fn drum(&mut self, amp: f32) {
+        let f = if self.minor { 61.74 } else { 73.42 };
+        self.drums[self.drum_at].hit(f * 2.2, f, amp);
+        self.drum_at = (self.drum_at + 1) % self.drums.len();
+        self.thump = self.thump.max(amp);
+    }
+    fn mallet(&mut self, note: i32, amp: f32) {
+        let f = midi(note);
+        self.mallets[self.mallet_at].hit(f, f, amp);
+        self.mallet_at = (self.mallet_at + 1) % self.mallets.len();
+    }
+
+    /// Reads the game's controls, and starts what a change in one of them asks for.
+    fn controls(&mut self) {
+        let s = &self.score;
+        self.want = [
+            s.volume.get().clamp(0.0, 1.0),
+            s.surf.get(),
+            (s.lift.get() / 6.0).clamp(0.0, 1.0),
+            s.cloud.get().clamp(0.0, 1.0),
+            s.pulse.get().clamp(0.0, 1.0),
+            s.dive.get().clamp(0.0, 1.0),
+            s.silence.get().clamp(0.0, 1.0),
+        ];
+        let (tempo, bright, minor) = COLOURS[(s.chapter.get().round().max(0.0) as usize).min(7)];
+        self.tempo = tempo;
+        self.minor = minor;
+        self.bright += (bright - self.bright) * 0.002;
+        let theme = s.theme.get();
+        if theme != self.heard_theme {
+            self.heard_theme = theme;
+            let form = (theme.fract() * 10.0).round() as u32;
+            self.form = if (1..=3).contains(&form) { form } else { 0 };
+            self.played = 0;
+            self.beat = 0.0;
+            self.index = 0;
+            self.left = 0.0;
+            self.half = -1;
+            self.tail = 0.0;
+            self.flute.gate = false;
+        }
+        let swell = s.swell.get();
+        if swell != self.heard_swell {
+            self.heard_swell = swell;
+            self.swell_t = 0.0;
+        }
+        let call = s.call.get();
+        if call != self.heard_call {
+            self.heard_call = call;
+            // Half the flock answers, one after another, up the chord of the moment
+            let voices = ((s.flock.get().clamp(0.0, 12.0) + 1.0) / 2.0) as usize;
+            let c = SCORE_CHORDS[self.harmony()];
+            let notes = [c[2] + 12, c[3] + 12, c[1] + 12, c[1] + 24, c[0] + 24, c[2] + 24];
+            for (k, note) in notes.iter().take(voices).enumerate() {
+                let after = (k as f32 * 0.13 * RATE as f32) as u32;
+                self.calls[self.call_at].hit_after(after, midi(*note), 1.0 / (1.0 + 0.3 * k as f32));
+                self.call_at = (self.call_at + 1) % self.calls.len();
+            }
+            if voices > 0 {
+                self.calling = RATE * 6;
+            }
+        }
+    }
+}
+
+impl Iterator for ScoreDecoder {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.t % 32 == 0 {
+            self.controls();
+        }
+        self.t = self.t.wrapping_add(1);
+        let [volume, crests, lift, cloud, pulse, dive, silence] = self.want;
+        let dt = 1.0 / RATE as f32;
+        self.volume += (volume - self.volume) * ease(0.05);
+        // (silence takes three seconds to fall and three to lift)
+        self.open += (1.0 - silence - self.open).clamp(-ease(3.0), ease(3.0));
+        let (mut dry, mut send) = (0.0f32, 0.0f32);
+
+        // The theme: the flute's notes one after another, and in its full form the drums
+        if self.form > 0 {
+            let per_beat = RATE as f32 * 60.0 / (THEME_TEMPO * self.tempo);
+            let notes = if self.form == 1 { &THEME[..THEME_OPENING] } else { THEME };
+            self.beat = self.played as f32 / per_beat;
+            let half = (self.beat * 2.0) as i32;
+            if half != self.half {
+                self.half = half;
+                let (bar, step) = (half / 8, (half % 8) as usize);
+                if self.form == 3 && bar < 16 {
+                    // (a slow figure: the bar's first beat, and a lift into the next; fuller
+                    // while the melody climbs, one last stroke under the last note)
+                    let figure = if bar == 15 {
+                        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    } else if (8..12).contains(&bar) {
+                        [1.0, 0.0, 0.0, 0.5, 0.7, 0.0, 0.6, 0.4]
+                    } else {
+                        [1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.7, 0.0]
+                    };
+                    if figure[step] > 0.0 {
+                        self.drum(figure[step]);
+                    }
+                }
+            }
+            if self.left <= 0.0 {
+                if self.index < notes.len() {
+                    let (length, note) = notes[self.index];
+                    self.index += 1;
+                    self.left += length * per_beat;
+                    if note == REST {
+                        self.flute.gate = false;
+                    } else {
+                        self.flute.start(midi(note));
+                    }
+                } else {
+                    // (the last note let go; the chord under it rings on three beats)
+                    self.flute.gate = false;
+                    self.tail += 1.0 / per_beat;
+                    if self.tail > 3.0 {
+                        self.form = 0;
+                    }
+                }
+            }
+            self.left -= 1.0;
+            self.played += 1;
+        } else {
+            self.flute.gate = false;
+        }
+        let white = self.noise.next();
+        let flute = self.flute.next(white) * 0.13;
+        dry += flute;
+        send += flute * 0.6;
+
+        // Strings: the pad under the theme, the swell of a reveal, the dive's climb
+        let pad = match self.form {
+            2 if self.tail < 1.0 => 0.3,
+            3 if self.tail < 1.0 => 0.7,
+            _ => 0.0,
+        };
+        self.pad += (pad - self.pad) * ease(0.9);
+        let mut swell = 0.0;
+        if self.swell_t >= 0.0 {
+            // (five seconds to rise, a breath at the top, six to die)
+            swell = smooth01(self.swell_t / 5.0) * (1.0 - smooth01((self.swell_t - 6.0) / 6.0));
+            self.swell_t += dt;
+            if self.swell_t > 12.0 {
+                self.swell_t = -1.0;
+            }
+        }
+        self.dive += (dive - self.dive) * ease(0.5);
+        if dive > 0.05 {
+            self.dive_t += dt;
+        } else if self.dive < 0.001 {
+            self.dive_t = 0.0;
+        }
+        let climb = (self.dive_t / 14.0).min(1.0);
+        let level = self.pad.max(swell * 0.9).max(self.dive * (0.55 + 0.45 * climb));
+        self.strings += (level - self.strings) * ease(0.05);
+        if self.strings > 0.0005 {
+            let now = self.banks[self.active].chord;
+            let wanted = if self.form >= 2 {
+                THEME_CHORDS[((self.beat / 4.0) as usize).min(15)]
+            } else if self.dive > 0.02 {
+                // (a chord every three and a half seconds, up to the A that waits to resolve)
+                [2, 1, 4, 3, 6][((self.dive_t / 3.5) as usize).min(4)]
+            } else if self.swell_t >= 0.0 {
+                // (the reveal: G opening onto D at the top of the swell)
+                if self.swell_t < 5.0 { 1 } else { 0 }
+            } else {
+                now
+            };
+            if wanted != now {
+                if self.banks[self.active].gain < 0.02 {
+                    self.banks[self.active].set(wanted);
+                } else if self.banks[1 - self.active].gain < 0.02 {
+                    self.active = 1 - self.active;
+                    self.banks[self.active].set(wanted);
+                }
+            }
+            let mut sum = 0.0;
+            for (b, bank) in self.banks.iter_mut().enumerate() {
+                let target = if b == self.active { 1.0 } else { 0.0 };
+                bank.gain += (target - bank.gain) * ease(0.35);
+                if bank.gain < 0.001 {
+                    continue;
+                }
+                let mut chord = 0.0;
+                for k in 0..4 {
+                    for (d, detune) in [0.9975f32, 1.0025].into_iter().enumerate() {
+                        let step = bank.freq[k] * detune * dt;
+                        let p = &mut bank.phase[k * 2 + d];
+                        *p = (*p + step).fract();
+                        chord += saw(*p, step);
+                    }
+                }
+                sum += chord * bank.gain;
+            }
+            let cut = (300.0 + 1700.0 * self.pad + 1900.0 * swell + self.dive * (500.0 + 1800.0 * climb)).min(2600.0) * self.bright;
+            self.cutoff += (cut - self.cutoff) * ease(0.1);
+            let k = pole(self.cutoff);
+            self.string_low[0] += (sum - self.string_low[0]) * k;
+            self.string_low[1] += (self.string_low[0] - self.string_low[1]) * k;
+            // (the dive's strings shiver)
+            self.tremolo = (self.tremolo + 6.5 * dt).fract();
+            let shiver = 1.0 - 0.14 * self.dive * (0.5 + 0.5 * (self.tremolo * TAU_F).sin());
+            let strings = self.string_low[1] * self.strings * shiver * 0.05;
+            dry += strings;
+            send += strings * 0.5;
+        } else {
+            self.strings = self.strings.min(0.0005);
+            self.banks[0].gain = 0.0;
+            self.banks[1].gain = 0.0;
+        }
+
+        // The surf layer: a running figure of eighths over four chords, a bar each, opening
+        // at three crests and gaining an upper octave as the chain grows
+        let chain = ((crests - 3.0) / 5.0).clamp(0.0, 1.0);
+        let open = if crests > 2.99 { 0.75 + 0.25 * chain } else { 0.0 };
+        self.surf += (open - self.surf) * if open > self.surf { ease(0.2) } else { ease(0.35) };
+        if self.surf > 0.0005 {
+            self.surf_wait -= 1.0;
+            if self.surf_wait <= 0.0 {
+                self.surf_wait += RATE as f32 * 60.0 / (SURF_TEMPO * self.tempo) / 2.0;
+                let step = self.surf_step;
+                self.surf_step = (step + 1) % 32;
+                let c = SCORE_CHORDS[self.surf_chord(step)];
+                let run = [c[0] + 12, c[1] + 12, c[2] + 12, c[3] + 12, c[1] + 24, c[2] + 24];
+                let k = step % 8;
+                // (three and three and two)
+                let accent = [1.0, 0.5, 0.6, 0.9, 0.5, 0.6, 0.9, 0.55][k];
+                let note = run[[0, 2, 3, 2, 4, 2, 3, 5][k]];
+                self.mallet(note, accent);
+                if (chain > 0.15 && (k == 3 || k == 6)) || (chain > 0.6 && k % 2 == 1) {
+                    self.mallet(note + 12, 0.4 * chain);
+                }
+            }
+            let mut sum = 0.0;
+            for m in &mut self.mallets {
+                let a = m.tick();
+                if a > 0.0 {
+                    let p = m.phase * TAU_F;
+                    sum += (p.sin() + 0.35 * a * (2.0 * p).sin() + 0.1 * a * a * (3.0 * p).sin()) * a;
+                }
+            }
+            let surf = sum * self.surf * 0.1;
+            dry += surf;
+            send += surf * 0.5;
+        } else {
+            self.surf = self.surf.min(0.0005);
+            self.surf_step = 0;
+            self.surf_wait = 0.0;
+        }
+
+        // The lift tone: D rising an octave with the climb, brighter as it rises; faint in
+        // clear air, the guide inside cloud (where it hums low even in still air, so that
+        // its rising is heard)
+        self.lift += (lift - self.lift) * ease(0.3);
+        self.cloud += (cloud - self.cloud) * ease(0.5);
+        let level = (0.14 + 0.86 * self.cloud) * self.lift.sqrt() + 0.1 * self.cloud;
+        if level > 0.0005 {
+            let l = self.lift;
+            let f = 146.83 * l.exp2();
+            self.drone[0] = (self.drone[0] + f * dt).fract();
+            self.drone[1] = (self.drone[1] + f * 1.5035 * dt).fract();
+            self.drone[2] = (self.drone[2] + 0.23 * dt).fract();
+            let p = self.drone[0] * TAU_F;
+            let breath = 0.88 + 0.12 * (self.drone[2] * TAU_F).sin();
+            // (its fifth, a hair wide, beats slowly against the third harmonic)
+            let tone = p.sin() + (0.3 + 0.3 * l) * (2.0 * p).sin() + 0.3 * l * (3.0 * p).sin() + 0.18 * l * l * (4.0 * p).sin() + (0.15 + 0.2 * l) * (self.drone[1] * TAU_F).sin();
+            let lift = tone * level * breath * 0.055 * self.bright.min(1.0);
+            dry += lift;
+            send += lift * 0.25;
+        }
+
+        // The canoe's pulse: a slow drum, two strokes and an answer, the nearer the louder
+        self.pulse += (pulse - self.pulse) * ease(0.8);
+        if self.pulse > 0.0005 {
+            self.pulse_wait -= 1.0;
+            if self.pulse_wait <= 0.0 {
+                self.pulse_wait += RATE as f32 * 60.0 / (PULSE_TEMPO * self.tempo) / 2.0;
+                let step = self.pulse_step;
+                self.pulse_step = (step + 1) % 16;
+                let amp = [1.0, 0.0, 0.0, 0.45, 0.8, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.45, 0.8, 0.0, 0.0, 0.35][step];
+                // (the theme in full brings its own drums)
+                if amp > 0.0 && self.form != 3 {
+                    self.drum(amp * self.pulse);
+                }
+            }
+        } else {
+            self.pulse = self.pulse.min(0.0005);
+            self.pulse_step = 0;
+            self.pulse_wait = 0.0;
+        }
+        // The drums: a low skin, its pitch falling as it is struck, and the hand on it
+        let mut skins = 0.0;
+        for d in &mut self.drums {
+            let a = d.tick();
+            if a > 0.0 {
+                let p = d.phase * TAU_F;
+                skins += (p.sin() + 0.4 * (2.0 * p).sin() + 0.12 * (3.1 * p).sin()) * a;
+            }
+        }
+        if self.thump > 1e-4 {
+            self.thump *= 1.0 - ease(0.015);
+            self.thump_low += (white - self.thump_low) * 0.04;
+            skins += self.thump_low * self.thump * 1.5;
+        } else {
+            self.thump = 0.0;
+        }
+        let drums = skins * 0.22;
+        dry += drums;
+        send += drums * 0.3;
+
+        // The flock's answer
+        if self.calling > 0 {
+            self.calling -= 1;
+            let mut sum = 0.0;
+            for c in &mut self.calls {
+                let a = c.tick();
+                if a > 0.0 {
+                    let p = c.phase * TAU_F;
+                    sum += (p.sin() + 0.25 * (2.0 * p).sin() + 0.06 * (3.0 * p).sin()) * a;
+                }
+            }
+            let calls = sum * 0.045;
+            dry += calls;
+            send += calls * 0.8;
+        }
+
+        // The hall, unless nothing has sounded for longer than its tail
+        if send == 0.0 && dry == 0.0 {
+            if self.idle > RATE * 10 {
+                return Some(0.0);
+            }
+            self.idle += 1;
+        } else {
+            self.idle = 0;
+        }
+        let wet = self.hall.process(send);
+        Some(knee((dry + wet * 0.45) * self.open * self.open * self.volume))
+    }
+}
+mono_source!(ScoreDecoder);
+
+impl Decodable for Score {
+    type Decoder = ScoreDecoder;
+    fn decoder(&self) -> ScoreDecoder {
+        ScoreDecoder {
+            score: self.clone(),
+            noise: Noise(0x51ED_270B),
+            hall: Hall::new(),
+            t: 0,
+            want: [0.0; 7],
+            volume: 0.0,
+            open: 1.0,
+            bright: 1.0,
+            tempo: 1.0,
+            minor: false,
+            // (what the counters hold now is not news: only a change from here on plays)
+            heard_theme: self.theme.get(),
+            form: 0,
+            played: 0,
+            beat: 0.0,
+            index: 0,
+            left: 0.0,
+            half: -1,
+            tail: 0.0,
+            flute: Flute { poles: [pole(5000.0), pole(1500.0)], ..default() },
+            pad: 0.0,
+            // (the saws of a chord start out of step with each other, as players do)
+            banks: [0.0f32, 0.37].map(|at| {
+                let mut bank = Bank { phase: core::array::from_fn(|k| (at + k as f32 * 0.283).fract()), ..default() };
+                bank.set(0);
+                bank
+            }),
+            active: 0,
+            strings: 0.0,
+            cutoff: 300.0,
+            string_low: [0.0; 2],
+            heard_swell: self.swell.get(),
+            swell_t: -1.0,
+            dive: 0.0,
+            dive_t: 0.0,
+            tremolo: 0.0,
+            surf: 0.0,
+            surf_wait: 0.0,
+            surf_step: 0,
+            mallets: [Strike::new(0.003, 0.28, 1.0); 8],
+            mallet_at: 0,
+            lift: 0.0,
+            cloud: 0.0,
+            drone: [0.0; 3],
+            pulse: 0.0,
+            pulse_wait: 0.0,
+            pulse_step: 0,
+            drums: [Strike::new(0.0015, 0.3, 0.03); 3],
+            drum_at: 0,
+            thump: 0.0,
+            thump_low: 0.0,
+            heard_call: self.call.get(),
+            calls: [Strike::new(0.045, 0.75, 1.0); 12],
+            call_at: 0,
+            calling: 0,
+            idle: RATE * 10 + 1,
+        }
+    }
+}
+
 /// Writes `seconds` of a decoder to a 16-bit mono WAV (`MUSIC_DUMP`, for checking levels).
 pub fn dump(path: &str, samples: impl Iterator<Item = f32>, seconds: f32) {
     let n = (seconds * RATE as f32) as usize;
@@ -1274,4 +2057,113 @@ pub fn dump(path: &str, samples: impl Iterator<Item = f32>, seconds: f32) {
         out.extend_from_slice(&v.to_le_bytes());
     }
     let _ = std::fs::write(path, out);
+}
+
+/// Renders the score's layers one by one, and a minute and a half of them together, to WAVs
+/// in `dir` (`SCORE_DUMP`, for checking the tune, the levels and the joins without ears).
+pub fn dump_score(dir: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    // Each scene: its file, its length, and what the game would set at each moment of it
+    let scenes: [(&str, f32, fn(&Score, f32)); 13] = [
+        ("rest", 12.0, |_, _| {}),
+        ("theme_first", 24.0, |s, t| {
+            s.chapter.set(1.0);
+            s.theme.set(if t >= 1.0 { 1.1 } else { 0.0 });
+        }),
+        ("theme_complete", 72.0, |s, t| {
+            s.chapter.set(5.0);
+            s.theme.set(if t >= 1.0 { 1.2 } else { 0.0 });
+        }),
+        ("theme_full", 66.0, |s, t| {
+            s.chapter.set(6.0);
+            s.theme.set(if t >= 1.0 { 1.3 } else { 0.0 });
+        }),
+        ("surf", 30.0, |s, t| {
+            s.surf.set(if t < 2.0 {
+                0.0
+            } else if t < 3.0 {
+                1.0
+            } else if t < 4.0 {
+                2.0
+            } else if t < 12.0 {
+                3.0
+            } else if t < 20.0 {
+                6.0
+            } else {
+                0.0
+            });
+        }),
+        ("lift", 40.0, |s, t| {
+            // Clear air: up to 6 m/s and back. Then the same inside cloud
+            let ramp = |a: f32, b: f32| ((t - a) / (b - a)).clamp(0.0, 1.0);
+            s.cloud.set(if (14.0..36.0).contains(&t) { 1.0 } else { 0.0 });
+            s.lift.set(6.0 * (ramp(2.0, 8.0) - ramp(8.0, 12.0) + ramp(16.0, 26.0) - ramp(30.0, 34.0)));
+        }),
+        ("pulse", 30.0, |s, t| {
+            s.pulse.set(((t - 2.0) / 4.0).clamp(0.0, 1.0) - ((t - 16.0) / 8.0).clamp(0.0, 1.0));
+        }),
+        ("swell", 18.0, |s, t| s.swell.set(if t >= 1.0 { 1.0 } else { 0.0 })),
+        ("dive", 30.0, |s, t| {
+            s.chapter.set(6.0);
+            s.dive.set(if (1.0..22.0).contains(&t) { 1.0 } else { 0.0 });
+        }),
+        ("call", 20.0, |s, t| {
+            // A call with no flock, with three, with twelve, and twelve again under a swell
+            s.flock.set(if t < 3.0 {
+                0.0
+            } else if t < 7.0 {
+                3.0
+            } else {
+                12.0
+            });
+            s.call.set(((t - 1.0) / 4.0).floor().clamp(-1.0, 3.0) + 1.0);
+            s.swell.set(if t >= 11.0 { 1.0 } else { 0.0 });
+        }),
+        ("silence", 30.0, |s, t| {
+            s.surf.set(5.0);
+            s.pulse.set(1.0);
+            s.lift.set(3.0);
+            s.cloud.set(1.0);
+            s.silence.set(if (8.0..16.0).contains(&t) { 1.0 } else { 0.0 });
+        }),
+        ("dark", 24.0, |s, t| {
+            // Chapter 4's colour on the surf layer, the pulse and a call
+            s.chapter.set(4.0);
+            s.surf.set(if (1.0..14.0).contains(&t) { 4.0 } else { 0.0 });
+            s.pulse.set(1.0);
+            s.flock.set(6.0);
+            s.call.set(if t >= 18.0 { 1.0 } else { 0.0 });
+        }),
+        ("journey", 90.0, |s, t| {
+            // Beside the canoe; a chain of crests; a call; the cloud tower and the theme's
+            // first hearing with its reveal; a climb in cloud; silence; the theme in full
+            s.chapter.set(if t < 62.0 { 1.0 } else { 6.0 });
+            s.pulse.set(if t < 22.0 { 1.0 - (t - 14.0).clamp(0.0, 8.0) / 8.0 } else { 0.0 });
+            s.surf.set(if (4.0..16.0).contains(&t) { ((t - 4.0) / 1.5).floor().min(7.0) } else { 0.0 });
+            s.flock.set(5.0);
+            s.call.set(if t >= 19.0 { 1.0 } else { 0.0 });
+            s.swell.set(if t >= 24.0 { 1.0 } else { 0.0 });
+            s.theme.set(if t >= 62.0 { 2.3 } else if t >= 26.0 { 1.1 } else { 0.0 });
+            s.cloud.set(if (42.0..54.0).contains(&t) { 1.0 } else { 0.0 });
+            s.lift.set(if (43.0..55.0).contains(&t) { 2.5 + 2.5 * ((t - 43.0) * 0.6).sin() } else { 0.0 });
+            s.silence.set(if (53.0..60.0).contains(&t) { 1.0 } else { 0.0 });
+            s.dive.set(if (56.0..62.0).contains(&t) { 1.0 } else { 0.0 });
+        }),
+    ];
+    for (name, seconds, script) in scenes {
+        let score = Score::default();
+        score.volume.set(1.0);
+        let mut decoder = score.decoder();
+        let mut n = 0u32;
+        let began = std::time::Instant::now();
+        let samples = core::iter::from_fn(|| {
+            if n % 441 == 0 {
+                script(&score, n as f32 / RATE as f32);
+            }
+            n += 1;
+            decoder.next()
+        });
+        dump(&format!("{dir}/score_{name}.wav"), samples, seconds);
+        println!("score_{name}: {seconds} s rendered in {:.3} s ({:.2} % of a core)", began.elapsed().as_secs_f32(), began.elapsed().as_secs_f32() / seconds * 100.0);
+    }
 }

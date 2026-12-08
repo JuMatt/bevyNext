@@ -45,6 +45,10 @@ Phase 4: interface (section 16) and free flight (section 13)
 Phase 5: music in layers (section 17)
 - [ ] Surf layer, theme (first, complete, full), call in harmony, flock voices, lift tone,
       drum pulse by the canoe, strings at the reveals, silence
+Last, a polish pass (asked for on 8 December): every chapter's starting point, every
+animation and detail to a high standard. Known: the bird on the mast lies on its belly with no
+legs or feet to be seen (a perched pose, standing, feet gripping, is needed on mast, spar,
+branch, ledge); the nest tree is crude close to.
 Also asked for on 8 December: the sea drawn better still; the clouds drawn better.
 Open in the design itself: the summit (the model tops out at 1,836 m; Orohena is 2,240 m).
 

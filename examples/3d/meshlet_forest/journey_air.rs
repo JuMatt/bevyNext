@@ -29,6 +29,79 @@ pub struct GustFront {
     pub towards: Vec2,
 }
 
+/// The swell: one train of long waves running with the wind over the sea's own (design
+/// section 4: "the swell is the sea's dunes"). The water's shader draws it (`water_swell` in
+/// `bevy_fft`'s `surface.wesl`, fed by `journey::swell_state`) and this works the same sum for
+/// what flies over it and floats on it: the two must be changed together.
+#[derive(Resource, Clone, Copy)]
+pub struct Swell {
+    /// The way it runs (unit, map x and z).
+    pub to: Vec2,
+    /// Half its height from trough to crest, metres, as it is now and as it is going to be.
+    pub amplitude: f32,
+    pub amplitude_to: f32,
+    /// Metres from crest to crest, and metres a second the crests travel. (The design's first
+    /// guess was 150 m at 45 km/h: a bird gliding at 70 km/h then met a crest every 20 seconds,
+    /// and nothing happened in between. At 75 m and 36 km/h it meets one every 8 seconds at a
+    /// glide and every 2 to 4 at surfing speeds.)
+    pub length: f32,
+    pub speed: f32,
+    /// Its phase at the map's origin, and its groups', radians (they run down with time).
+    pub phase: f32,
+    pub group: f32,
+}
+
+impl Default for Swell {
+    fn default() -> Self {
+        Self { to: Vec2::new(-0.94, -0.34).normalize(), amplitude: 0.0, amplitude_to: 1.0, length: 75.0, speed: 10.0, phase: 0.0, group: 0.0 }
+    }
+}
+
+impl Swell {
+    pub fn k(&self) -> f32 {
+        std::f32::consts::TAU / self.length
+    }
+    /// Where `p` (map x, z) is in the wave: 0 (and every whole turn) on a crest.
+    pub fn theta(&self, p: Vec2) -> f32 {
+        let across = p.dot(Vec2::new(-self.to.y, self.to.x));
+        self.k() * p.dot(self.to) + self.phase + 0.5 * (0.006 * across + 0.7).sin()
+    }
+    fn groups(&self, p: Vec2) -> f32 {
+        let across = p.dot(Vec2::new(-self.to.y, self.to.x));
+        0.8 + 0.2 * (0.011 * p.dot(self.to) + 0.6 * (0.004 * across).sin() + self.group).sin()
+    }
+    /// The swell's height at `p` on the open sea, metres above the still water.
+    pub fn height(&self, p: Vec2) -> f32 {
+        let theta = self.theta(p);
+        self.amplitude * self.groups(p) * (theta.cos() + 0.28 * (2.0 * theta).cos() + 0.08 * (3.0 * theta).cos())
+    }
+    /// Its slope along its own heading at `p` (rise over run: negative on the face that
+    /// leads, the one a bird flying with it dives down).
+    pub fn slope(&self, p: Vec2) -> f32 {
+        let theta = self.theta(p);
+        -self.amplitude * self.groups(p) * self.k() * (theta.sin() + 0.56 * (2.0 * theta).sin() + 0.24 * (3.0 * theta).sin())
+    }
+    /// The swell's height where the land may be near: none in the last few metres of depth,
+    /// a third in a lagoon (as the water's calm map has the sea's own waves).
+    pub fn height_at(&self, dem: Option<&Dem>, p: Vec2) -> f32 {
+        self.height(p) * dem.map_or(1.0, |d| calm(d, p))
+    }
+}
+
+/// How much of the open sea's waves the water at `p` keeps (see `tahiti::calm_texture`).
+pub fn calm(dem: &Dem, p: Vec2) -> f32 {
+    if dem.model(p.x, p.y) > 0.5 {
+        return 0.0;
+    }
+    let shore = dem.coast_distance(p.x, p.y);
+    if shore > 4000.0 {
+        return 1.0;
+    }
+    let shallow = ((dem.sea_depth(p.x, p.y) - 0.3) / 6.0).clamp(0.0, 1.0);
+    let shallow = shallow * shallow * (3.0 - 2.0 * shallow);
+    shallow * if shore < dem.reef_distance(p.x, p.y) { 0.35 } else { 1.0 }
+}
+
 /// The air of the chapter under way.
 #[derive(Clone, Default)]
 pub struct AirEnv {

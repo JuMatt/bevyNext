@@ -132,6 +132,21 @@ pub fn setup(
     RenderTarget::Image(input.into())
 }
 
+/// Changes the resolution the 3D camera renders at (the image the scaler reads), keeping
+/// the output's: the game's setting. The scaler is remade for the new size when next it runs.
+pub fn set_input_height(images: &mut Assets<Image>, fx: &mut MetalFxImages, height: u32) {
+    let aspect = fx.output_size.x as f32 / fx.output_size.y as f32;
+    let size = UVec2::new(((height as f32 * aspect) as u32 / 2 * 2).max(2), height.min(fx.output_size.y));
+    if size == fx.input_size {
+        return;
+    }
+    if let Some(mut image) = images.get_mut(&fx.input) {
+        image.resize(bevy::render::render_resource::Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 });
+        fx.input_size = size;
+        info!("MetalFX: rendering at {}x{} now, upscaled to {}x{}.", size.x, size.y, fx.output_size.x, fx.output_size.y);
+    }
+}
+
 /// A spatial scaler for one pair of sizes.
 struct Scaler {
     scaler: Retained<AnyObject>,

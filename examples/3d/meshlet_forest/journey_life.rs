@@ -455,6 +455,8 @@ pub fn canoe(
     mut life: ResMut<Life>,
     origin: Res<MapOrigin>,
     mut spots: ResMut<PerchSpots>,
+    seas: Res<super::journey_air::Swell>,
+    island: Option<Res<crate::tahiti::Island>>,
     birds: Query<&Transform, (With<Bird>, Without<CanoeParts>)>,
     mut hulls: Query<(&mut Transform, &mut Visibility, &mut CanoeParts), Without<Bird>>,
     children: Query<&Children>,
@@ -526,9 +528,13 @@ pub fn canoe(
     };
     *visible = Visibility::Inherited;
     let swell = if c.beached.is_some() { 0.0 } else { 1.0 };
-    let heave = 0.22 * (now * 0.9 + c.at.x * 0.02).sin() * swell;
-    let pitch = 0.035 * (now * 0.9 + 1.3 + c.at.x * 0.02).sin() * swell;
-    let roll = (0.03 * (now * 0.7).sin() + 0.04 * (c.speed / 10.0).min(1.0)) * swell;
+    // (the swell lifts it and tips it, as it runs under from astern or abeam)
+    let dem = island.as_ref().map(|i| &*i.dem);
+    let ride = seas.height_at(dem, c.at) * swell;
+    let tip = seas.slope(c.at) * dem.map_or(1.0, |d| super::journey_air::calm(d, c.at)) * swell;
+    let heave = ride + 0.1 * (now * 0.9 + c.at.x * 0.02).sin() * swell;
+    let pitch = 0.02 * (now * 0.9 + 1.3 + c.at.x * 0.02).sin() * swell + (tip * c.heading.dot(seas.to)).atan();
+    let roll = (0.03 * (now * 0.7).sin() + 0.04 * (c.speed / 10.0).min(1.0)) * swell - (tip * c.heading.perp_dot(seas.to)).atan();
     // (riding high: the sea's own waves are drawn on the GPU and cannot be asked their
     // height, and a hull at the still waterline had them washing over its deck)
     let at = Vec3::new(c.at.x, c.beached.unwrap_or(0.55) + heave, c.at.y);
@@ -1109,6 +1115,7 @@ pub fn creatures(
     children: Query<&Children>,
     names: Query<&Name>,
     mut shown: Query<&mut Visibility, Without<Creature>>,
+    seas: Res<super::journey_air::Swell>,
 ) {
     let dt = time.delta_secs().min(0.05);
     let now = time.elapsed_secs();
@@ -1441,12 +1448,12 @@ pub fn creatures(
                 c.at.y = 0.22 + 0.12 * (now * 0.7 + c.phase).sin();
                 t.rotation = Quat::from_rotation_y(c.yaw + 0.05 * (now * 0.2).sin()) * Quat::from_rotation_z(0.05 * (now * 0.9).sin());
                 let dir = t.rotation * Vec3::NEG_Z;
-                set_spot(&mut spots, PerchSpot { id: PERCH_LOG, at: c.at + Vec3::Y * (0.45 + PERCH_REST), heading: dir });
+                set_spot(&mut spots, PerchSpot { id: PERCH_LOG, at: c.at + Vec3::Y * (0.45 + PERCH_REST + seas.height(c.at.xz())), heading: dir });
             }
             Kind::Boil => {
                 c.at = life.pile_at.with_y(0.0);
                 life.boils.push((c.at, c.scale));
-                t.translation = origin.render(c.at);
+                t.translation = origin.render(c.at) + Vec3::Y * seas.height(c.at.xz());
                 continue;
             }
             Kind::Splash => {
@@ -1471,7 +1478,10 @@ pub fn creatures(
                 continue;
             }
         }
-        t.translation = origin.render(c.at);
+        // (what floats or swims rides the swell; `c.at` stays its place on a still sea)
+        let afloat = matches!(c.kind, Kind::Coconut | Kind::Log | Kind::Whale | Kind::Calf | Kind::Dolphin(_) | Kind::Ray | Kind::FlyingFish);
+        let ride = if afloat { seas.height(c.at.xz()) } else { 0.0 };
+        t.translation = origin.render(c.at) + Vec3::Y * ride;
         if let Some(dir) = look
             && dir.length_squared() > 1e-4
         {
