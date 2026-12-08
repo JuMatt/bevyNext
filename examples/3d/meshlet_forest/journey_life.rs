@@ -56,6 +56,8 @@ pub enum Kind {
     Splash,
     /// A model that only stands there (the epilogue's valley).
     Prop,
+    /// A camp fire on the sand.
+    Fire,
 }
 
 /// Something the story asks to be put in the world.
@@ -353,6 +355,11 @@ pub struct Glint {
 pub struct CanoeParts {
     found: bool,
     perches: [Option<Entity>; 4],
+    /// Where each perch is on the hull (found once, from the model), and where the hull was
+    /// drawn last frame (what the model's parts are still placed by when they are read).
+    perch_at: [Option<Vec3>; 4],
+    perch_try: [(Vec3, u32); 4],
+    drawn: Option<Transform>,
     sails: [Option<Entity>; 3],
     heads: Vec<(Entity, Quat)>,
     arm: Option<(Entity, Quat)>,
@@ -371,6 +378,9 @@ pub struct LifeAssets {
     dark: Handle<StandardMaterial>,
     ray: Handle<Mesh>,
     ray_skin: Handle<StandardMaterial>,
+    /// A camp fire: its flames' shape and their light.
+    flame: Handle<Mesh>,
+    fire: Handle<StandardMaterial>,
 }
 
 pub fn setup_life(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
@@ -389,7 +399,11 @@ pub fn setup_life(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut 
     ray.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; p.len()]);
     ray.insert_attribute(Mesh::ATTRIBUTE_POSITION, p);
     ray.insert_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3, 4, 6, 5]));
+    let flame = meshes.add(Sphere::new(0.5).mesh().ico(2).unwrap());
+    let fire = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.55, 0.15), emissive: LinearRgba::rgb(60.0, 22.0, 4.0), unlit: true, ..default() });
     commands.insert_resource(LifeAssets {
+        flame,
+        fire,
         quad: meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(0.5)).mesh()),
         silver: materials.add(StandardMaterial {
             base_color: Color::srgba(0.9, 0.95, 1.0, 0.85),
@@ -678,10 +692,25 @@ pub fn canoe(
     let fallback = [Vec3::new(0.0, 9.79, -2.6), Vec3::new(-2.2, 10.27, -3.33), Vec3::new(2.2, 10.27, -3.33), Vec3::new(-1.6, 1.26, -9.55)];
     let heading3 = Vec3::new(c.heading.x, 0.0, c.heading.y);
     for (i, id) in [PERCH_MAST, PERCH_SPAR_L, PERCH_SPAR_R, PERCH_PROW].into_iter().enumerate() {
-        let from_model = found.perches[i].and_then(|e| parts.get(e).ok()).map(|p| p.1.translation()).filter(|p| *p != Vec3::ZERO);
-        let render = from_model.unwrap_or(hull.translation + hull.rotation * fallback[i]);
+        // (its place on the hull, kept: read from the model each frame it was a frame behind
+        // the hull, and a bird on the mast hung in the air beside it as the canoe rode a swell)
+        if found.perch_at[i].is_none()
+            && let Some(drawn) = found.drawn
+            && let Some(at) = found.perches[i].and_then(|e| parts.get(e).ok()).map(|p| p.1.translation()).filter(|p| *p != Vec3::ZERO)
+        {
+            // (taken once it has read the same for a few frames running: a scene just spawned
+            // has its parts where the last frame's transforms left them, which is nowhere)
+            let local = drawn.compute_affine().inverse().transform_point3(at);
+            let (last, steady) = found.perch_try[i];
+            found.perch_try[i] = (local, if local.distance(last) < 0.01 && local.length() < 30.0 { steady + 1 } else { 0 });
+            if found.perch_try[i].1 >= 5 {
+                found.perch_at[i] = Some(local);
+            }
+        }
+        let render = hull.transform_point(found.perch_at[i].unwrap_or(fallback[i]));
         set_spot(&mut spots, PerchSpot { id, at: origin.map(render) + Vec3::Y * PERCH_REST, heading: heading3 });
     }
+    found.drawn = Some(*hull);
 }
 
 /// Puts in the world what the story asked for, and takes out what it is done with.
@@ -856,6 +885,22 @@ pub fn spawner(
                 }
                 Kind::Prop => {
                     commands.spawn((creature, model(&server, s.scene), base));
+                }
+                Kind::Fire => {
+                    // Three tongues of flame that leap and sink, and the light they throw
+                    let root = commands.spawn((creature, base)).id();
+                    for g in 0..3u32 {
+                        let hh = |k: u32| hash(serial * 57 + g * 13 + k);
+                        commands.spawn((
+                            ChildOf(root),
+                            Mesh3d(assets.flame.clone()),
+                            MeshMaterial3d(assets.fire.clone()),
+                            Transform::from_xyz((hh(1) - 0.5) * 0.3, 0.25, (hh(2) - 0.5) * 0.3),
+                            Glint { phase: hh(3) * TAU, rate: 5.0 + 4.0 * hh(4), size: Vec3::new(0.35, 0.9 + 0.5 * hh(5), 0.35) },
+                            bevy::light::NotShadowCaster,
+                        ));
+                    }
+                    commands.spawn((ChildOf(root), PointLight { color: Color::srgb(1.0, 0.55, 0.2), intensity: 900_000.0, range: 30.0, ..default() }, Transform::from_xyz(0.0, 0.8, 0.0)));
                 }
             }
         }
@@ -1461,6 +1506,10 @@ pub fn creatures(
             Kind::Splash => {
                 // (spray is not a creature: the spawner turns it into drops and foam)
                 commands.entity(entity).despawn();
+                continue;
+            }
+            Kind::Fire => {
+                t.translation = origin.render(c.at);
                 continue;
             }
             Kind::Prop => {

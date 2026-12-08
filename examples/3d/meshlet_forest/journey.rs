@@ -42,20 +42,36 @@ fn save_path() -> std::path::PathBuf {
     std::path::PathBuf::from(root).join("assets/trade_wind/cache/journey.save")
 }
 
+/// The furthest chapter the journey has ever come to (the pause's arc offers those again).
+static REACHED: AtomicUsize = AtomicUsize::new(0);
+
 /// The chapter the journey was left in (0: not begun, or finished).
 pub fn saved_chapter() -> usize {
     let cached = SAVED.load(Ordering::Relaxed);
     if cached != usize::MAX {
         return cached;
     }
-    let read = std::fs::read_to_string(save_path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    // (the file: the chapter it was left in, then the furthest ever reached; an older save
+    // has only the first)
+    let text = std::fs::read_to_string(save_path()).unwrap_or_default();
+    let mut numbers = text.split_whitespace().filter_map(|n| n.parse::<usize>().ok());
+    let read = numbers.next().unwrap_or(0);
+    REACHED.store(numbers.next().unwrap_or(0).max(read), Ordering::Relaxed);
     SAVED.store(read, Ordering::Relaxed);
     read
 }
 
+/// The furthest chapter ever reached (0: none; 7: the epilogue), whatever is being played now.
+pub fn reached() -> usize {
+    saved_chapter();
+    REACHED.load(Ordering::Relaxed)
+}
+
 fn save(chapter: usize) {
+    let furthest = reached().max(chapter);
     SAVED.store(chapter, Ordering::Relaxed);
-    let _ = std::fs::write(save_path(), chapter.to_string());
+    REACHED.store(furthest, Ordering::Relaxed);
+    let _ = std::fs::write(save_path(), format!("{chapter} {furthest}"));
 }
 
 /// The chapters as the menu lists them (`start_at` takes the index).
@@ -187,6 +203,15 @@ pub struct Journey {
     astray: f32,
     /// Seconds until flying fish next burst from a wave ahead of a fast, low bird.
     fish_due: f32,
+    /// The epilogue's view: where it is between the egg (0) and the valley (1), how long the
+    /// look stick has been left alone, and which way the view turns by itself.
+    gaze: f32,
+    gaze_idle: f32,
+    gaze_way: f32,
+    /// Free flight after the credits: which of the six skies (0 to 5), and the sights found
+    /// (a bit each, as `SIGHTS` lists them).
+    free_sky: usize,
+    sights: u64,
 }
 
 impl Default for Journey {
@@ -228,6 +253,11 @@ impl Default for Journey {
             asked: 0.0,
             astray: 0.0,
             fish_due: 12.0,
+            gaze: 0.0,
+            gaze_idle: 10.0,
+            gaze_way: 1.0,
+            free_sky: env_or("FREE_SKY", 1usize) % 6,
+            sights: sights_saved(),
         }
     }
 }
@@ -470,6 +500,7 @@ impl Plugin for JourneyPlugin {
             .add_systems(Startup, score_setup)
             .add_systems(Update, score_state.after(super::fly))
             .add_systems(Update, sea_state)
+            .add_systems(Update, call_ring.after(super::fly).run_if(in_state(Screen::Playing)))
             .add_systems(Update, wind_shown.after(super::chase_camera).after(swell_state))
             .init_resource::<airs::Swell>()
             .add_systems(Update, swell_state.before(super::read_controls))
@@ -594,7 +625,7 @@ fn begin(mut commands: Commands, wanted: Option<Res<Begin>>, mut j: ResMut<Journ
     // (the menu's choice of chapter first, then the test's, then where it was left)
     let picked = WANTED.swap(usize::MAX, Ordering::Relaxed);
     let (chapter, beat) = if picked != usize::MAX {
-        (picked.min(7), 0)
+        (if picked == FREE { FREE } else { picked.min(7) }, 0)
     } else {
         (asked.first().copied().unwrap_or_else(saved_chapter).min(7), asked.get(1).copied().unwrap_or(0))
     };
@@ -774,6 +805,7 @@ fn cues(
             Kind::ForestBird => "forest",
             Kind::Splash => "splash",
             Kind::Prop => "prop",
+            Kind::Fire => "fire",
         };
         let canoe = life.canoe.position();
         let (target, far, up) = match what {
@@ -825,6 +857,10 @@ struct Ctx<'a> {
     hold: Option<u32>,
     /// The bird's airspeed, metres per second.
     speed: f32,
+    /// The look stick.
+    look: Vec2,
+    /// Left (-1) or right (1) pressed on the D-pad this frame.
+    sky_step: i32,
     dt: f32,
     events: Vec<LifeEvent>,
     place: Option<Place>,
@@ -908,6 +944,15 @@ impl Ctx<'_> {
     fn canoe_mast(&self) -> Vec3 {
         self.life.canoe.position() + Vec3::Y * 9.5
     }
+    /// The flock is at least `n`: birds that were to have joined on the way and were not
+    /// passed near enough come in now (the flock is how progress shows, and cannot be missed).
+    fn ensure_flock(&mut self, n: usize) {
+        if self.life.flock < n {
+            let more = n - self.life.flock;
+            self.life.flock_wanted = n;
+            self.life.spawn.push(Spawn::new(Kind::Flock, self.here + Vec3::Y * 6.0 - self.forward.with_y(0.0) * 30.0).many(more, 8.0));
+        }
+    }
     fn flock(&mut self, n: usize) {
         self.life.flock_wanted = n;
         self.life.spawn.push(Spawn::new(Kind::Flock, self.here + Vec3::Y * 3.0).many(n, 5.0));
@@ -927,6 +972,7 @@ fn story(
     mut birds: Query<(&mut Bird, &mut Transform)>,
     mut next: ResMut<NextState<Screen>>,
     mut flight: ResMut<Flight>,
+    controls: Res<Controls>,
 ) {
     let (Some(island), Ok((mut bird, mut t))) = (island, birds.single_mut()) else {
         return;
@@ -952,6 +998,8 @@ fn story(
         resting: matches!(bird.perch, Perch::Resting { since, .. } if since > 0.6),
         hold: bird.hold,
         speed: bird.speed,
+        look: controls.look,
+        sky_step: controls.right as i32 - controls.left as i32,
         dt,
         events,
         place: None,
@@ -961,7 +1009,7 @@ fn story(
     c.j.fade += (c.j.fade_to - c.j.fade).clamp(-real / 1.6, real / 1.2);
     if let Some((chapter, beat)) = c.j.change {
         if c.j.fade >= 0.999 {
-            if chapter > 7 {
+            if chapter > 7 && chapter != FREE {
                 // The credits are over: back to the menu, the journey told
                 save(0);
                 c.j.places = None;
@@ -1006,7 +1054,7 @@ fn story(
         c.j.settle -= real;
         if c.j.settle <= 0.0 {
             c.j.fade_to = 0.0;
-            if !NAMES[c.j.chapter].is_empty() {
+            if c.j.chapter < NAMES.len() && !NAMES[c.j.chapter].is_empty() {
                 c.j.card = Some((NAMES[c.j.chapter].to_string(), 5.0));
             }
         }
@@ -1032,6 +1080,7 @@ fn story(
             4 => crossing(&mut c),
             5 => mountain(&mut c),
             6 => the_pass(&mut c),
+            FREE => free_flight(&mut c),
             _ => epilogue(&mut c),
         }
     }
@@ -1085,6 +1134,8 @@ fn enter(c: &mut Ctx, chapter: usize) {
     c.life.spawn.clear();
     c.life.flock_wanted = 0;
     c.life.roost = false;
+    c.j.dive = 0.0;
+    c.j.silence = chapter == 5;
     c.spots.0.retain(|s| s.id < 10);
     c.j.sky = Sky::fair();
     c.j.env = airs::trade(9.0);
@@ -1160,6 +1211,21 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.place = Some(Place::Perch(PERCH_SUMMIT));
             c.j.flock_goal = 12;
         }
+        FREE => {
+            // After the credits: the whole map, under any of the six skies, the flock still there
+            let (sky, env, clock) = free_sky(c.j.free_sky);
+            c.j.sky = sky;
+            c.j.env = env;
+            c.j.clock_to = clock;
+            let ashore = p.landing - (p.landing - p.nest_tree).with_y(0.0).normalize_or(Vec3::X) * 6.0;
+            c.life.canoe.place(ashore.xz(), Vec2::X);
+            c.life.canoe.beached = Some(ashore.y.max(0.6) + 0.5);
+            c.life.canoe.sails = Sails::Down;
+            c.life.canoe.mode = CanoeMode::Hold;
+            let at = free_start().unwrap_or(p.landing + Vec3::new(0.0, 120.0, 900.0));
+            c.place = Some(Place::Air(at, p.landing - at));
+            c.j.flock_goal = 12;
+        }
         _ => {
             c.j.clock_to = 7.0;
             c.life.canoe.shown = false;
@@ -1220,6 +1286,122 @@ fn prologue(c: &mut Ctx) {
             c.j.objective.stay = true;
             if c.j.t > 8.0 {
                 c.finish();
+            }
+        }
+    }
+}
+
+/// The chapter number that stands for free flight after the credits.
+pub const FREE: usize = 9;
+
+/// Where free flight starts, if the menu chose a place (map coordinates), taken once.
+static FREE_START: Mutex<Option<Vec3>> = Mutex::new(None);
+
+/// Free flight, as the journey flies (the swell, the wind, the flock): from `at`.
+pub fn free_flight_from(at: Option<Vec3>) {
+    if let Ok(mut start) = FREE_START.lock() {
+        *start = at;
+    }
+    start_at(FREE);
+}
+
+fn free_start() -> Option<Vec3> {
+    FREE_START.lock().ok().and_then(|mut s| s.take())
+}
+
+/// The six skies of the chapters, for free flight: the sky, its air, its hour.
+fn free_sky(which: usize) -> (Sky, AirEnv, f32) {
+    match which {
+        0 => (Sky { visibility: 9000.0, fog: Vec3::new(0.5, 0.54, 0.58), cover: 0.35, ..Sky::fair() }, airs::trade(9.0), 7.5),
+        1 => (Sky { cover: 0.62, cloud_base: 900.0, tower: true, ..Sky::fair() }, airs::trade(9.5), 10.0),
+        2 => (Sky { cover: 0.72, cloud_base: 1450.0, tower: true, ..Sky::fair() }, airs::trade(9.0), 11.5),
+        3 => (
+            Sky { visibility: 330.0, fog: Vec3::new(0.2, 0.24, 0.24), cover: 0.2, dark: 0.55, rain: 1.0, ..Sky::fair() },
+            AirEnv { rain: 1.0, gusts: 6.0, ..airs::trade(13.0) },
+            16.0,
+        ),
+        4 => (Sky { floor: Some(1500.0), cover: 1.1, ..Sky::fair() }, airs::trade(8.0), 13.0),
+        _ => (Sky { cover: 0.9, ..Sky::fair() }, airs::trade(9.0), 16.6),
+    }
+}
+
+/// The sights of free flight (design section 13: "about thirty real sights, such as a whale, a
+/// waterfall, a reef pass and each summit"): a name for the notes, latitude, longitude, and
+/// how near counts, metres. Found by flying there; a chime, and it is kept.
+pub const SIGHTS: [(&str, f64, f64, f32); 30] = [
+    ("Orohena", -17.623, -149.495, 900.0),
+    ("Aorai", -17.607, -149.497, 700.0),
+    ("Te Tara o Maiao, the Diadem", -17.588, -149.508, 700.0),
+    ("Mount Marau", -17.609, -149.553, 700.0),
+    ("Fautaua falls", -17.577, -149.527, 600.0),
+    ("Point Venus", -17.495, -149.494, 600.0),
+    ("Papenoo valley", -17.560, -149.430, 900.0),
+    ("Faarumai falls", -17.541, -149.398, 600.0),
+    ("Arahoho blowhole", -17.522, -149.375, 500.0),
+    ("Lake Vaihiria", -17.682, -149.415, 700.0),
+    ("The isthmus of Taravao", -17.735, -149.300, 900.0),
+    ("Mount Roonui", -17.807, -149.203, 900.0),
+    ("Te Pari", -17.855, -149.170, 900.0),
+    ("Passe Havae, Teahupoo", -17.867, -149.262, 600.0),
+    ("Tautira", -17.747, -149.160, 700.0),
+    ("Vaipoiri", -17.840, -149.300, 600.0),
+    ("The pass of Papeete", -17.535, -149.585, 600.0),
+    ("The pass of Taapuna", -17.602, -149.621, 600.0),
+    ("Punaruu valley", -17.640, -149.560, 800.0),
+    ("Tohivea", -17.553, -149.824, 700.0),
+    ("Mount Rotui", -17.508, -149.838, 600.0),
+    ("Mouaputa, the pierced mountain", -17.535, -149.800, 600.0),
+    ("Mouaroa", -17.546, -149.855, 600.0),
+    ("Opunohu Bay", -17.505, -149.853, 700.0),
+    ("Paopao Bay", -17.497, -149.820, 700.0),
+    ("The pass of Tareu", -17.483, -149.853, 600.0),
+    ("Maiao", -17.657, -150.630, 1500.0),
+    ("Tetiaroa", -17.005, -149.560, 1500.0),
+    ("Tahuna Iti, the island of birds", -17.035, -149.545, 700.0),
+    ("The humpbacks of the channel", -17.500, -149.740, 1500.0),
+];
+
+fn sights_path() -> std::path::PathBuf {
+    save_path().with_file_name("journey.sights")
+}
+
+fn sights_saved() -> u64 {
+    std::fs::read_to_string(sights_path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+}
+
+/// How many of the sights have been found, and how many there are.
+pub fn sights_found() -> (usize, usize) {
+    (sights_saved().count_ones() as usize, SIGHTS.len())
+}
+
+/// Free flight after the credits (design section 13): no story, the whole map, the flock.
+/// Left and right on the D-pad change the sky; sights are found by flying to them.
+fn free_flight(c: &mut Ctx) {
+    if c.first() {
+        c.flock(12);
+        // (the mother and calf are in the channel all season)
+        let whales = c.dem.world_at(-17.500, -149.740);
+        c.life.spawn.push(Spawn::new(Kind::Whale, Ctx::sea(whales, -1.5)));
+        c.life.spawn.push(Spawn { scale: 0.36, ..Spawn::new(Kind::Calf, Ctx::sea(whales, -0.5)) });
+    }
+    c.j.objective = Objective { at: c.here + c.forward.with_y(0.0) * 2000.0, radius: 10.0, ..default() };
+    if c.sky_step != 0 {
+        c.j.free_sky = (c.j.free_sky as i32 + c.sky_step).rem_euclid(6) as usize;
+        let (sky, env, clock) = free_sky(c.j.free_sky);
+        c.j.sky = sky;
+        c.j.env = env;
+        c.j.clock_to = clock;
+    }
+    // A sight a second is looked for (thirty of them: each is tried every half minute at most)
+    let k = (c.j.t as usize) % SIGHTS.len();
+    if c.j.sights & (1 << k) == 0 {
+        let (_, lat, lon, near) = SIGHTS[k];
+        if c.over(c.dem.world_at(lat, lon), near) {
+            c.j.sights |= 1 << k;
+            let _ = std::fs::write(sights_path(), c.j.sights.to_string());
+            c.life.hear(crate::sounds::ShotKind::Chime, 1.0, c.here);
+            if c.j.log {
+                info!("Journey: sight found: {} ({} of {}).", SIGHTS[k].0, c.j.sights.count_ones(), SIGHTS.len());
             }
         }
     }
@@ -1517,6 +1699,9 @@ fn green_island(c: &mut Ctx) {
         5 => {
             // The high ridge: the channel opens below, and beyond it Tahiti, its top lost in
             // the tower of cloud
+            if c.first() {
+                c.ensure_flock(8);
+            }
             c.go(p.ridge + Vec3::Y * 60.0, 220.0);
             if c.near(p.ridge + Vec3::Y * 60.0, 420.0) {
                 c.j.acc[0] += c.dt;
@@ -1552,6 +1737,14 @@ fn green_island(c: &mut Ctx) {
         _ => {
             // Dusk: the crew camps on the beach. Roost above them
             if c.first() {
+                // (four more white birds come in to the branch: the flock is twelve)
+                c.life.spawn.push(Spawn::new(Kind::Wild, c.p.camp_roost + Vec3::Y * 14.0).many(4, 9.0));
+                // The camp's fires on the sand
+                for k in 0..3 {
+                    let a = k as f32 * 2.1;
+                    c.life.spawn.push(Spawn::new(Kind::Fire, c.p.camp + Vec3::new(a.cos(), 0.0, a.sin()) * (4.0 + 2.0 * k as f32)));
+                }
+                c.life.roost = true;
                 c.j.clock_to = 17.5;
                 c.life.canoe.mode = CanoeMode::To(p.camp.xz() + (p.bay - p.camp.xz()).normalize_or(Vec2::NEG_Y) * 40.0);
                 c.perch(PERCH_ROOST, p.camp_roost, (p.camp - p.camp_roost).with_y(0.0));
@@ -1681,6 +1874,7 @@ fn crossing(c: &mut Ctx) {
         _ => {
             // Night. Surf, then a black cliff. A ledge. Rain, and no music
             if c.first() {
+                c.j.silence = true;
                 c.j.clock_to = 19.2;
                 c.j.sky.visibility = 900.0;
                 c.j.sky.wall = None;
@@ -1732,6 +1926,7 @@ fn mountain(c: &mut Ctx) {
         1 => {
             // The valley mouth; inland along the river as the sun warms the slopes
             if c.first() {
+                c.j.silence = false;
                 c.j.clock_to = 8.4;
                 // The valley wind: rising air all the way up it, strongest under the cloud
                 for v in &p.valley {
@@ -1846,8 +2041,10 @@ fn the_pass(c: &mut Ctx) {
     match c.j.beat {
         0 => {
             // The dive off the summit with the whole flock: the fastest the bird ever flies
+            // (the strings hold and climb all the way down)
             if c.first() {
                 c.flock(c.j.flock_goal);
+                c.j.dive = 1.0;
             }
             c.go(p.iti_ridge[0], 900.0);
             if c.over(p.iti_ridge[0].xz(), 2500.0) {
@@ -1857,6 +2054,7 @@ fn the_pass(c: &mut Ctx) {
         1 => {
             // The long ridge to Tahiti Iti: kilometres without a wingbeat
             if c.first() {
+                c.j.dive = 0.0;
                 c.j.sky.floor = None;
                 c.j.sky.cover = 0.9;
             }
@@ -1920,7 +2118,9 @@ fn the_pass(c: &mut Ctx) {
         }
         5 => {
             // The lagoon at sunset: the canoe grounds at the valley mouth
+            // (it is through the pass: the theme, in full)
             if c.first() {
+                c.theme(3);
                 c.j.clock_to = 17.25;
                 let off = p.landing.xz() + (p.havae[3] - p.landing.xz()).normalize_or(Vec2::Y) * 14.0;
                 c.life.canoe.mode = CanoeMode::To(off);
@@ -1958,8 +2158,28 @@ fn epilogue(c: &mut Ctx) {
     let on_ground = |dem: &tahiti::Dem, q: Vec3| q.with_y(dem.ground(q.x, q.z).max(0.6));
     // The camera stands just seaward of the bare branch, which crosses its view; beyond the
     // egg lies the valley. It drifts slowly from the one to the other and back
-    c.j.acc[3] += c.dt * 0.1;
-    let swing = 0.5 - 0.5 * c.j.acc[3].cos();
+    // (design section 13: the player can only look around and call. The look stick turns the
+    // view from the egg to the valley and back; left alone, it turns by itself)
+    if c.look.x.abs() > 0.15 {
+        c.j.gaze = (c.j.gaze + c.look.x * 0.45 * c.dt).clamp(0.0, 1.0);
+        c.j.gaze_idle = 0.0;
+    } else {
+        c.j.gaze_idle += c.dt;
+        if c.j.gaze_idle > 4.0 {
+            if c.j.gaze >= 1.0 {
+                c.j.gaze_way = -1.0;
+            } else if c.j.gaze <= 0.0 {
+                c.j.gaze_way = 1.0;
+            }
+            c.j.gaze = (c.j.gaze + c.j.gaze_way * 0.085 * c.dt).clamp(0.0, 1.0);
+        }
+    }
+    let swing = c.j.gaze * c.j.gaze * (3.0 - 2.0 * c.j.gaze);
+    // Each time the valley is looked back at, it has moved on: a stage ends once the valley
+    // has been seen and the view has left it (or after a long while, looked at or not)
+    if swing > 0.7 {
+        c.j.acc[2] = 1.0;
+    }
     let nest = p.nest;
     // (the way the branch runs out from the trunk)
     let branch = (nest - p.nest_tree).with_y(0.0).normalize_or(side);
@@ -1977,6 +2197,7 @@ fn epilogue(c: &mut Ctx) {
     c.j.objective.stay = true;
     // Days and nights go by with each slow turn
     let stage = 22.0;
+    let moved_on = (c.j.acc[2] > 0.0 && swing < 0.3 && c.j.t > 7.0) || c.j.t > stage * 2.2;
     match c.j.beat {
         0 => {
             // The egg, alone on the bare branch
@@ -1990,7 +2211,7 @@ fn epilogue(c: &mut Ctx) {
                 c.life.canoe.mode = CanoeMode::Hold;
                 c.j.clock_to = 9.0;
             }
-            if c.j.t > stage {
+            if moved_on {
                 c.next();
             }
         }
@@ -2003,7 +2224,7 @@ fn epilogue(c: &mut Ctx) {
                     c.life.spawn.push(Spawn::prop("fare", spot(c.dem, off.0, off.1), facing + [0.2, -0.5, 0.6][k], 1.0, 60));
                 }
             }
-            if c.j.t > stage {
+            if moved_on {
                 c.next();
             }
         }
@@ -2016,7 +2237,7 @@ fn epilogue(c: &mut Ctx) {
                     c.life.spawn.push(Spawn::prop("terrace", spot(c.dem, off.0, off.1), facing + [0.1, -0.15, 0.25][k], 1.0, 61));
                 }
             }
-            if c.j.t > stage {
+            if moved_on {
                 c.next();
             }
         }
@@ -2041,7 +2262,7 @@ fn epilogue(c: &mut Ctx) {
                     c.life.spawn.push(Spawn::prop("fare", spot(c.dem, off.0, off.1), facing + [-0.4, 0.9, 0.1][k], [0.8, 0.7, 0.9][k], 62));
                 }
             }
-            if c.j.t > stage {
+            if moved_on {
                 c.next();
             }
         }
@@ -2052,7 +2273,7 @@ fn epilogue(c: &mut Ctx) {
                 c.life.drop_tags.push(51);
                 c.life.spawn.push(Spawn::prop("chick", nest - branch * 0.3, towards_sea.x.atan2(towards_sea.z) + std::f32::consts::PI, 1.6, 52));
             }
-            if c.j.t > stage {
+            if moved_on {
                 c.next();
             }
         }
@@ -2735,6 +2956,53 @@ fn wind_shown(
     }
 }
 
+/// The call seen (design section 16): a soft ring of disturbed air about the bird, opening
+/// for half a second and gone.
+#[derive(Component)]
+struct CallRing {
+    age: f32,
+    material: Handle<StandardMaterial>,
+}
+
+fn call_ring(
+    mut commands: Commands,
+    time: Res<Time>,
+    controls: Res<Controls>,
+    flight: Res<Flight>,
+    birds: Query<&Transform, (With<Bird>, Without<CallRing>)>,
+    cameras: Query<&Transform, (With<Camera3d>, Without<CallRing>, Without<Bird>)>,
+    mut rings: Query<(Entity, &mut CallRing, &mut Transform)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut shape: Local<Option<Handle<Mesh>>>,
+) {
+    let (Ok(bird), Ok(eye)) = (birds.single(), cameras.single()) else {
+        return;
+    };
+    let dt = time.delta_secs().min(0.05);
+    if controls.call && flight.active == Some(Mode::Journey) {
+        let mesh = shape.get_or_insert_with(|| meshes.add(Torus { minor_radius: 0.012, major_radius: 1.0 }.mesh().minor_resolution(6).major_resolution(48))).clone();
+        let material = materials.add(StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 0.0), unlit: true, alpha_mode: AlphaMode::Blend, ..default() });
+        commands.spawn((CallRing { age: 0.0, material: material.clone() }, Mesh3d(mesh), MeshMaterial3d(material), Transform::from_translation(bird.translation), bevy::light::NotShadowCaster));
+    }
+    for (entity, mut ring, mut t) in &mut rings {
+        ring.age += dt;
+        let k = ring.age / 0.55;
+        if k >= 1.0 {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        // (about the bird, facing the eye, as a ripple spreading in the air between them)
+        t.translation = bird.translation;
+        t.look_to(eye.translation - bird.translation, Vec3::Y);
+        t.rotate_local_x(std::f32::consts::FRAC_PI_2);
+        t.scale = Vec3::splat(0.6 + 3.4 * (1.0 - (1.0 - k) * (1.0 - k)));
+        if let Some(mut m) = materials.get_mut(&ring.material) {
+            m.base_color = Color::srgba(1.0, 1.0, 1.0, 0.5 * (k * 6.0).min(1.0) * (1.0 - k));
+        }
+    }
+}
+
 /// The world's sounds (`sounds::Scene`, `sounds::Shot`): the levels the game keeps current,
 /// and the sounds that happen once, ready to play.
 #[derive(Resource)]
@@ -3150,56 +3418,56 @@ struct Prompt;
 #[derive(Component)]
 struct Title;
 
-/// The fade between chapters, the chapter's card, first-use prompts and the title. Nothing
-/// else is ever on the screen.
+/// The fade between chapters, the chapter's card (bottom left, four seconds), first-use prompts
+/// (bottom centre, three seconds) and the title. Nothing else is ever on the screen, unless an
+/// aid is asked for (`interface.rs`).
 fn interface(
     mut commands: Commands,
     time: Res<Time>,
     mut j: ResMut<Journey>,
+    font: Res<super::interface::UiFont>,
+    settings: Res<super::GameSettings>,
+    bindings: Res<super::interface::Bindings>,
+    controls: Res<Controls>,
+    mut idle: Local<f32>,
     roots: Query<(), With<Fade>>,
     mut fades: Query<&mut BackgroundColor, With<Fade>>,
     mut cards: Query<(&mut Text, &mut TextColor), (With<Card>, Without<Prompt>, Without<Title>)>,
     mut prompts: Query<(&mut Text, &mut TextColor), (With<Prompt>, Without<Card>, Without<Title>)>,
     mut titles: Query<(&mut Text, &mut TextColor), (With<Title>, Without<Card>, Without<Prompt>)>,
 ) {
+    use super::interface::{spaced, thin, white};
+    const CARD_SECS: f32 = 4.0;
+    const PROMPT_SECS: f32 = 3.0;
     let dt = time.delta_secs().min(0.05);
     if roots.is_empty() {
-        let thin = |size: f32| TextFont { font_size: bevy::text::FontSize::Px(size), ..default() };
         commands
             .spawn((Hud, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }))
             .with_children(|h| {
                 h.spawn((Fade, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
-                h.spawn((Card, Node { position_type: PositionType::Absolute, left: Val::Percent(5.0), bottom: Val::Percent(8.0), ..default() }, Text::new(""), thin(52.0), TextColor(Color::WHITE)));
-                h.spawn((
-                    Prompt,
-                    Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), bottom: Val::Percent(7.0), justify_content: JustifyContent::Center, ..default() },
-                    Text::new(""),
-                    thin(38.0),
-                    TextColor(Color::WHITE),
-                    TextLayout::justify(Justify::Center),
-                ));
-                h.spawn((
-                    Title,
-                    Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(40.0), justify_content: JustifyContent::Center, ..default() },
-                    Text::new(""),
-                    thin(96.0),
-                    TextColor(Color::WHITE),
-                    TextLayout::justify(Justify::Center),
-                ));
+                h.spawn((Card, Node { position_type: PositionType::Absolute, left: Val::Percent(5.0), bottom: Val::Percent(8.0), ..default() }, Text::new(""), thin(&font, 38.0), TextColor(Color::NONE)));
+                h.spawn(Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), bottom: Val::Percent(8.0), justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
+                    p.spawn((Prompt, Node { margin: UiRect::left(Val::Px(28.0 * 0.2)), ..default() }, Text::new(""), thin(&font, 28.0), TextColor(Color::NONE)));
+                });
+                h.spawn(Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(40.0), justify_content: JustifyContent::Center, ..default() }).with_children(|t| {
+                    t.spawn((Title, Node { margin: UiRect::left(Val::Px(56.0 * 0.55)), ..default() }, Text::new(""), spaced(&font, 56.0, 0.55), TextColor(Color::NONE)));
+                });
             });
         return;
     }
     for mut colour in &mut fades {
         colour.0 = Color::srgba(0.0, 0.0, 0.0, j.fade.clamp(0.0, 1.0));
     }
-    let ease = |left: f32, whole: f32| (left.min(1.0)).min((whole - left).max(0.0) / 1.0).clamp(0.0, 1.0);
+    // (in and out over `fade` seconds)
+    let ease = |left: f32, whole: f32, fade: f32| (left.min(whole - left) / fade).clamp(0.0, 1.0);
     for (mut text, mut colour) in &mut cards {
         match j.card.as_mut() {
             Some((words, left)) => {
                 if text.0 != *words {
                     text.0 = words.clone();
                 }
-                colour.0 = Color::srgba(1.0, 1.0, 1.0, ease(*left, 5.0) * 0.95);
+                *left = left.min(CARD_SECS);
+                colour.0 = white(ease(*left, CARD_SECS, 0.8) * 0.95);
                 *left -= dt;
             }
             None => colour.0 = Color::NONE,
@@ -3211,10 +3479,13 @@ fn interface(
     for (mut text, mut colour) in &mut prompts {
         match j.prompt.as_mut() {
             Some((words, left)) => {
-                if text.0 != *words {
-                    text.0 = (*words).to_string();
+                // (the button or key the action is on now, not the one the story names)
+                let words = super::interface::prompt_words(words, &bindings, &controls);
+                if text.0 != words {
+                    text.0 = words;
                 }
-                colour.0 = Color::srgba(1.0, 1.0, 1.0, ease(*left, 5.0) * 0.9);
+                *left = left.min(PROMPT_SECS);
+                colour.0 = white(ease(*left, PROMPT_SECS, 0.4) * 0.92);
                 *left -= dt;
             }
             None => colour.0 = Color::NONE,
@@ -3223,12 +3494,23 @@ fn interface(
     if j.prompt.as_ref().is_some_and(|p| p.1 <= 0.0) {
         j.prompt = None;
     }
+    // "Prompts always on": a prompt is not kept to its first use. Eight seconds after the
+    // last has gone they may all be shown again, whenever what they are for comes up
+    if settings.prompts_always && j.prompt.is_none() && j.seen != 0 {
+        *idle += dt;
+        if *idle > 8.0 {
+            j.seen = 0;
+            *idle = 0.0;
+        }
+    } else {
+        *idle = 0.0;
+    }
     for (mut text, mut colour) in &mut titles {
         if j.title > 0.0 {
             if text.0.is_empty() {
-                text.0 = "T R A D E   W I N D".into();
+                text.0 = "TRADE WIND".into();
             }
-            colour.0 = Color::srgba(1.0, 1.0, 1.0, (j.title.min(1.5) / 1.5).min(1.0) * 0.95);
+            colour.0 = white((j.title.min(1.5) / 1.5).min(1.0) * 0.95);
             j.title -= dt;
         } else {
             colour.0 = Color::NONE;

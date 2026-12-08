@@ -77,12 +77,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         let carried = (wind.z * 0.9 - more.y) * age * period + (seed.y - 0.5) * 3.0;
         let place = dir * (along_crest + carried) + perp * lateral - swell_phase.yz;
         let top = swell_height(dir * along_crest + perp * lateral);
-        let rise = (0.25 + 1.1 * fract(seed.y * 3.7)) * (1.0 + 0.6 * asked);
+        let rise = (0.15 + 0.7 * fract(seed.y * 3.7)) * (1.0 + 0.6 * asked);
         let y = more.x + top + 0.1 + rise * (1.0 - (1.0 - age * 1.6) * (1.0 - age * 1.6));
         centre = vec3<f32>(place.x, y, place.y);
         along = normalize(vec3<f32>(dir.x, 0.25 - 0.9 * age, dir.y));
         long = (1.4 + 3.2 * fract(seed.x * 11.3)) * (0.6 + 0.7 * age);
-        width = 0.35 + 0.6 * fract(seed.z * 5.9) + 0.9 * age;
+        width = 0.22 + 0.4 * fract(seed.z * 5.9) + 0.7 * age;
         // (only the higher crests of a group throw spray, more of it the harder it blows)
         let high = smoothstep(0.75 * swell.z, 1.15 * swell.z, top);
         let share = step(fract(seed.x * 17.7 + seed.z * 3.1), 0.35 + 0.65 * asked);
@@ -135,5 +135,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let streak = step(0.6, in.uv_b.y);
     // (spray is water: it takes the day's light; a streak is only air made to be seen)
     let colour = mix(light.rgb, light.rgb * 0.7 + vec3<f32>(0.3), streak);
-    return vec4<f32>(colour, in.uv_b.x * body * mix(0.55, 0.5, streak));
+    return vec4<f32>(colour, in.uv_b.x * body * mix(0.4, 0.5, streak));
 }
