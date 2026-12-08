@@ -24,7 +24,8 @@
 //! | `SKY`         | 1       | With `LOOK`: Bevy's physical atmosphere for the sky and aerial perspective, instead of a flat colour and distance fog. |
 //! | `SKY_ENV_SIZE`| 0       | With `SKY`: side of the environment map the atmosphere lights the scene with. `0` = a constant sky-coloured ambient instead, 2.6 ms cheaper. |
 //! | `CLOUDS`      | 0.42    | With `LOOK`: coverage threshold of volumetric cumulus 1.8 km up (lower = more cloud). `0` = no clouds. |
-//! | `CLOUD_STEPS` | 16 (`valley`: 0, `tahiti`: -12) | View-ray samples through the cloud slab. `0` = a cheap flat layer of soft clouds instead of the volume; negative = height-field cumulus found with that many steps and bisection (no grain, no banding). |
+//! | `CLOUD_STEPS` | 40 (`valley`: 0) | Most view-ray samples through the cloud slab (the march takes longer steps with distance, and stops when the cloud is opaque). `0` = a cheap flat layer of soft clouds instead of the volume; negative = the earlier height-field cumulus found with that many steps and bisection. |
+//! | `CLOUD_STREETS` | 0.6 | Cloud streets: how strongly the cumulus gather into rows running downwind, 0 (scattered) to 1. |
 //! | `CLOUD_BASE`  | 1800 (`tahiti`: 1300) | Altitude of the cloud base in metres. |
 //! | `SHAFTS`      | 0 (`tahiti`: 1) | Sun shafts: Bevy's volumetric fog in a box around the camera, cut by the sun's shadows. `SHAFT_DENSITY` (0.001), `SHAFT_STEPS` (12). |
 //! | `CLOUD_THICKNESS` | 1000 | Depth of the cloud slab in metres. |
@@ -234,6 +235,8 @@ struct Config {
     sky: bool,
     clouds: f32,
     cloud_steps: i32,
+    /// How strongly the cumulus line up in rows downwind, 0 to 1.
+    cloud_streets: f32,
     /// Altitude of the cloud base in metres.
     cloud_base: f32,
     cloud_thickness: f32,
@@ -337,9 +340,10 @@ impl Config {
             // on the island, above the noise's maximum: its cumulus only formed at rare peaks,
             // each a lone, smooth egg of a cloud, and the deck and cirrus make its sky)
             clouds: env_or("CLOUDS", if valley { 0.56 } else if teahupoo { 0.82 } else if island { 1.05 } else { 0.42 }),
-            // The island's trade-wind cumulus: height-field clouds (12 steps and bisection), bases
-            // low enough to cap the peaks
-            cloud_steps: env_or("CLOUD_STEPS", if valley { 0 } else if island { -12 } else { 16 }),
+            // The volume march everywhere but the valley shot (the height-field clouds the island
+            // had read as smooth cones with hard outlines)
+            cloud_steps: env_or("CLOUD_STEPS", if valley { 0 } else { 40 }),
+            cloud_streets: env_or("CLOUD_STREETS", 0.6),
             cloud_base: env_or("CLOUD_BASE", if island { 1300.0 } else { 1800.0 }),
             cloud_thickness: env_or("CLOUD_THICKNESS", if valley { 1500.0 } else { 1000.0 }),
             wind: env_or("WIND", 1.0),
@@ -828,6 +832,10 @@ impl Plugin for GpuTimes {
 }
 
 fn main() {
+    if let Ok(dir) = std::env::var("SCORE_DUMP") {
+        sounds::dump_score(&dir);
+        return;
+    }
     let config = Config::from_env();
     let wind = config.wind;
     // More clusters in view than slots makes the culling write outside its buffers, which
@@ -1375,6 +1383,9 @@ fn setup(
                     CLOUD_LONGEST_MARCH,
                 ),
                 origin: Vec4::ZERO,
+                streets: Vec4::new(0.0, 0.0, config.cloud_streets, 2600.0),
+                field: images.add(cloud_field()),
+                detail: images.add(cloud_detail()),
             })),
             Transform::from_xyz(0.0, config.cloud_base, 0.0),
             NotShadowCaster,
@@ -3826,6 +3837,259 @@ struct CloudMaterial {
     /// x, y: map coordinates of the render origin (see `origin.rs`): the clouds are fixed to the map.
     #[uniform(3)]
     origin: Vec4,
+    /// Cloud streets. x, z: the direction the rows run along (zero: along the wind of `params`),
+    /// z: how strongly the clouds gather into rows, 0 to 1, w: metres from one row to the next.
+    #[uniform(4)]
+    streets: Vec4,
+    /// Where the clouds are, seen from above ([`cloud_field`]).
+    #[texture(5)]
+    #[sampler(6)]
+    field: Handle<Image>,
+    /// The billows that shape their surfaces ([`cloud_detail`]).
+    #[texture(7, dimension = "3d")]
+    #[sampler(8)]
+    detail: Handle<Image>,
+}
+
+/// Side in texels of the cumulus field, and the side in metres of the square of sky it covers
+/// before it repeats (64 m a texel: the smallest clouds are a few texels across).
+const CLOUD_FIELD_SIDE: usize = 1024;
+/// Side in texels of the cube of billow noise.
+const CLOUD_DETAIL_SIDE: usize = 64;
+
+/// A number in 0..1 for a lattice point.
+fn cloud_hash(x: i32, y: i32, z: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
+        ^ (y as u32).wrapping_mul(0x85EB_CA77)
+        ^ (z as u32).wrapping_mul(0xC2B2_AE3D)
+        ^ seed.wrapping_mul(0x27D4_EB2F);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297A_2D39);
+    h ^= h >> 15;
+    (h >> 8) as f32 / 16_777_216.0
+}
+
+/// Smooth noise in 0..1 that repeats every `cells` lattice cells; `p` is in cells.
+fn cloud_value(p: Vec3, cells: i32, seed: u32) -> f32 {
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
+    let (x, y, z) = (i.x as i32, i.y as i32, i.z as i32);
+    let at = |dx: i32, dy: i32, dz: i32| {
+        cloud_hash((x + dx).rem_euclid(cells), (y + dy).rem_euclid(cells), (z + dz).rem_euclid(cells), seed)
+    };
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    lerp(
+        lerp(lerp(at(0, 0, 0), at(1, 0, 0), u.x), lerp(at(0, 1, 0), at(1, 1, 0), u.x), u.y),
+        lerp(lerp(at(0, 0, 1), at(1, 0, 1), u.x), lerp(at(0, 1, 1), at(1, 1, 1), u.x), u.y),
+        u.z,
+    )
+}
+
+/// Distance in cells to the nearest of the points scattered one to a lattice cell, repeating
+/// every `cells` cells; `p` is in cells. `flat`: in the plane z = 0 only. Its inverse is a field
+/// of round bulges, which is what the surface of a cumulus is made of.
+fn cloud_worley(p: Vec3, cells: i32, seed: u32, flat: bool) -> f32 {
+    let i = p.floor();
+    let (x, y, z) = (i.x as i32, i.y as i32, i.z as i32);
+    let mut nearest = f32::MAX;
+    let depth = if flat { 0..=0 } else { -1..=1 };
+    for dz in depth {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (cx, cy, cz) = (x + dx, y + dy, z + dz);
+                let (wx, wy, wz) = (cx.rem_euclid(cells), cy.rem_euclid(cells), cz.rem_euclid(cells));
+                let point = Vec3::new(
+                    cx as f32 + cloud_hash(wx, wy, wz, seed),
+                    cy as f32 + cloud_hash(wx, wy, wz, seed + 1),
+                    if flat { 0.0 } else { cz as f32 + cloud_hash(wx, wy, wz, seed + 2) },
+                );
+                nearest = nearest.min(point.distance_squared(p));
+            }
+        }
+    }
+    nearest.sqrt()
+}
+
+/// Domes scattered one to a lattice cell (some cells empty), of different widths and heights:
+/// each is one cumulus, or one swelling of a larger one. `p` is in cells. 0 outside them.
+fn cloud_domes(p: Vec2, cells: i32, seed: u32, radius: (f32, f32)) -> f32 {
+    let i = p.floor();
+    let (x, y) = (i.x as i32, i.y as i32);
+    let mut best = 0.0f32;
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let (cx, cy) = (x + dx, y + dy);
+            let (wx, wy) = (cx.rem_euclid(cells), cy.rem_euclid(cells));
+            if cloud_hash(wx, wy, 0, seed + 3) < 0.4 {
+                continue;
+            }
+            let centre = Vec2::new(
+                cx as f32 + 0.15 + 0.7 * cloud_hash(wx, wy, 0, seed),
+                cy as f32 + 0.15 + 0.7 * cloud_hash(wx, wy, 0, seed + 1),
+            );
+            let size = cloud_hash(wx, wy, 0, seed + 2);
+            let r = radius.0 + (radius.1 - radius.0) * size * size;
+            // (the wider, the taller)
+            let height = 0.45 + 0.55 * size;
+            let d = centre.distance(p) / r;
+            best = best.max(height * (1.0 - d * d));
+        }
+    }
+    best
+}
+
+fn half_float(v: f32) -> [u8; 2] {
+    let bits = v.to_bits();
+    let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+    let half = if v <= 0.0 || exponent <= 0 {
+        0
+    } else {
+        ((exponent.min(30) as u16) << 10) | ((bits >> 13) & 0x3ff) as u16
+    };
+    half.to_le_bytes()
+}
+
+/// The cumulus field seen from above, a square of sky that repeats. Red: how much cloud wants to
+/// be at each point, cut by the shader's coverage threshold (lower threshold: more of the field
+/// is cloud). Separate round cumulus of many sizes gathered into loose groups, rather than the
+/// continents with ragged coasts that thresholded fractal noise gives. Green: turrets, which vary
+/// the height of the tops across one cloud. Blue: slow noise that makes the cloud streets wander.
+fn cloud_field() -> Image {
+    const N: usize = CLOUD_FIELD_SIDE;
+    let mut raw = vec![0.0f32; N * N];
+    let mut data = vec![0u8; N * N * 8];
+    for j in 0..N {
+        for i in 0..N {
+            let p = Vec2::new((i as f32 + 0.5) / N as f32, (j as f32 + 0.5) / N as f32);
+            let value = |cells: i32, seed: u32| cloud_value((p * cells as f32).extend(0.0), cells, seed);
+            // Groups of clouds and clear lanes, 3 to 13 km across
+            let groups = value(5, 1) * 0.5 + value(10, 2) * 0.3 + value(21, 3) * 0.2;
+            // Outlines that are not circles: the domes are looked up a little way off
+            let warp = Vec2::new(value(64, 4) - 0.5, value(64, 5) - 0.5) * 0.012
+                + Vec2::new(value(160, 6) - 0.5, value(160, 7) - 0.5) * 0.004;
+            let q = p + warp;
+            // A few cloud masses two or three kilometres across, cumulus up to a kilometre, and
+            // small ones a third that, which are also the swellings of the larger: a sky of
+            // clouds all one size reads as popcorn
+            let masses = cloud_domes(q * 19.0, 19, 10, (0.3, 0.8));
+            let large = cloud_domes(q * 52.0, 52, 20, (0.3, 0.64));
+            let small = cloud_domes(q * 128.0, 128, 30, (0.34, 0.76));
+            let fine = value(180, 8) * 0.6 + value(420, 9) * 0.4;
+            raw[j * N + i] = groups * 0.4 + masses * 0.5 + large * 0.34 + small * 0.2 + fine * 0.1;
+            let turrets = (1.0 - cloud_worley((p * 150.0).extend(0.0), 150, 40, true)).max(0.0) * 0.65
+                + (1.0 - cloud_worley((p * 340.0).extend(0.0), 340, 50, true)).max(0.0) * 0.35;
+            let wander = value(6, 60) * 0.55 + value(13, 61) * 0.3 + value(27, 62) * 0.15;
+            let at = (j * N + i) * 8;
+            data[at + 2..at + 4].copy_from_slice(&half_float(turrets.clamp(0.0, 1.0)));
+            data[at + 4..at + 6].copy_from_slice(&half_float(wander));
+            data[at + 6..at + 8].copy_from_slice(&half_float(1.0));
+        }
+    }
+    // Spread the values like the fractal noise the coverage thresholds were chosen for (bell-
+    // shaped about 0.5, deviation 0.15): the same threshold then covers the same share of sky
+    let mut order: Vec<u32> = (0..(N * N) as u32).collect();
+    order.sort_unstable_by(|&a, &b| raw[a as usize].total_cmp(&raw[b as usize]));
+    for (rank, &texel) in order.iter().enumerate() {
+        let share = (rank as f32 + 0.5) / (N * N) as f32;
+        let deviations = (share / (1.0 - share)).ln() / 1.702;
+        let at = texel as usize * 8;
+        data[at..at + 2].copy_from_slice(&half_float((0.5 + 0.15 * deviations).clamp(0.0, 1.0)));
+    }
+    let mut image = Image::new(
+        Extent3d { width: N as u32, height: N as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    image
+}
+
+/// A cube of noise that repeats, for the surfaces of the clouds. Red: billows, round bulges of
+/// three sizes (the cauliflower). Green: smooth noise, for wisps. Blue: finer billows. Alpha: the
+/// finest. With its mips, so that distant clouds are sampled smoothed rather than as grain.
+fn cloud_detail() -> Image {
+    const N: usize = CLOUD_DETAIL_SIDE;
+    let mut level = vec![0.0f32; N * N * N * 4];
+    for k in 0..N {
+        for j in 0..N {
+            for i in 0..N {
+                let p = Vec3::new(i as f32 + 0.5, j as f32 + 0.5, k as f32 + 0.5) / N as f32;
+                let bulges = |cells: i32, seed: u32| (1.0 - cloud_worley(p * cells as f32, cells, seed, false)).max(0.0);
+                let value = |cells: i32, seed: u32| cloud_value(p * cells as f32, cells, seed);
+                let at = ((k * N + j) * N + i) * 4;
+                level[at] = bulges(3, 70) * 0.55 + bulges(6, 73) * 0.3 + bulges(12, 76) * 0.15;
+                level[at + 1] = value(4, 80) * 0.5 + value(8, 81) * 0.3 + value(16, 82) * 0.2;
+                level[at + 2] = bulges(7, 90) * 0.65 + bulges(14, 93) * 0.35;
+                level[at + 3] = bulges(16, 96);
+            }
+        }
+    }
+    // Each channel stretched to the whole of 0..1
+    for channel in 0..4 {
+        let values = || level.iter().skip(channel).step_by(4).copied();
+        let (low, high) = (values().fold(f32::MAX, f32::min), values().fold(f32::MIN, f32::max));
+        for v in level.iter_mut().skip(channel).step_by(4) {
+            *v = (*v - low) / (high - low);
+        }
+    }
+    let mut data = Vec::with_capacity(N * N * N * 5);
+    let mut side = N;
+    let mut mips = 0;
+    loop {
+        data.extend(level.iter().map(|v| (v * 255.0 + 0.5) as u8));
+        mips += 1;
+        if side == 1 {
+            break;
+        }
+        let half = side / 2;
+        let mut next = Vec::with_capacity(half * half * half * 4);
+        for k in 0..half {
+            for j in 0..half {
+                for i in 0..half {
+                    for channel in 0..4 {
+                        let mut sum = 0.0;
+                        for d in 0..8 {
+                            let (x, y, z) = (i * 2 + (d & 1), j * 2 + ((d >> 1) & 1), k * 2 + (d >> 2));
+                            sum += level[((z * side + y) * side + x) * 4 + channel];
+                        }
+                        next.push(sum / 8.0);
+                    }
+                }
+            }
+        }
+        level = next;
+        side = half;
+    }
+    let mut image = Image::new(
+        Extent3d { width: N as u32, height: N as u32, depth_or_array_layers: N as u32 },
+        TextureDimension::D3,
+        data[..N * N * N * 4].to_vec(),
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = mips;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        address_mode_w: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    image
 }
 
 /// Tells the clouds where the render origin is, when it moved.

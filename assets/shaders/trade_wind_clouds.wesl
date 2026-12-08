@@ -1,11 +1,13 @@
 // Volumetric cumulus for the Trade Wind bench (`meshlet_forest`).
 //
 // Drawn on a downward-facing plane at the cloud base, which follows the camera. Each fragment
-// marches its view ray through the slab of cloud above the plane: a 2D shape field gives the
-// cloud masses, a height profile rounds their bases and tops, and 3D detail noise erodes their
-// edges. A short march towards the sun gives each sample its light, so cloud bodies self-shadow,
-// bases go grey and the edges facing the sun glow. The clouds are fixed in the world and drift
-// with the wind; only the plane moves.
+// marches its view ray through the slab of cloud above the plane. Where the clouds are comes
+// from a texture of the sky seen from above (separate round cumulus of many sizes, optionally
+// gathered into rows downwind); a height profile gives each a flat base and a top as high as the
+// cloud is wide; and a cube of billow noise pushes that surface in and out in round bulges of
+// several sizes, the cauliflower. A short march towards the sun gives each sample its light, so
+// the bulges and the cloud bodies shadow themselves, bases go grey and the edges facing the sun
+// glow. The clouds are fixed in the world and drift with the wind; only the plane moves.
 
 import bevy_pbr::render::{
     mesh_view_bindings as view_bindings,
@@ -26,10 +28,33 @@ import bevy_pbr::prepass::utils::prepass_depth;
 /// is drawn sits near a moving origin (`origin.rs`): positions here are map coordinates.
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> origin: vec4<f32>;
 
-const LIGHT_STEPS: i32 = 3;
-const LIGHT_STEP_LENGTH: f32 = 140.0;
-/// Extinction per metre of the densest cloud.
-const SIGMA: f32 = 0.022;
+/// xy: the direction the cloud streets run along (zero: along the wind), z: how strongly the
+/// clouds gather into rows (0 to 1), w: metres from one row to the next.
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> streets: vec4<f32>;
+/// The cumulus field seen from above, repeating every `FIELD_TILE` metres. r: how much cloud
+/// wants to be here (cut by the coverage threshold), g: turrets, b: slow noise.
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var field_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var field_sampler: sampler;
+/// Billow noise, repeating every `DETAIL_TILE` metres. r: round bulges of three sizes,
+/// g: smooth noise, b: finer bulges, a: the finest.
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var detail_texture: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var detail_sampler: sampler;
+
+const FIELD_TILE: f32 = 65536.0;
+const DETAIL_TILE: f32 = 520.0;
+/// Extinction per metre of the densest cloud along the view ray: high, real cumulus is opaque
+/// within a few tens of metres, which is what gives it a surface.
+const SIGMA: f32 = 0.035;
+/// And towards the sun: lower, so that shade deepens over the size of a billow or a cloud
+/// rather than at once (light scattered many times travels much further than a direct ray).
+const SIGMA_LIGHT: f32 = 0.02;
+/// How far the billows push the surface in and out, in slab heights, at the base and aloft.
+const BILLOW_BASE: f32 = 0.06;
+const BILLOW_ALOFT: f32 = 0.55;
+/// The most of that which is outwards.
+const BILLOW_OUT: f32 = 0.3;
+/// How far the smooth noise moves a cloud's outline, in edge softnesses.
+const RAGGED: f32 = 0.9;
 
 fn hash2(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(127.1, 311.7));
@@ -78,38 +103,70 @@ fn shape(xz: vec2<f32>) -> f32 {
     return sum / 0.9375;
 }
 
-/// Density 0 to 1 at a world point. `detailed` adds the edge erosion, which the light march skips.
-fn density(p: vec3<f32>, detailed: bool) -> f32 {
-    let h = (p.y - slab.x) / slab.y;
-    if h <= 0.0 || h >= 1.0 {
-        return 0.0;
+/// The cloud standing over a point of the map (`q`: map coordinates less the drift): x: how
+/// far the field beats the coverage threshold, in edge softnesses (0 and below: no cloud),
+/// y: turrets, 0 to 1. `rows`: across the cloud streets, times 2 pi over their spacing, and
+/// their strength.
+fn cumulus_column(q: vec2<f32>, rows: vec3<f32>) -> vec2<f32> {
+    let f = textureSampleLevel(field_texture, field_sampler, q / FIELD_TILE, 0.0);
+    // Streets: the field raised along lines downwind and lowered between them, so the clouds
+    // of a row survive the threshold and those between rows do not. The lines wander
+    let wave = sin(dot(q, rows.xy) + (f.b - 0.5) * 20.0);
+    return vec2<f32>((f.r + wave * rows.z - params.x) / params.y, f.g);
+}
+
+/// How far inside the smooth body of that cloud the height `h` (0 base to 1 top of the slab)
+/// is, in slab heights; negative outside.
+fn cumulus_body(c: vec2<f32>, h: f32) -> f32 {
+    // A flat base, at one level for every cloud
+    return min(cumulus_top(c) - h, h * 2.5);
+}
+
+/// The height of the smooth top of that cloud, in slab heights.
+fn cumulus_top(c: vec2<f32>) -> f32 {
+    // The sides rise straight from the cloud's edge and round over into the top, like a heap
+    // of balls rather than a cone; and a wide cloud is a tall one, a small one stays low (all
+    // at one height, the small ones stood in the sky like fins). Turrets, each a dome with
+    // creases between it and the next, vary the height across it
+    let turret = 1.0 - (1.0 - c.y) * (1.0 - c.y);
+    return sqrt(saturate(c.x / 2.5)) * (0.35 + 0.65 * turret);
+}
+
+fn billow_reach(h: f32) -> f32 {
+    return mix(BILLOW_BASE, BILLOW_ALOFT, smoothstep(0.0, 0.45, h));
+}
+
+/// The most the body can be inside a cloud at `h` once the noise has had its say: at or below
+/// zero, there is no cloud here and the noise need not be looked up.
+fn cumulus_reach(c: vec2<f32>, h: f32) -> f32 {
+    return cumulus_body(vec2<f32>(c.x + RAGGED * 0.35, c.y), h) + billow_reach(h) * BILLOW_OUT;
+}
+
+/// x: density 0 to 1 of the cloud of column `c` at `q` (a point less the drift), y: how far
+/// out the billows push here, 0 (a crease between bulges) to 1 (the crown of one). `lod`: the
+/// mip of the billow noise, by how coarsely this ray samples.
+fn cumulus_density(c: vec2<f32>, q: vec3<f32>, h: f32, lod: f32) -> vec2<f32> {
+    let n = textureSampleLevel(detail_texture, detail_sampler, q / DETAIL_TILE, lod);
+    // Round bulges, large ones carrying small ones
+    let billow = n.r * 0.6 + n.b * 0.28 + n.a * 0.12;
+    // The outline seen from above or below wanders in and out: a ragged edge, not the smooth
+    // curve of the field
+    let ragged = vec2<f32>(c.x + (n.g - 0.5) * RAGGED, c.y);
+    let top = cumulus_top(ragged);
+    var sd = min(top - h, h * 2.5) + min(billow - 0.5, BILLOW_OUT) * billow_reach(h);
+    // Near the surface of a cloud near the eye, a finer grain of the same bulges: the curls
+    // and shreds a few metres across that make its edge soft to look at
+    if lod < 1.0 && sd > 0.0 && sd < 0.16 {
+        let fine = textureSampleLevel(detail_texture, detail_sampler, q / (DETAIL_TILE * 0.283) + vec3<f32>(0.37, 0.11, 0.71), lod + 1.0);
+        sd -= (1.0 - fine.r * 0.6 - fine.g * 0.4) * 0.1 * (1.0 - lod) * smoothstep(0.0, 0.12, h);
     }
-    let drift = vec3<f32>(params.z, 0.0, params.w) * globals.time;
-    let q = p - drift;
-    // Cumulus: flat bases, and a dome whose top rises with how far the cloud mass beats the
-    // coverage threshold, so the thick middle of a cloud towers over its thin edges
-    let excess = (shape(q.xz) - params.x) / params.y;
-    if excess <= 0.0 {
-        return 0.0;
-    }
-    // Towers of different heights across one cloud mass, so tops are not one smooth dome
-    let towers = 0.55 + 0.45 * value_noise(q.xz / 520.0 + vec2<f32>(3.1, 7.7));
-    let top = saturate(sqrt(excess * 0.9)) * towers;
-    var d = smoothstep(0.0, 0.06, h) * saturate((top - h) * 6.0);
-    if d <= 0.0 {
-        return 0.0;
-    }
-    if detailed {
-        // Billows: rounded lumps, larger towards the top (cauliflower), eating the cloud's
-        // outer shell more than its core
-        // Larger than one march step, or jittered rays hit and miss them pixel by pixel
-        let size = mix(170.0, 380.0, h);
-        let r = q / size + vec3<f32>(0.0, globals.time * -0.004, 0.0);
-        // Two octaves: a finer one only shows as grain with a short, jittered march
-        let billow = value_noise3(r) * 0.65 + value_noise3(r * 2.3) * 0.35;
-        d -= (1.0 - saturate(d * 1.2)) * billow * 1.45;
-    }
-    return saturate(d * 1.1);
+    // (sharper where the smooth noise is high, wispier where it is low: a cumulus has crisp
+    // growing turrets and ragged evaporating sides. And where the cloud is shallow it is thin,
+    // a shred of mist: with full density its thin margins were hard-edged shards)
+    // (the density rises slowly at first from the surface inwards: a veil of thin cloud about
+    // the body, which is what softens a silhouette)
+    let x = saturate(sd * mix(3.0, 18.0, n.g));
+    return vec2<f32>(x * x * mix(0.55, 1.0, n.g) * smoothstep(0.0, 0.22, top), billow);
 }
 
 /// Sunlight reaching a world point, after the atmosphere above it, in exposed units comparable
@@ -292,14 +349,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         t_scene = length(w.xyz / w.w + shift - eye);
     }
 }
-    let march = max(min(min(t_exit - t_enter, slab.w), t_scene - t_enter), 0.0);
-    let soft = smoothstep(0.0, 250.0, t_scene - t_enter);
     let steps = i32(slab.z);
+    // (the volume march goes on to the top of the slab however far that is: its steps lengthen
+    // with distance, and the rows of cloud towards the horizon are most of a trade-wind sky)
+    let march = max(min(min(t_exit - t_enter, select(slab.w, 1e9, steps > 0)), t_scene - t_enter), 0.0);
+    let soft = smoothstep(0.0, 250.0, t_scene - t_enter);
     let step_length = march / slab.z;
 
     // Per-pixel start offset hides the banding of a coarse march. White noise: the interleaved
     // gradient pattern used before showed as diagonal hatching with only a few steps
-    let jitter = hash3(vec3<f32>(in.position.xy, 7.31));
+    // (a different one each frame, which the temporal anti-aliasing averages)
+    let jitter = hash3(vec3<f32>(in.position.xy, 7.31 + f32(globals.frame_count % 64u) * 1.618));
+    let jitter_light = hash3(vec3<f32>(in.position.yx, 3.17 + f32(globals.frame_count % 64u) * 2.618));
 
     let towards_sun = lights.directional_lights[0].direction_to_light;
     let cos_theta = dot(ray, towards_sun);
@@ -313,6 +374,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         * sun.w;
     // Skylight from above, light bounced off the forest from below, both following the sun
     let sky_above = sunlight * vec3<f32>(0.50, 0.62, 0.86) * 0.55;
+    // What lights a cumulus is the sun and the whole blue sky together, whiter than the sun
+    // alone: with the sun's own colour the clouds of a morning were cream
+    let cloud_sun = mix(sunlight, vec3<f32>(dot(sunlight, vec3<f32>(0.2126, 0.7152, 0.0722))), 0.6);
     let ground_bounce = sunlight * vec3<f32>(0.20, 0.26, 0.17) * 0.3;
 
     var transmittance = 1.0;
@@ -414,44 +478,133 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             transmittance = 1.0 - opacity;
         }
     }
-    var t = t_enter + step_length * jitter;
-    for (var i = 0; i < steps; i++) {
-        let p = eye + ray * t;
-        t += step_length;
-        let d = density(p, true);
-        if d <= 0.0 {
-            continue;
+    // Where along the ray the cloud was met, for the haze over it
+    var t_cloud = t_enter;
+    if steps > 0 {
+        let drift = vec3<f32>(params.z, 0.0, params.w) * globals.time;
+        var along = streets.xy;
+        if dot(along, along) < 1e-6 {
+            along = params.zw;
         }
-        // Light reaching this sample through the cloud between it and the sun
-        var optical = 0.0;
-        for (var j = 1; j <= LIGHT_STEPS; j++) {
-            optical += density(p + towards_sun * (LIGHT_STEP_LENGTH * f32(j)), false);
-        }
-        // Single scattering, plus a softer term standing in for light scattered many times
-        // inside the cloud, which is what makes real cumulus white rather than grey
-        let tau = optical * LIGHT_STEP_LENGTH * SIGMA;
-        let sun_transmittance = exp(-tau) + 0.6 * exp(-tau * 0.2);
-        // Darker just inside the edge facing away from the sun ("powder")
-        let powder = 1.0 - exp(-d * 6.0);
-        let h = saturate((p.y - base) / slab.y);
-        let ambient = mix(ground_bounce, sky_above, h);
-        let scattered = sunlight * sun_transmittance * phase * 12.566 * mix(0.5, 1.0, powder)
-            + ambient;
+        along = normalize(along + vec2<f32>(1e-6, 0.0));
+        let rows = vec3<f32>(vec2<f32>(-along.y, along.x) * (6.2832 / streets.w), streets.z * 0.085);
+        // Three orders of scattering: each dimmer, reaching further into the cloud and less
+        // forward than the last. The first is the silver lining, the last what keeps the
+        // shaded side of a cumulus pale grey rather than black
+        let phase_0 = mix(henyey_greenstein(cos_theta, 0.75), henyey_greenstein(cos_theta, -0.25), 0.25) * 12.566;
+        let phase_1 = mix(henyey_greenstein(cos_theta, 0.4), henyey_greenstein(cos_theta, -0.15), 0.3) * 12.566;
+        let phase_2 = 1.0;
+        // The blue of the sky on the shaded sides (from the whitened sun: from the sun's own
+        // colour the shade of a morning cloud was beige)
+        let cloud_sky = cloud_sun * vec3<f32>(0.42, 0.58, 0.9) * 0.55;
+        let t_last = t_enter + march;
+        // Steps lengthen with distance, as what a pixel covers does; long strides through clear
+        // air, short ones from where a cloud is met
+        var t = t_enter;
+        var fine = false;
+        var misses = 0;
+        var first = true;
+        var weight = 0.0;
+        t_cloud = 0.0;
+        for (var i = 0; i < steps; i++) {
+            let short_step = max(26.0, t * 0.0065);
+            let stride = short_step * 3.5;
+            if first {
+                t += stride * jitter;
+                first = false;
+            }
+            if t >= t_last {
+                break;
+            }
+            let p = eye + ray * t;
+            let q = p - drift;
+            let h = (p.y - base) / slab.y;
+            let c = cumulus_column(q.xz, rows);
+            if cumulus_reach(c, h) <= 0.0 {
+                misses += 1;
+                if misses > 2 {
+                    fine = false;
+                }
+                t += select(stride, short_step, fine);
+                continue;
+            }
+            if !fine {
+                // Met a cloud on a long stride: back to just after the last clear sample
+                fine = true;
+                misses = 0;
+                t -= stride - short_step;
+                continue;
+            }
+            misses = 0;
+            t += short_step;
+            // (the billows smoothed to what a pixel covers at this distance)
+            let lod = log2(max(t * 0.00022, 1.0));
+            let found = cumulus_density(c, q, h, lod);
+            let d = found.x;
+            if d <= 0.0 {
+                continue;
+            }
+            // Light reaching this sample through the cloud between it and the sun: a near
+            // sample with the billows, which is what shades one bulge by the next, and three
+            // further and further off of the smooth body, for the shade of the cloud itself
+            let l0 = p + towards_sun * 45.0;
+            let h0 = (l0.y - base) / slab.y;
+            var optical = 0.0;
+            if h0 < 1.0 {
+                let c0 = cumulus_column(l0.xz - drift.xz, rows);
+                optical = cumulus_density(c0, l0 - drift, h0, lod + 0.5).x * 110.0;
+            }
+            for (var j = 0; j < 3; j++) {
+                // (each at a different distance in every pixel: at fixed ones the shade came
+                // in three contour bands, where each sample entered the cloud)
+                let reach = array<f32, 3>(110.0, 240.0, 480.0)[j] * (0.88 + 0.24 * jitter_light);
+                let l = p + towards_sun * reach;
+                let hl = (l.y - base) / slab.y;
+                if hl >= 1.0 {
+                    break;
+                }
+                let cl = cumulus_column(l.xz - drift.xz, rows);
+                optical += saturate(cumulus_body(cl, hl) * 4.0 + 0.1) * array<f32, 3>(110.0, 190.0, 330.0)[j];
+            }
+            let tau = (optical + d * 20.0) * SIGMA_LIGHT;
+            // The creases between bulges see less of the sky and of the bright cloud around
+            // them than the crowns do: it is this, more than the sun's shadow, that models
+            // the shaded side of a cumulus
+            let crease = mix(0.5, 1.1, smoothstep(0.32, 0.68, found.y));
+            // (and little of that scattered light finds its way down to the base, which is
+            // what makes it the grey floor of the cloud)
+            let low = mix(0.2, 1.0, smoothstep(0.0, 0.35, h));
+            let sun_light = phase_0 * exp(-tau) * mix(0.8, 1.05, smoothstep(0.32, 0.68, found.y)) * mix(0.6, 1.0, smoothstep(0.0, 0.2, h))
+                + (0.4 * phase_1 * exp(-tau * 0.4)
+                + 0.15 * phase_2 * exp(-tau * 0.18) * crease) * low;
+            // The sky lights the tops and sides, the sea the bases, both less deep in the cloud
+            let open = mix(0.55, 1.0, saturate(1.0 - d));
+            let ambient = (cloud_sky * (0.1 + 0.52 * h) + ground_bounce * (1.0 - h) * 0.4) * open * crease;
+            // An overcast seen from below is not one grey: darker under the deep middles of the
+            // cloud masses, paler where they thin towards a gap
+            let floor_shade = mix(1.0, mix(1.25, 0.7, saturate(c.x / 3.0)), 1.0 - smoothstep(0.0, 0.3, h));
+            let scattered = (cloud_sun * sun_light * 1.8 + ambient) * floor_shade;
 
-        let extinction = d * SIGMA;
-        let sample_transmittance = exp(-extinction * step_length);
-        // Energy-conserving integration of the step
-        light += transmittance * scattered * (1.0 - sample_transmittance);
-        transmittance *= sample_transmittance;
-        if transmittance < 0.02 {
-            break;
+            let sample_transmittance = exp(-d * SIGMA * short_step);
+            // Energy-conserving integration of the step
+            let seen = transmittance * (1.0 - sample_transmittance);
+            light += seen * scattered;
+            t_cloud += seen * t;
+            weight += seen;
+            transmittance *= sample_transmittance;
+            if transmittance < 0.03 {
+                transmittance = 0.0;
+                break;
+            }
         }
+        t_cloud = select(t_enter, t_cloud / max(weight, 1e-5), weight > 0.0);
     }
 
     var alpha = (1.0 - transmittance) * soft;
     // Fade towards the horizon, where the atmosphere would hide them
-    let distance = t_enter;
-    let fade = 1.0 - smoothstep(9000.0, 24000.0, distance);
+    let distance = t_cloud;
+    let fade = 1.0 - smoothstep(22000.0, 60000.0, distance);
+    let haze = 1.0 - exp(-distance / 15000.0);
 
     // Cirrus behind the cumulus
     let t_cirrus = (CIRRUS_ALTITUDE - eye.y) / max(cirrus_ray.y, 1e-3);
@@ -463,7 +616,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // The high deck, behind everything else: lit pink and gold from below at sunset
     let t_deck = (DECK_ALTITUDE - eye.y) / max(cirrus_ray.y, 1e-3);
+    // (thin by day, a white veil the blue shows through; at its full weight under a low sun,
+    // when it is what the sunset is painted on)
     let deck_a = deck_alpha(eye.xz + cirrus_ray.xz * t_deck, globals.time)
+        * mix(0.22, 1.0, 1.0 - smoothstep(0.1, 0.4, towards_sun.y))
         * (1.0 - smoothstep(60000.0, 160000.0, t_deck)) * select(0.0, 1.0, cirrus_ray.y > 0.0)
         * select(1.0, 0.0, t_scene < t_deck);
     let deck_c = deck_colour(cirrus_ray, towards_sun, sunlight * 3.14159, deck_a);
@@ -471,8 +627,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     var colour = light / max(alpha, 1e-4);
-    colour = mix(colour, sunlight * vec3<f32>(0.75, 0.80, 0.86), (1.0 - fade) * 0.6);
-    alpha *= fade;
+    // The air between: far clouds pale towards the colour of the horizon and lose their
+    // contrast, and the furthest are half sunk in it
+    colour = mix(colour, sunlight * vec3<f32>(0.66, 0.75, 0.88), haze * 0.9);
+    alpha *= fade * (1.0 - 0.45 * haze * haze);
     // Cumulus over cirrus over the deck
     let back_a = cirrus_alpha + deck_a * (1.0 - cirrus_alpha);
     let back_c = (cirrus_colour * cirrus_alpha + deck_c * deck_a * (1.0 - cirrus_alpha)) / max(back_a, 1e-4);

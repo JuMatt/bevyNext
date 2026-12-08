@@ -85,39 +85,59 @@ state at the moment of writing, most important first. "Seen" means seen in a sti
 from a test run; nobody has played any of this by hand yet except the user, briefly. Work was
 paused by the user at this point, in the middle of several things: see "Work in progress".
 
-**State of the trees.** `bevy-0.20`, branch `trade-wind-0.20`: committed up to this notes
-commit (after `86ce25c01`); nothing is pushed. The working tree compiles as it stands
+**State of the trees.** `bevy-0.20`, branch `trade-wind-0.20`: everything is committed
+(the commit that carries this text); nothing is pushed. The tree compiles
 (`cargo build --release --example meshlet_forest --features "meshlet meshlet_processor
-free_camera"`), with these files modified and NOT committed:
-
-| File | What is in it, uncommitted | State |
-|---|---|---|
-| `examples/3d/meshlet_forest/game.rs` | The interface side job's work (menus, options, controls, photo mode...) and the perched bird's stand (`PERCH_STAND`, `PERCH_PITCH`, held exactly to its perch once settled) | Interface: in progress, unreviewed, its final report not yet received. Perch: seen working on the masthead |
-| `examples/3d/meshlet_forest/interface.rs` (new, untracked) | The interface side job's new module | In progress, unreviewed |
-| `examples/3d/meshlet_forest/journey.rs` | `JOURNEY_VIEW=ridge` / `above` (sets up the two target pictures: use with `JOURNEY=3,5` and `JOURNEY=5,5`); possibly the interface job's edits to `interface` and the save functions | The view switch compiles; never yet run |
-| `examples/3d/meshlet_forest.rs` | Cloud material changes (cloud side job), the `SCORE_DUMP` hook | Clouds: in progress, unreviewed |
-| `assets/shaders/trade_wind_clouds.wesl` | The cumulus rework (cloud side job) | In progress; loaded at run time, so the game shows whatever state it was left in. Last seen: puffy lumps with a bright outline, uniform in size. Not accepted |
-
-`../bevy_fft` (the water library, its own repo; never committed by us without the user's
-word; the user has said it may be reworked freely): uncommitted changes the game NEEDS to
-build and to look as described: `src/water/surface.rs` (the swell's two uniforms),
+free_camera"`). `../bevy_fft` (the water library, its own repo; never committed by us without
+the user's word; the user has said it may be reworked freely) has UNCOMMITTED changes the game
+needs to build and to look as described: `src/water/surface.rs` (the swell's two uniforms),
 `src/water/surface.wesl` (the swell and its crest foam, the ripple layers, the reflection lobe
 near the eye), `src/water/optics.wesl` (light through the crests; an older fix to the
 refraction path). Ask the user before committing there.
 
-**Work in progress when paused.**
-- Cloud rework (a side job): told to stop and report; its report had not arrived. Its stills
-  are in `scratchpad/clouds/` (`final_play.png`, `final_j3.png`, `v13*.png`). Review them
-  against the targets before keeping any of it; if it is not good, `git checkout` the two
-  cloud files and start from the Sea of Thieves method.
-- Interface (a side job): told to stop and report; report not arrived. Its captures are in
-  `scratchpad/ui/` (`chapters.png`, `controls.png`, `card*.png`, `aids*.png`, ...). Review
-  each screen, then do the wiring listed under "The game against the design".
+**The two side jobs ended at the pause (their work is committed, reviewed in stills only).**
+- Clouds (`trade_wind_clouds.wesl`, `CloudMaterial`, `cloud_field()`, `cloud_detail()` in
+  `meshlet_forest.rs`): the volume march rewritten. Clouds are placed from a baked texture of
+  separate round cumulus of three sizes; flat bases, rounded tops with turrets, a baked 3D
+  billow noise; one near and three far sun samples; they pale and fade between 22 and 60 km;
+  optional rows downwind (`CloudMaterial::streets`: z strength 0 to 1, w spacing in metres, xy
+  direction; `CLOUD_STREETS`, default 0.6); the high deck drawn at 22 % when the sun is high
+  (the cream "smeared sheets" of the user's screenshot were that deck). `CLOUD_STEPS` is 40 by
+  default now. Cost: no slower than before where measured (about 12 to 17 ms a frame at sea).
+  Seen (`scratchpad/clouds/final_play.png`): white cumulus of varied size with grey shading
+  and bright rims, sinking into haze: far better than the start, NOT yet the targets. Still
+  wrong, by its author's own account: soft cotton rather than crisp turrets and ragged sides;
+  bases not dark enough; big masses low and flat (the journey caps the layer at 620 m:
+  try 800 to 900 on fair days); a few odd small blobs; weak at dawn (chapter 3); nothing drawn
+  when the eye is above the base; underside overhead, rows, chapter 6, Moorea's cap and
+  shimmer in motion never checked. The Sea of Thieves finish (a blurred quarter-resolution
+  cloud buffer composited with a distortion map) was not done and is the next step.
+- Interface (`interface.rs`, a child module of `game.rs`; menus moved there): title, pause
+  with the arc of the day and chapter replay, options in two columns (picture, sound,
+  controls / flight aids, accessibility), a buttons-and-keys screen with rebinding and
+  one-handed layouts, photo mode, the stamina arc, captions with edge ticks, chapter cards
+  (4 s), settings saved to `assets/trade_wind/cache/options.txt`, prompts that name the
+  current binding. Seen in stills (`scratchpad/ui/`: title, pause, options, controls,
+  chapters, spots, aids, photo, card): they look finished. NOT exercised: every key or button
+  path (nothing can press a key in a test): rebinding, flap toggle, mouse flight, photo mode's
+  controls, the options file's write and reload, the pad path. Known rough edges: the pause
+  list sits over the bird; unreached arc marks are faint. To wire (none is read yet):
+  `GameSettings::assist_level` (in `fly`), `calm_passes` (chapter 6's pass), `aid_lift` (draw
+  lift streaks), `aid_answers` and `Captions::push("ANSWER", Some(render position))` for each
+  answering bird, `journey::mark_finished()` where the story ends (then title FREE FLIGHT
+  starts `journey::free_flight_from`), the credits (none yet). Switches it added:
+  `GAME_MENU=options|controls|tracks|pause`, `GAME_SELECT=n`, `GAME_REACHED=n`,
+  `GAME_FINISHED=1`, `GAME_AIDS=1`, `GAME_PHOTO=seconds`, `GAME_PHOTO_SHOT=1`. Only the
+  journey's actions follow the bindings; free flight and time attack keep their old layout.
+
+**Work in progress when paused (mine).**
 - The two target views were about to be compared with `JOURNEY_VIEW` (the first attempt,
   starting at a late beat, came out at dawn and proved nothing). Do this first:
-  `JOURNEY=3,5 JOURNEY_VIEW=ridge` and `JOURNEY=5,5 JOURNEY_VIEW=above`, then work on the gap.
+  `JOURNEY=3,5 JOURNEY_VIEW=ridge` and `JOURNEY=5,5 JOURNEY_VIEW=above` (the switch compiles,
+  never yet run), then work on the gap.
 - Light through the crests was narrowed to the peaks (it tinted the whole back of a swell
   teal); built, not yet looked at.
+- The perched bird's stand (`PERCH_STAND`, `PERCH_PITCH`): seen right on the masthead only.
 - The scratchpad (`/private/tmp/claude-501/s/868179190158/scratchpad/`: `build.sh`, `one.sh`,
   `jstrip.sh`, `sea*.sh`, `analyse.py`, all stills) is temporary and may be gone: the scripts
   are a few lines each (build with the cargo line above; a still is the game run with
@@ -131,9 +151,8 @@ island is pure nature. Judge every look against the user's targets (below) and s
 what is not there yet.
 
 **The look (the user is not satisfied yet).**
-1. Clouds: "look terrible" (user, 8 Dec). The cumulus layer (`trade_wind_clouds.wesl`,
-   `CloudMaterial` in `meshlet_forest.rs`) was being reworked: from flat smears and cones to
-   puffy lumps, but they are uniform popcorn with hard, outlined silhouettes. Wanted: varied
+1. Clouds: "look terrible" (user, 8 Dec, said while the rework was half done). See the side
+   job's state above: better, not there. Wanted: varied
    sizes, flat grey bases, sunlit tops with soft self-shadow, wispy edges, haze with distance,
    a cap of cumulus on the high island. Reference: Sea of Thieves (soft, blurred, low-resolution
    cloud shapes with noise-distorted edges, composited) and the user's chapter 3 picture.
@@ -161,13 +180,8 @@ autopilot, not played: the flight of section 4 (surf, chain, cruise that decays 
 hover, flare, wingtip, striking the water), the camera, the wind's streaks and asking the
 wind, catching and joining with no button, chapters 0 to 6 and the epilogue beat by beat, free
 flight after the credits (six skies, thirty sights), the score wired to the game. Still to do:
-- Interface (section 16), in progress by a side job when this was written: title, pause arc
-  with chapter replay, options (aids, accessibility), remapping, photo mode, saved settings,
-  captions. When it lands: read its report, wire `GameSettings` fields it added
-  (`calm_passes` into chapter 6's pass, `aid_lift` to draw lift streaks, `aid_answers` and
-  captions for answers), hook title FREE FLIGHT to `journey::free_flight_from`, call its
-  "finished" flag where the epilogue ends, add the credits (none yet: the epilogue returns to
-  the menu), and show `journey::sights_found()`.
+- Interface (section 16): built (see the side job's state above); the wiring listed there and
+  the credits remain, and every input path needs a human at the controls.
 - Wind per chapter along the route: done for chapters 0 to 2; chapters 3 to 6 still use the
   first build's trade wind (ridge lift on Rotui was placed for it: check before changing).
 - Cloud rows with lift under them (chapter 2, design section 8); foam lines as a track.

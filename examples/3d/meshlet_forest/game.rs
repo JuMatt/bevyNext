@@ -9,6 +9,9 @@
 //! turns the camera round the bird (it stays where left), Options pause. Keyboard: arrows or
 //! WASD, Space flap, Shift brake, Q/E barrel roll, L land / take off, Escape pause; menus with
 //! the arrows and Enter.
+//!
+//! The journey's own layout is the design's table (section 16), and can be changed: see
+//! `interface.rs`, which also holds the menus, the options and the photo mode.
 
 use super::origin::{MapOrigin, OriginShifted};
 use super::{bird, env_or, sounds, tahiti};
@@ -30,6 +33,11 @@ mod journey;
 mod journey_air;
 #[path = "journey_life.rs"]
 mod journey_life;
+/// The interface (design section 16): menus, options, bindings, the pause's arc, photo mode.
+#[path = "interface.rs"]
+mod interface;
+pub use interface::Captions;
+use interface::{MenuRoot, UiFont};
 
 /// The game replaces the free camera when `GAME=1`.
 pub fn enabled() -> bool {
@@ -49,11 +57,14 @@ pub enum Screen {
     #[default]
     Loading,
     Menu,
-    Settings,
+    /// Everything that can be switched: picture, sound, aids, accessibility.
+    Options,
+    /// The actions and what each is on; any can be put on another button or key.
+    Controls,
+    /// The flight stopped: in the journey, the arc of the day and its chapters.
+    Pause,
     /// The time attack's track list.
     Tracks,
-    /// Music and sound effects levels.
-    Audio,
     /// Free flight: the map of Tahiti and its starting spots.
     Spots,
     /// The journey's chapters, any of which can be begun.
@@ -158,6 +169,50 @@ pub struct GameSettings {
     /// The height the world is rendered at, in pixels (720, 900 or 1080), before the upscale
     /// to the window's 1440.
     pub render_height: u32,
+    /// Aids, each off unless asked for (design section 16): a thin arc under the bird for its
+    /// stamina (drawn by `interface::overlay`), faint streaks in rising air, ticks at the
+    /// screen's edge towards each answer to a call.
+    pub aid_stamina: bool,
+    pub aid_lift: bool,
+    pub aid_answers: bool,
+    /// The journey's first-use prompts come back whenever what they are for comes up again.
+    pub prompts_always: bool,
+    /// Sounds that matter are also written at the bottom of the screen ([`Captions`]).
+    pub captions: bool,
+    /// One press starts the wings beating, another stops them (`read_controls`).
+    pub flap_toggle: bool,
+    /// The bird holds its height when the stick is let go.
+    pub assist_level: bool,
+    /// The view widens less with speed, and does not shake.
+    pub calm_camera: bool,
+    /// The reef passes: longer gaps between the waves.
+    pub calm_passes: bool,
+    /// The mouse banks and pitches (held with the right button, it looks around).
+    pub mouse_flight: bool,
+}
+
+impl Default for GameSettings {
+    fn default() -> Self {
+        Self {
+            motion_blur: true,
+            fullscreen: false,
+            invert_pitch: false,
+            music: 2,
+            music_level: 7,
+            sfx_level: 10,
+            render_height: 720,
+            aid_stamina: false,
+            aid_lift: false,
+            aid_answers: false,
+            prompts_always: false,
+            captions: false,
+            flap_toggle: false,
+            assist_level: false,
+            calm_camera: false,
+            calm_passes: false,
+            mouse_flight: false,
+        }
+    }
 }
 
 /// What the flight is: whether one is under way (the menu then offers to resume), and a new
@@ -199,6 +254,22 @@ struct Controls {
     act: bool,
     goal: bool,
     held_more: [bool; 2],
+    /// The photo mode's button, pressed; and what was held of photo, pause and flap.
+    photo: bool,
+    held_act: [bool; 3],
+    /// Flap as a toggle: the wings are beating.
+    flap_on: bool,
+    /// Where the mouse has put the stick (`GameSettings::mouse_flight`).
+    mouse_stick: Vec2,
+    /// The pad as it is, each button 0 to 1 in the order of `interface::PADS`, and the two
+    /// sticks whatever the flight is given of them (the photo mode's camera reads these).
+    pad: [f32; 13],
+    free_move: Vec2,
+    free_look: Vec2,
+    /// The pad is a PlayStation's (its buttons are named by their shapes), and it was touched
+    /// after the keyboard (prompts show its buttons, not keys).
+    playstation: bool,
+    pad_last: bool,
 }
 
 #[derive(Resource)]
@@ -503,20 +574,11 @@ struct Course {
 }
 
 #[derive(Component)]
-struct MenuRoot;
-#[derive(Component)]
-struct MenuItem(usize);
-#[derive(Component)]
-struct SpotMarker(usize);
-#[derive(Component)]
 struct Hud;
 #[derive(Component)]
 struct HudText;
 #[derive(Component)]
 struct HudCentre;
-#[derive(Resource, Default)]
-struct Selected(usize);
-
 pub struct GamePlugin;
 
 impl Plugin for GamePlugin {
@@ -524,19 +586,18 @@ impl Plugin for GamePlugin {
         if !enabled() {
             return;
         }
+        let (settings, bindings) = interface::load_options();
+        let font = app.world().get_resource::<AssetServer>().map(|a| a.load("fonts/MonaSans-VariableFont.ttf")).unwrap_or_default();
         app.init_state::<Screen>()
-            .insert_resource(GameSettings {
-                motion_blur: env_or("GAME_BLUR", 1u8) != 0,
-                fullscreen: env_or("GAME_FULLSCREEN", 0u8) != 0,
-                invert_pitch: false,
-                music: 2,
-                music_level: 7,
-                sfx_level: 10,
-                render_height: env_or("HEIGHT", 720u32),
-            })
+            .insert_resource(settings)
+            .insert_resource(bindings)
+            .insert_resource(UiFont(font))
             .init_resource::<Flight>()
             .init_resource::<Controls>()
-            .init_resource::<Selected>()
+            .init_resource::<interface::Selected>()
+            .init_resource::<interface::MenuNav>()
+            .init_resource::<interface::PhotoMode>()
+            .init_resource::<Captions>()
             .init_resource::<Air>()
             .init_resource::<PerchSpots>()
             .init_resource::<CameraCue>()
@@ -554,42 +615,33 @@ impl Plugin for GamePlugin {
             .add_systems(OnEnter(Screen::Loading), spawn_loading)
             .add_systems(OnExit(Screen::Loading), despawn::<LoadingRoot>)
             .add_systems(Update, loading.after(build_course).run_if(in_state(Screen::Loading)))
-            .add_systems(OnEnter(Screen::Menu), spawn_menu)
-            .add_systems(OnEnter(Screen::Settings), spawn_menu)
-            .add_systems(OnEnter(Screen::Tracks), spawn_menu)
-            .add_systems(OnEnter(Screen::Audio), spawn_menu)
-            .add_systems(OnExit(Screen::Tracks), despawn::<MenuRoot>)
-            .add_systems(OnEnter(Screen::Spots), spawn_menu)
-            .add_systems(OnExit(Screen::Spots), despawn::<MenuRoot>)
-            .add_systems(OnEnter(Screen::Chapters), spawn_menu)
-            .add_systems(OnExit(Screen::Chapters), despawn::<MenuRoot>)
             .add_systems(OnEnter(Screen::Takeoff), spawn_takeoff)
             .add_systems(OnExit(Screen::Takeoff), despawn::<LoadingRoot>)
-            .add_systems(Update, takeoff.after(read_controls).run_if(in_state(Screen::Takeoff)))
-            .add_systems(OnExit(Screen::Audio), despawn::<MenuRoot>)
-            .add_systems(OnEnter(Screen::Results), spawn_menu)
-            .add_systems(OnExit(Screen::Menu), despawn::<MenuRoot>)
-            .add_systems(OnExit(Screen::Settings), despawn::<MenuRoot>)
-            .add_systems(OnExit(Screen::Results), despawn::<MenuRoot>)
-            .add_systems(
-                Update,
-                (menu_input, menu_highlight)
-                    .chain()
-                    .after(read_controls)
-                    .run_if(not(in_state(Screen::Playing)))
-                    .run_if(not(in_state(Screen::Loading)))
-                    .run_if(not(in_state(Screen::Takeoff))),
-            )
-            .add_systems(OnEnter(Screen::Playing), start_flight)
-            .add_systems(OnExit(Screen::Playing), (despawn::<Hud>, quiet))
-            .add_systems(
-                Update,
-                (fly, autopilot, rig_bird, animate_bird, bird_clips, water_trail, chase_camera, rings, hud, pause)
-                    .chain()
-                    .after(read_controls)
-                    .run_if(in_state(Screen::Playing)),
-            )
-            .add_systems(Update, (apply_settings, switch_resolution, apply_resolution).chain());
+            .add_systems(Update, takeoff.after(read_controls).run_if(in_state(Screen::Takeoff)));
+        // The menus: each screen's is drawn as it opens and cleared as it closes
+        for screen in [Screen::Menu, Screen::Options, Screen::Controls, Screen::Pause, Screen::Tracks, Screen::Spots, Screen::Chapters, Screen::Results] {
+            app.add_systems(OnEnter(screen), interface::spawn_menu).add_systems(OnExit(screen), despawn::<MenuRoot>);
+        }
+        app.add_systems(
+            Update,
+            (interface::menu_input, interface::menu_highlight)
+                .chain()
+                .after(read_controls)
+                .run_if(not(in_state(Screen::Playing)))
+                .run_if(not(in_state(Screen::Loading)))
+                .run_if(not(in_state(Screen::Takeoff))),
+        )
+        .add_systems(OnEnter(Screen::Playing), start_flight)
+        .add_systems(OnExit(Screen::Playing), (despawn::<Hud>, quiet, interface::photo_off))
+        .add_systems(
+            Update,
+            (fly, autopilot, rig_bird, animate_bird, bird_clips, water_trail, chase_camera, rings, hud, interface::overlay, interface::photo_mode, interface::pause)
+                .chain()
+                .after(read_controls)
+                .run_if(in_state(Screen::Playing)),
+        )
+        .add_systems(Update, interface::save_options)
+        .add_systems(Update, (apply_settings, switch_resolution, apply_resolution).chain());
     }
 }
 
@@ -743,108 +795,154 @@ fn setup(
         ));
     }
 }
-/// Gamepad (Apple's GameController, else Bevy's) or keyboard, into [`Controls`].
+/// Gamepad (Apple's GameController, else Bevy's), keyboard and mouse, into [`Controls`]. The
+/// journey's actions are on what [`interface::Bindings`] says; the other modes' (flap on Cross
+/// or R1, brake on Circle or L1, the rolls, landing) and the menus' are fixed.
 fn read_controls(
     keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
+    time: Res<Time<Real>>,
     gamepads: Query<&Gamepad>,
+    bindings: Res<interface::Bindings>,
+    settings: Res<GameSettings>,
+    flight: Res<Flight>,
+    screen: Res<State<Screen>>,
+    photo: Res<interface::PhotoMode>,
     mut c: ResMut<Controls>,
+    mut touched: Local<bool>,
     _main_thread: bevy::ecs::system::NonSendMarker,
 ) {
-    let mut stick = Vec2::ZERO;
-    let mut look = Vec2::ZERO;
-    let (mut flap, mut brake) = (0.0f32, 0.0f32);
-    let (mut trigger, mut dive, mut slow, mut goal) = (0.0f32, 0.0f32, 0.0f32, false);
-    // Held this frame: call, skim or perch
-    let mut held_more = [false; 2];
-    // Held this frame: roll left, roll right, confirm, back, pause, up, down, left, right, land
-    let mut held = [false; 10];
+    use interface::Pad;
+    let (mut left, mut right) = (Vec2::ZERO, Vec2::ZERO);
+    // The pad's buttons, 0 to 1, in the order of `interface::PADS`
+    let mut pad = [0.0f32; 13];
+    let mut playstation = c.playstation;
+    let level = |b: bool| if b { 1.0 } else { 0.0 };
     // (Apple's GameController sees the pad: Bevy's reader is then not asked, or a centred stick
     // there would wipe this one's right stick and buttons)
     #[allow(unused_mut)]
     let mut apple_pad = false;
     #[cfg(target_os = "macos")]
-    if let Some((p, _)) = super::mac_gamepad::poll() {
+    if let Some((p, name)) = super::mac_gamepad::poll() {
         apple_pad = true;
-        stick = Vec2::new(p.left[0], p.left[1]);
-        look = Vec2::new(p.right[0], p.right[1]);
-        flap = if p.a || p.r1 { 1.0 } else { 0.0 };
-        brake = if p.b || p.l1 { 1.0 } else { 0.0 };
-        held = [p.l2 > 0.5, p.r2 > 0.5, p.a, p.b, p.menu, p.up, p.down, p.dpad_left, p.dpad_right, p.y];
-        trigger = p.r2.max(if p.r1 { 1.0 } else { 0.0 });
-        dive = p.l2;
-        slow = if p.b || p.l1 { 1.0 } else { 0.0 };
-        goal = p.y;
-        held_more = [p.a, p.x];
+        left = Vec2::new(p.left[0], p.left[1]);
+        right = Vec2::new(p.right[0], p.right[1]);
+        pad = [level(p.a), level(p.b), level(p.x), level(p.y), level(p.l1), level(p.r1), p.l2, p.r2, level(p.up), level(p.down), level(p.dpad_left), level(p.dpad_right), level(p.menu)];
+        playstation = ["DualSense", "DUALSHOCK", "Wireless Controller", "PlayStation"].iter().any(|n| name.contains(n));
     }
     if !apple_pad
         && let Some(g) = gamepads.iter().next()
     {
-        stick = g.left_stick();
-        look = g.right_stick();
-        if g.pressed(GamepadButton::South) || g.pressed(GamepadButton::RightTrigger) {
-            flap = 1.0;
-        }
-        if g.pressed(GamepadButton::East) || g.pressed(GamepadButton::LeftTrigger) {
-            brake = 1.0;
-        }
-        held[0] |= g.get(GamepadButton::LeftTrigger2).unwrap_or(0.0) > 0.5;
-        held[1] |= g.get(GamepadButton::RightTrigger2).unwrap_or(0.0) > 0.5;
-        held[2] |= g.pressed(GamepadButton::South);
-        held[3] |= g.pressed(GamepadButton::East);
-        held[4] |= g.pressed(GamepadButton::Start);
-        held[5] |= g.pressed(GamepadButton::DPadUp);
-        held[6] |= g.pressed(GamepadButton::DPadDown);
-        held[7] |= g.pressed(GamepadButton::DPadLeft);
-        held[8] |= g.pressed(GamepadButton::DPadRight);
-        held[9] |= g.pressed(GamepadButton::North);
-        trigger = g.get(GamepadButton::RightTrigger2).unwrap_or(0.0).max(if g.pressed(GamepadButton::RightTrigger) { 1.0 } else { 0.0 });
-        dive = g.get(GamepadButton::LeftTrigger2).unwrap_or(0.0);
-        slow = if g.pressed(GamepadButton::East) || g.pressed(GamepadButton::LeftTrigger) { 1.0 } else { 0.0 };
-        goal = g.pressed(GamepadButton::North);
-        held_more = [g.pressed(GamepadButton::South), g.pressed(GamepadButton::West)];
+        left = g.left_stick();
+        right = g.right_stick();
+        let on = |b: GamepadButton| level(g.pressed(b));
+        pad = [
+            on(GamepadButton::South),
+            on(GamepadButton::East),
+            on(GamepadButton::West),
+            on(GamepadButton::North),
+            on(GamepadButton::LeftTrigger),
+            on(GamepadButton::RightTrigger),
+            g.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
+            g.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
+            on(GamepadButton::DPadUp),
+            on(GamepadButton::DPadDown),
+            on(GamepadButton::DPadLeft),
+            on(GamepadButton::DPadRight),
+            on(GamepadButton::Start),
+        ];
     }
+    let down = |b: Pad| pad[b as usize] > 0.5;
     let key = |k: &[KeyCode]| k.iter().any(|k| keys.pressed(*k));
     let axis = |neg: &[KeyCode], pos: &[KeyCode]| (key(pos) as i32 - key(neg) as i32) as f32;
+    // (a dead zone: a resting stick drifts by a few percent)
+    let dead = |v: f32| if v.abs() < 0.08 { 0.0 } else { (v - 0.08 * v.signum()) / 0.92 };
+    let (left, right) = (Vec2::new(dead(left.x), dead(left.y)), Vec2::new(dead(right.x), dead(right.y)));
+    let (mut stick, mut look) = if bindings.swap_sticks { (right, left) } else { (left, right) };
     let kx = axis(&[KeyCode::ArrowLeft, KeyCode::KeyA], &[KeyCode::ArrowRight, KeyCode::KeyD]);
     let ky = axis(&[KeyCode::ArrowDown, KeyCode::KeyS], &[KeyCode::ArrowUp, KeyCode::KeyW]);
     if kx != 0.0 || ky != 0.0 {
         stick = Vec2::new(kx, ky);
     }
-    if key(&[KeyCode::Space]) {
-        flap = 1.0;
+    // The mouse: with its right button held it looks around; if asked to, it banks and pitches
+    // (it moves a stick of its own, which comes back to the middle when the mouse is still)
+    let playing = *screen.get() == Screen::Playing;
+    let dt = time.delta_secs().clamp(0.001, 0.05);
+    let mut mouse_stick = c.mouse_stick * (-1.2 * dt).exp();
+    if mouse.pressed(MouseButton::Right) {
+        look += Vec2::new(motion.delta.x * 0.004 / (2.2 * dt), -motion.delta.y * 0.004 / (1.4 * dt)).clamp_length_max(6.0);
+    } else if settings.mouse_flight && playing {
+        mouse_stick = (mouse_stick + Vec2::new(motion.delta.x, -motion.delta.y) / 220.0).clamp_length_max(1.0);
     }
-    if key(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-        brake = 1.0;
+    if !(settings.mouse_flight && playing) {
+        mouse_stick = Vec2::ZERO;
     }
-    held[0] |= key(&[KeyCode::KeyQ]);
-    held[1] |= key(&[KeyCode::KeyE]);
-    held[2] |= key(&[KeyCode::Enter]);
-    held[3] |= key(&[KeyCode::Backspace]);
-    held[4] |= key(&[KeyCode::Escape]);
-    held[5] |= key(&[KeyCode::ArrowUp, KeyCode::KeyW]);
-    held[6] |= key(&[KeyCode::ArrowDown, KeyCode::KeyS]);
-    held[7] |= key(&[KeyCode::ArrowLeft, KeyCode::KeyA]);
-    held[8] |= key(&[KeyCode::ArrowRight, KeyCode::KeyD]);
-    held[9] |= key(&[KeyCode::KeyL]);
-    if key(&[KeyCode::Space]) {
-        trigger = 1.0;
+    if stick.length() < 0.05 && mouse_stick.length() > 0.02 {
+        stick = mouse_stick;
     }
-    if key(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-        dive = 1.0;
+
+    // The other modes' layout, and the menus': fixed
+    let mut flap = level(down(Pad::A) || down(Pad::R1) || key(&[KeyCode::Space]));
+    let brake = level(down(Pad::B) || down(Pad::L1) || key(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]));
+    // Held this frame: roll left, roll right, confirm, back, (unused), up, down, left, right, land
+    let held = [
+        down(Pad::L2) || key(&[KeyCode::KeyQ]),
+        down(Pad::R2) || key(&[KeyCode::KeyE]),
+        down(Pad::A) || key(&[KeyCode::Enter]),
+        down(Pad::B) || down(Pad::Menu) || key(&[KeyCode::Backspace, KeyCode::Escape]),
+        false,
+        down(Pad::Up) || key(&[KeyCode::ArrowUp, KeyCode::KeyW]),
+        down(Pad::Down) || key(&[KeyCode::ArrowDown, KeyCode::KeyS]),
+        down(Pad::Left) || key(&[KeyCode::ArrowLeft, KeyCode::KeyA]),
+        down(Pad::Right) || key(&[KeyCode::ArrowRight, KeyCode::KeyD]),
+        down(Pad::Y) || key(&[KeyCode::KeyL]),
+    ];
+
+    // The journey's layout (design section 16), each action on its button and its key
+    let value = |action: usize| -> f32 {
+        let mut v = pad[bindings.pad[action] as usize];
+        if let Some(also) = bindings.pad_also[action] {
+            v = v.max(pad[also as usize]);
+        }
+        if interface::key_down(&keys, bindings.key[action]) { 1.0 } else { v }
+    };
+    let mut trigger = value(interface::FLAP);
+    let dive = value(interface::DIVE);
+    let slow = level(value(interface::BRAKE) > 0.5);
+    let goal = value(interface::ASK) > 0.5;
+    // Held this frame: call, skim or perch
+    let held_more = [value(interface::CALL) > 0.5, value(interface::PERCH) > 0.5];
+    // Held this frame: photo mode, pause, flap (whichever layout the flight reads)
+    let journey = flight.active == Some(Mode::Journey);
+    let held_act = [value(interface::PHOTO) > 0.5, value(interface::PAUSE) > 0.5, if journey { trigger > 0.5 } else { flap > 0.5 }];
+
+    // Flap as a toggle: one press starts the wings beating, the next stops them
+    let mut flap_on = c.flap_on && playing && settings.flap_toggle;
+    if settings.flap_toggle && playing {
+        if held_act[2] && !c.held_act[2] {
+            flap_on = !flap_on;
+        }
+        if journey {
+            trigger = level(flap_on);
+        } else {
+            flap = level(flap_on);
+        }
     }
-    if key(&[KeyCode::ControlLeft, KeyCode::ControlRight]) {
-        slow = 1.0;
-    }
-    goal |= key(&[KeyCode::KeyQ]);
-    held_more[0] |= key(&[KeyCode::KeyE]);
-    held_more[1] |= key(&[KeyCode::KeyF]);
+
+    // Which was touched last, the pad or the keyboard (the prompts name its buttons)
+    let pad_touched = pad.iter().any(|v| *v > 0.5) || left.length() > 0.5 || right.length() > 0.5;
+    // (a pad that is there and nothing touched yet: the pad)
+    let key_touched = keys.get_pressed().next().is_some();
+    let pad_last = if pad_touched { true } else if key_touched { false } else if *touched { c.pad_last } else { apple_pad || !gamepads.is_empty() };
+    *touched |= pad_touched || key_touched;
+
     let pressed = |i: usize| held[i] && !c.held[i];
     let pressed_more = |i: usize| held_more[i] && !c.held_more[i];
-    // (a dead zone: a resting stick drifts by a few percent)
-    let dead = |v: f32| if v.abs() < 0.08 { 0.0 } else { (v - 0.08 * v.signum()) / 0.92 };
-    *c = Controls {
-        stick: Vec2::new(dead(stick.x), dead(stick.y)),
-        look: Vec2::new(dead(look.x), dead(look.y)),
+    let pressed_act = |i: usize| held_act[i] && !c.held_act[i];
+    let mut now = Controls {
+        stick,
+        look,
         flap,
         brake,
         roll_left: pressed(0),
@@ -852,7 +950,7 @@ fn read_controls(
         land: pressed(9),
         confirm: pressed(2),
         back: pressed(3),
-        pause: pressed(4),
+        pause: pressed_act(1),
         up: pressed(5),
         down: pressed(6),
         left: pressed(7),
@@ -866,7 +964,34 @@ fn read_controls(
         act: pressed_more(1),
         goal,
         held_more,
+        photo: pressed_act(0),
+        held_act,
+        flap_on,
+        mouse_stick,
+        pad,
+        free_move: stick,
+        free_look: look,
+        playstation,
+        pad_last,
     };
+    // The photo mode has the sticks and the buttons: the bird is given nothing
+    if photo.on {
+        now = Controls {
+            confirm: now.confirm,
+            back: now.back,
+            photo: now.photo,
+            held: now.held,
+            held_more: now.held_more,
+            held_act: now.held_act,
+            pad: now.pad,
+            free_move: now.free_move,
+            free_look: now.free_look,
+            playstation,
+            pad_last,
+            ..default()
+        };
+    }
+    *c = now;
 }
 
 /// Spacing of the rings along a track, and the most rings a track has (about 5 km: some three
@@ -1263,6 +1388,7 @@ fn spawn_takeoff(
     mut commands: Commands,
     flight: Res<Flight>,
     course: Option<Res<Course>>,
+    font: Res<UiFont>,
     mut cameras: Query<&mut Transform, With<Camera3d>>,
 ) {
     let (Some(mode), Some(course)) = (flight.pending, course) else {
@@ -1295,18 +1421,13 @@ fn spawn_takeoff(
             GlobalZIndex(10),
         ))
         .with_children(|m| {
-            m.spawn((Text::new(place), TextFont { font_size: bevy::text::FontSize::Px(48.0), ..default() }, TextColor(Color::srgb(1.0, 0.97, 0.9))));
+            m.spawn((Text::new(place.to_uppercase()), interface::thin(&font, 34.0), TextColor(interface::white(0.97))));
             m.spawn((
-                Text::new("Taking off"),
-                TextFont { font_size: bevy::text::FontSize::Px(20.0), ..default() },
-                TextColor(Color::srgba(0.85, 0.88, 0.9, 0.8)),
-            ));
-            m.spawn((
-                Node { width: Val::Px(360.0), height: Val::Px(4.0), margin: UiRect::top(Val::Px(12.0)), ..default() },
-                BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
+                Node { width: Val::Px(320.0), height: Val::Px(2.0), margin: UiRect::top(Val::Px(26.0)), ..default() },
+                BackgroundColor(interface::white(0.16)),
             ))
             .with_children(|b| {
-                b.spawn((LoadingBar, Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgb(1.0, 0.8, 0.35))));
+                b.spawn((LoadingBar, Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(interface::white(0.85))));
             });
         });
 }
@@ -1335,7 +1456,7 @@ struct LoadingBar;
 #[derive(Component)]
 struct LoadingText;
 
-fn spawn_loading(mut commands: Commands) {
+fn spawn_loading(mut commands: Commands, font: Res<UiFont>) {
     commands
         .spawn((
             LoadingRoot,
@@ -1354,19 +1475,14 @@ fn spawn_loading(mut commands: Commands) {
             GlobalZIndex(10),
         ))
         .with_children(|m| {
-            m.spawn((Text::new("TRADE WIND"), TextFont { font_size: bevy::text::FontSize::Px(64.0), ..default() }, TextColor(Color::srgb(1.0, 0.97, 0.9))));
+            m.spawn((Text::new("TRADE WIND"), interface::spaced(&font, 56.0, 0.55), TextColor(interface::white(0.97)), Node { margin: UiRect { left: Val::Px(56.0 * 0.55), bottom: Val::Px(30.0), ..default() }, ..default() }));
+            m.spawn((LoadingText, Text::new("RAISING THE ISLAND FROM THE SEA"), interface::thin(&font, 18.0), TextColor(interface::white(0.55))));
             m.spawn((
-                LoadingText,
-                Text::new("Raising the island from the sea"),
-                TextFont { font_size: bevy::text::FontSize::Px(20.0), ..default() },
-                TextColor(Color::srgba(0.85, 0.88, 0.9, 0.8)),
-            ));
-            m.spawn((
-                Node { width: Val::Px(360.0), height: Val::Px(4.0), margin: UiRect::top(Val::Px(12.0)), ..default() },
-                BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
+                Node { width: Val::Px(320.0), height: Val::Px(2.0), margin: UiRect::top(Val::Px(26.0)), ..default() },
+                BackgroundColor(interface::white(0.16)),
             ))
             .with_children(|b| {
-                b.spawn((LoadingBar, Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgb(1.0, 0.8, 0.35))));
+                b.spawn((LoadingBar, Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(interface::white(0.85))));
             });
         });
 }
@@ -1397,340 +1513,31 @@ fn loading(
     }
     for mut text in &mut texts {
         let label = if progress < 0.08 + 1e-4 {
-            "Raising the island from the sea"
+            "RAISING THE ISLAND FROM THE SEA"
         } else if progress < 0.55 {
-            "Growing the forest"
+            "GROWING THE FOREST"
         } else {
-            "Waiting for the trade wind"
+            "WAITING FOR THE TRADE WIND"
         };
         if text.0 != label {
             text.0 = label.into();
         }
     }
     if progress >= 1.0 {
-        // (`GAME_MENU=spots` opens the free flight map instead of the menu, to look at it)
+        // (`GAME_MENU=spots|chapters|options|controls|tracks` opens that screen instead of the
+        // title, to look at it; `pause` is for a flight: see `interface::pause`)
         next.set(if flight.pending.is_some() {
             Screen::Playing
-        } else if env_or("GAME_MENU", String::new()) == "spots" {
-            Screen::Spots
-        } else if env_or("GAME_MENU", String::new()) == "chapters" {
-            Screen::Chapters
         } else {
-            Screen::Menu
+            match env_or("GAME_MENU", String::new()).as_str() {
+                "spots" => Screen::Spots,
+                "chapters" => Screen::Chapters,
+                "options" => Screen::Options,
+                "controls" => Screen::Controls,
+                "tracks" => Screen::Tracks,
+                _ => Screen::Menu,
+            }
         });
-    }
-}
-
-fn level_bar(level: u8) -> String {
-    let filled = level.min(10) as usize;
-    format!("{}{}  {:>3} %", "\u{25A0}".repeat(filled), "\u{25A1}".repeat(10 - filled), level.min(10) as u32 * 10)
-}
-
-fn menu_items(screen: Screen, flight: &Flight, settings: &GameSettings, course: Option<&Course>) -> Vec<String> {
-    let on = |b: bool| if b { "On" } else { "Off" };
-    match screen {
-        Screen::Settings => vec![
-            format!("Motion blur: {}", on(settings.motion_blur)),
-            format!("Invert pitch: {}", on(settings.invert_pitch)),
-            format!("Display: {}", if settings.fullscreen { "Fullscreen" } else { "Windowed" }),
-            format!("Render resolution: {}p  (shown at 1440p)", settings.render_height),
-            "Audio".into(),
-            "Back".into(),
-        ],
-        Screen::Audio => vec![
-            format!("Music: {}", ["Off", "Island strum", "Lagoon", "Drift"][settings.music as usize % 4]),
-            format!("Music volume   {}", level_bar(settings.music_level)),
-            format!("Effects volume   {}", level_bar(settings.sfx_level)),
-            "Back".into(),
-        ],
-        Screen::Tracks => {
-            let mut items: Vec<String> = course
-                .map(|c| {
-                    c.tracks
-                        .iter()
-                        .map(|t| match t.best {
-                            Some(b) => format!("{}   best {}", t.name, clock(b)),
-                            None => t.name.clone(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            items.push("Back".into());
-            items
-        }
-        Screen::Results => vec!["Fly again".into(), "Menu".into()],
-        Screen::Chapters => {
-            let mut items: Vec<String> = journey::CHAPTERS.iter().map(|c| c.to_string()).collect();
-            items.push("Back".into());
-            items
-        }
-        Screen::Spots => {
-            let mut items: Vec<String> = course.map(|c| c.spots.iter().map(|s| s.0.clone()).collect()).unwrap_or_default();
-            items.push("Back".into());
-            items
-        }
-        _ => {
-            let mut items = Vec::new();
-            if flight.active.is_some() {
-                items.push("Resume".to_string());
-            }
-            items.push(if journey::saved_chapter() > 0 { "Continue the journey" } else { "The journey" }.to_string());
-            if journey::saved_chapter() > 0 {
-                items.push("The journey, from the start".to_string());
-            }
-            items.extend(["Chapters", "Free flight", "Time attack", "Settings", "Quit"].map(String::from));
-            items
-        }
-    }
-}
-
-fn spawn_menu(
-    mut commands: Commands,
-    screen: Res<State<Screen>>,
-    flight: Res<Flight>,
-    settings: Res<GameSettings>,
-    course: Option<Res<Course>>,
-    mut selected: ResMut<Selected>,
-    origin: Res<MapOrigin>,
-) {
-    selected.0 = 0;
-    let screen = *screen.get();
-    let (title, subtitle) = match screen {
-        Screen::Settings => ("Settings".to_string(), String::new()),
-        Screen::Audio => ("Audio".to_string(), "Left and right to change a level".to_string()),
-        Screen::Tracks => ("Time attack".to_string(), "Pick a track".to_string()),
-        Screen::Spots => ("Free flight".to_string(), "Pick where to start".to_string()),
-        Screen::Chapters => ("The journey".to_string(), "Begin at any chapter".to_string()),
-        Screen::Results => {
-            let c = course.as_deref();
-            let total = c.map_or(0.0, |c| c.time + c.penalty);
-            let best = c.and_then(|c| c.best).map_or(String::new(), |b| format!("   best {}", clock(b)));
-            (
-                format!("Finish  {}", clock(total)),
-                format!("{} rings missed (+{:.0} s){best}", c.map_or(0, |c| c.missed), c.map_or(0.0, |c| c.penalty)),
-            )
-        }
-        _ => ("TRADE WIND".to_string(), "Tahiti, as a white-tailed tropicbird".to_string()),
-    };
-    commands
-        .spawn((
-            MenuRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                row_gap: Val::Px(14.0),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.0, 0.02, 0.05, 0.35)),
-        ))
-        .with_children(|m| {
-            m.spawn((Text::new(title), TextFont { font_size: bevy::text::FontSize::Px(64.0), ..default() }, TextColor(Color::srgb(1.0, 0.97, 0.9))));
-            if !subtitle.is_empty() {
-                m.spawn((Text::new(subtitle), TextFont { font_size: bevy::text::FontSize::Px(22.0), ..default() }, TextColor(Color::srgb(0.85, 0.88, 0.9))));
-            }
-            m.spawn(Node { height: Val::Px(24.0), ..default() });
-            // Free flight: the map, its spots marked
-            if let (Screen::Spots, Some(c)) = (screen, course.as_deref()) {
-                let width = 520.0;
-                let height = width * c.map_rect.w / c.map_rect.z;
-                m.spawn((
-                    Node {
-                        width: Val::Px(width),
-                        height: Val::Px(height),
-                        margin: UiRect::bottom(Val::Px(18.0)),
-                        border_radius: BorderRadius::all(Val::Px(10.0)),
-                        ..default()
-                    },
-                    ImageNode::new(c.map.clone()),
-                ))
-                .with_children(|map| {
-                    for (i, (_, start)) in c.spots.iter().enumerate() {
-                        let u = (start.translation.x + origin.offset.x - c.map_rect.x) / c.map_rect.z;
-                        let v = (start.translation.z + origin.offset.y - c.map_rect.y) / c.map_rect.w;
-                        map.spawn((
-                            SpotMarker(i),
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Percent(u * 100.0),
-                                top: Val::Percent(v * 100.0),
-                                width: Val::Px(14.0),
-                                height: Val::Px(14.0),
-                                margin: UiRect { left: Val::Px(-7.0), top: Val::Px(-7.0), ..default() },
-                                border: UiRect::all(Val::Px(2.0)),
-                                border_radius: BorderRadius::MAX,
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(1.0, 1.0, 1.0)),
-                            BorderColor::all(Color::srgb(0.1, 0.1, 0.1)),
-                        ));
-                    }
-                });
-            }
-            for (i, item) in menu_items(screen, &flight, &settings, course.as_deref()).into_iter().enumerate() {
-                m.spawn((MenuItem(i), Text::new(item), TextFont { font_size: bevy::text::FontSize::Px(34.0), ..default() }, TextColor(Color::WHITE)));
-            }
-            m.spawn(Node { height: Val::Px(30.0), ..default() });
-            m.spawn((
-                Text::new("D-pad or arrows to choose, Cross or Enter to select"),
-                TextFont { font_size: bevy::text::FontSize::Px(16.0), ..default() },
-                TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6)),
-            ));
-        });
-}
-
-fn menu_highlight(
-    selected: Res<Selected>,
-    screen: Res<State<Screen>>,
-    flight: Res<Flight>,
-    settings: Res<GameSettings>,
-    course: Option<Res<Course>>,
-    mut items: Query<(&MenuItem, &mut Text, &mut TextColor)>,
-    mut markers: Query<(&SpotMarker, &mut Node, &mut BackgroundColor)>,
-) {
-    for (marker, mut node, mut colour) in &mut markers {
-        let chosen = marker.0 == selected.0;
-        let size = if chosen { 22.0 } else { 14.0 };
-        node.width = Val::Px(size);
-        node.height = Val::Px(size);
-        node.margin = UiRect { left: Val::Px(-size / 2.0), top: Val::Px(-size / 2.0), ..default() };
-        colour.0 = if chosen { Color::srgb(1.0, 0.8, 0.35) } else { Color::srgb(1.0, 1.0, 1.0) };
-    }
-    let labels = menu_items(*screen.get(), &flight, &settings, course.as_deref());
-    for (item, mut text, mut colour) in &mut items {
-        let label = labels.get(item.0).cloned().unwrap_or_default();
-        let chosen = item.0 == selected.0;
-        text.0 = if chosen { format!(">  {label}  <") } else { label };
-        colour.0 = if chosen { Color::srgb(1.0, 0.8, 0.35) } else { Color::srgba(1.0, 1.0, 1.0, 0.85) };
-    }
-}
-
-fn menu_input(
-    controls: Res<Controls>,
-    screen: Res<State<Screen>>,
-    mut next: ResMut<NextState<Screen>>,
-    mut selected: ResMut<Selected>,
-    mut flight: ResMut<Flight>,
-    mut settings: ResMut<GameSettings>,
-    mut course: Option<ResMut<Course>>,
-    mut exit: MessageWriter<AppExit>,
-) {
-    let screen = *screen.get();
-    let items = menu_items(screen, &flight, &settings, course.as_deref());
-    if controls.up {
-        selected.0 = (selected.0 + items.len() - 1) % items.len();
-    }
-    if controls.down {
-        selected.0 = (selected.0 + 1) % items.len();
-    }
-    // Levels: left and right (and select, which steps up and wraps round)
-    if screen == Screen::Audio && (controls.left || controls.right) {
-        let step = |v: u8| if controls.right { (v + 1).min(10) } else { v.saturating_sub(1) };
-        match selected.0 {
-            1 => settings.music_level = step(settings.music_level),
-            2 => settings.sfx_level = step(settings.sfx_level),
-            _ => {}
-        }
-    }
-    if controls.back || controls.pause {
-        match screen {
-            Screen::Audio => next.set(Screen::Settings),
-            Screen::Settings | Screen::Results | Screen::Tracks | Screen::Spots | Screen::Chapters => next.set(Screen::Menu),
-            Screen::Menu if flight.active.is_some() => next.set(Screen::Playing),
-            _ => {}
-        }
-        return;
-    }
-    if !controls.confirm {
-        return;
-    }
-    let label = items[selected.0].as_str();
-    match screen {
-        Screen::Settings => match selected.0 {
-            0 => settings.motion_blur = !settings.motion_blur,
-            1 => settings.invert_pitch = !settings.invert_pitch,
-            2 => settings.fullscreen = !settings.fullscreen,
-            3 => {
-                settings.render_height = match settings.render_height {
-                    h if h < 900 => 900,
-                    h if h < 1080 => 1080,
-                    _ => 720,
-                }
-            }
-            4 => next.set(Screen::Audio),
-            _ => next.set(Screen::Menu),
-        },
-        Screen::Audio => match selected.0 {
-            0 => settings.music = (settings.music + 1) % 4,
-            1 => settings.music_level = (settings.music_level + 1) % 11,
-            2 => settings.sfx_level = (settings.sfx_level + 1) % 11,
-            _ => next.set(Screen::Settings),
-        },
-        Screen::Tracks => {
-            let count = course.as_ref().map_or(0, |c| c.tracks.len());
-            if selected.0 < count {
-                if let Some(c) = course.as_mut() {
-                    c.select(selected.0);
-                }
-                flight.pending = Some(Mode::TimeAttack);
-                next.set(Screen::Takeoff);
-            } else {
-                next.set(Screen::Menu);
-            }
-        }
-        Screen::Chapters => {
-            if selected.0 < journey::CHAPTERS.len() {
-                journey::start_at(selected.0);
-                flight.pending = Some(Mode::Journey);
-                next.set(Screen::Playing);
-            } else {
-                next.set(Screen::Menu);
-            }
-        }
-        Screen::Spots => {
-            let count = course.as_ref().map_or(0, |c| c.spots.len());
-            if selected.0 < count {
-                if let Some(c) = course.as_mut() {
-                    c.spot = selected.0;
-                }
-                flight.pending = Some(Mode::Free);
-                next.set(Screen::Takeoff);
-            } else {
-                next.set(Screen::Menu);
-            }
-        }
-        Screen::Results => {
-            if selected.0 == 0 {
-                flight.pending = Some(Mode::TimeAttack);
-                next.set(Screen::Takeoff);
-            } else {
-                flight.active = None;
-                next.set(Screen::Menu);
-            }
-        }
-        _ => match label {
-            "Resume" => next.set(Screen::Playing),
-            "The journey" | "Continue the journey" => {
-                flight.pending = Some(Mode::Journey);
-                next.set(Screen::Playing);
-            }
-            "The journey, from the start" => {
-                journey::forget_save();
-                flight.pending = Some(Mode::Journey);
-                next.set(Screen::Playing);
-            }
-            "Chapters" => next.set(Screen::Chapters),
-            "Free flight" => next.set(Screen::Spots),
-            "Time attack" => next.set(Screen::Tracks),
-            "Settings" => next.set(Screen::Settings),
-            "Quit" => {
-                exit.write(AppExit::Success);
-            }
-            _ => {}
-        },
     }
 }
 
@@ -1821,10 +1628,11 @@ fn start_flight(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     origin: Res<MapOrigin>,
+    font: Res<UiFont>,
 ) {
     let island = island.as_ref().map(|i| Land::new(i, &origin));
     sounds.wind_volume.set(1.0);
-    spawn_hud(&mut commands);
+    spawn_hud(&mut commands, &font);
     let Some(mode) = flight.pending.take() else {
         // Resuming
         return;
@@ -1908,7 +1716,7 @@ fn start_flight(
     course.missed = 0;
     course.message = None;
     if mode == Mode::TimeAttack {
-        course.message = Some(("Fly through the rings!".into(), 2.5));
+        course.message = Some(("FLY THROUGH THE RINGS".into(), 2.5));
         let torus = meshes.add(Torus { minor_radius: 0.45, major_radius: RING_RADIUS }.mesh().minor_resolution(12).major_resolution(48));
         let last = course.rings.len() - 1;
         for (i, (centre, dir)) in course.rings.iter().enumerate() {
@@ -1931,12 +1739,6 @@ fn start_flight(
 
 fn quiet(sounds: Res<Sounds>) {
     sounds.wind_volume.set(0.0);
-}
-
-fn pause(controls: Res<Controls>, mut next: ResMut<NextState<Screen>>) {
-    if controls.pause {
-        next.set(Screen::Menu);
-    }
 }
 
 /// The flight: an arcade model of a gliding seabird. Roll and pitch from the stick, turns
@@ -1996,6 +1798,9 @@ fn fly(
             let s = t / duration;
             smoothstep(0.3, 0.72, s) + 0.3 * smoothstep(0.9, 1.0, s)
         }
+        // (on a perch, a mast or a branch, it stands on its feet: only on the ground does it
+        // lie on its belly with them folded away)
+        Perch::Resting { .. } if hold.is_some() => 1.3,
         Perch::Resting { since, .. } => 1.3 + 0.7 * smoothstep(0.1, 1.1, since),
         Perch::TakingOff { t, duration, .. } => {
             if t < 0.0 {
@@ -2046,12 +1851,14 @@ fn fly(
                 bird.flare *= (-6.0 * dt).exp();
                 bird.flapping *= (-6.0 * dt).exp();
                 bird.can_land = false;
-                let at = origin.render(h.at);
+                // (standing: the body a leg's length over the perch, a little upright)
+                let at = origin.render(h.at) + Vec3::Y * env_or("PERCH_STAND", -0.02_f32);
+                // (settled, it is held to its perch exactly: a mast swings fast on a swell)
                 t.translation = t.translation.lerp(at, 1.0 - (-18.0 * dt).exp());
-                if t.translation.distance(at) > 6.0 {
+                if t.translation.distance(at) > 6.0 || since > 1.0 {
                     t.translation = at;
                 }
-                let face = Transform::IDENTITY.looking_to(h.heading.with_y(0.0).normalize_or(Vec3::NEG_Z), Vec3::Y).rotation;
+                let face = Transform::IDENTITY.looking_to(h.heading.with_y(0.0).normalize_or(Vec3::NEG_Z), Vec3::Y).rotation * Quat::from_rotation_x(env_or("PERCH_PITCH", 0.3_f32));
                 t.rotation = t.rotation.slerp(face, 1.0 - (-6.0 * dt).exp());
                 bird.perch = Perch::Resting { heading: h.heading, since, turn: 0.0 };
                 if take_off && since > 0.8 {
@@ -2825,7 +2632,12 @@ fn chase_camera(
     air: Res<Air>,
     swell: Res<journey_air::Swell>,
     mut framing: Local<(f32, f32)>,
+    view: interface::ViewOptions,
 ) {
+    // (the photo mode has the camera)
+    if view.photo.on {
+        return;
+    }
     let dem = island.as_ref().map(|i| i.dem.clone());
     let island = island.as_ref().map(|i| Land::new(i, &origin));
     let (Ok((bird, b)), Ok((mut c, mut projection))) = (birds.single(), cameras.single_mut()) else {
@@ -2921,7 +2733,7 @@ fn chase_camera(
     if let Projection::Perspective(p) = projection.as_mut() {
         // (the journey's: 62 degrees in a level glide, opening to 90 at top speed)
         let wide = ((bird.speed - 20.0) / 40.0).clamp(0.0, 1.0);
-        let wanted = if journey { 62.0 + 28.0 * fast * fast.sqrt() } else { 50.0 + 18.0 * wide };
+        let wanted = if journey { 62.0 + 28.0 * fast * fast.sqrt() * if view.settings.calm_camera { 0.5 } else { 1.0 } } else { 50.0 + 18.0 * wide };
         p.fov += (wanted.to_radians() - p.fov) * (1.0 - (-3.0 * dt).exp());
     }
 }
@@ -2975,7 +2787,7 @@ fn rings(
         if !passed {
             course.missed += 1;
             course.penalty += 3.0;
-            course.message = Some(("Missed  +3 s".into(), 1.2));
+            course.message = Some(("MISSED   +3 S".into(), 1.2));
         }
         course.next += 1;
         if course.next == course.rings.len() {
@@ -2997,7 +2809,7 @@ fn rings(
     }
 }
 
-fn spawn_hud(commands: &mut Commands) {
+fn spawn_hud(commands: &mut Commands, font: &UiFont) {
     commands
         .spawn((
             Hud,
@@ -3008,15 +2820,15 @@ fn spawn_hud(commands: &mut Commands) {
                 HudText,
                 Node { position_type: PositionType::Absolute, left: Val::Px(24.0), top: Val::Px(18.0), ..default() },
                 Text::new(""),
-                TextFont { font_size: bevy::text::FontSize::Px(24.0), ..default() },
-                TextColor(Color::srgba(1.0, 1.0, 1.0, 0.9)),
+                interface::spaced(font, 22.0, 0.12),
+                TextColor(interface::white(0.9)),
             ));
             h.spawn((
                 HudCentre,
                 Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(30.0), justify_content: JustifyContent::Center, ..default() },
                 Text::new(""),
-                TextFont { font_size: bevy::text::FontSize::Px(40.0), ..default() },
-                TextColor(Color::srgb(1.0, 0.85, 0.4)),
+                interface::thin(font, 34.0),
+                TextColor(interface::white(0.95)),
                 TextLayout::justify(Justify::Center),
             ));
         });
@@ -3036,7 +2848,7 @@ fn hud(
     let Ok((bird, t)) = birds.single() else {
         return;
     };
-    let mut line = format!("{:>3.0} km/h   {:>4.0} m", bird.speed * 3.6, t.translation.y);
+    let mut line = format!("{:>3.0} KM/H   {:>4.0} M", bird.speed * 3.6, t.translation.y);
     // The journey shows no numbers (`JOURNEY_HUD=1`: the debug overlay)
     if flight.active == Some(Mode::Journey) {
         let text_now = if journey::debug_hud() { format!("{line}\n{}", journey::debug_line()) } else { String::new() };
@@ -3051,7 +2863,7 @@ fn hud(
     if let (Some(Mode::TimeAttack), Some(c)) = (flight.active, course.as_deref()) {
         let to_next = c.rings.get(c.next).map_or(0.0, |r| r.0.distance(t.translation));
         line = format!(
-            "{}   ring {}/{}   {:.0} m to the next\n{line}",
+            "{}   RING {}/{}   {:.0} M TO THE NEXT\n{line}",
             clock(c.time + c.penalty),
             (c.next + 1).min(c.rings.len()),
             c.rings.len(),
@@ -3059,8 +2871,8 @@ fn hud(
         );
     }
     match bird.perch {
-        Perch::Resting { .. } => line.push_str("\nResting   [Triangle / L] take off"),
-        Perch::Flying if bird.can_land => line.push_str("\n[Triangle / L] land"),
+        Perch::Resting { .. } => line.push_str("\nTRIANGLE, L   TAKE OFF"),
+        Perch::Flying if bird.can_land => line.push_str("\nTRIANGLE, L   LAND"),
         _ => {}
     }
     for mut tx in &mut text {

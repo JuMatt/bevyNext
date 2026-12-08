@@ -1063,6 +1063,24 @@ fn story(
                 c.life.canoe.sails = Sails::Full;
                 c.place = Some(Place::Air(Ctx::sea(off, 30.0), Vec3::NEG_X));
             }
+            // `JOURNEY_VIEW=ridge` (with `JOURNEY=3,5`) or `above` (with `JOURNEY=5,5`): the two
+            // pictures the look is judged by, set up whole: the hour, the sky, the bird in
+            // the air where the picture is taken from, looking at what it shows
+            match std::env::var("JOURNEY_VIEW").as_deref() {
+                Ok("ridge") => {
+                    c.j.clock_to = 11.4;
+                    c.j.sky = Sky { cover: 0.72, cloud_base: 1450.0, tower: true, ..Sky::fair() };
+                    c.life.canoe.place(c.p.bay, Vec2::NEG_Y);
+                    c.life.canoe.mode = CanoeMode::Hold;
+                    let at = c.p.ridge + Vec3::Y * 90.0;
+                    c.place = Some(Place::Air(at, (c.p.tahiti_top - at).with_y(-250.0)));
+                }
+                Ok("above") => {
+                    let at = c.p.summit + Vec3::new(-700.0, 160.0, 500.0);
+                    c.place = Some(Place::Air(at, (c.p.summit - at).with_y(-120.0)));
+                }
+                _ => {}
+            }
             c.j.clock = c.j.clock_to;
             c.j.sky_now = c.j.sky;
             if c.j.log {
