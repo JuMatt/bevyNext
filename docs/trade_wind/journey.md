@@ -39,17 +39,21 @@ Phase 1, the gate: flying is fun for ten minutes with nothing to do
       the canoe's sails, its bow wave a crest
 Phase 2: chapters 1 and 2 rebuilt short (sections 7, 8)
 - [~] Prologue and chapter 1 beats (ends at the cloud tower; no gate)
-- [ ] Chapter 2 beats (gate: three birds joined; the pile streams downwind to Maiao)
+- [~] Chapter 2 beats (gate: three birds joined; the pile streams downwind to Maiao)
 Phase 3: chapters 3 to 6 and the epilogue against sections 9 to 13
-- [ ] 3 (pass rehearsal with a waiting canoe, five then four more birds, camp fires)
+- [~] 3 (pass rehearsal with a waiting canoe, five then four more birds, camp fires)
 - [ ] 4 (no prompt, no objective; the call unanswered)   - [ ] 5   - [ ] 6 (torn sail, sets at the pass)
-- [ ] Epilogue (look and call only; the valley moves on when looked back at; credits)
+- [~] Epilogue (look and call only; the valley moves on when looked back at; credits)
 Phase 4: interface (section 16) and free flight (section 13)
-- [ ] Title on live sea; pause arc with chapters to replay; call ring; cards 4 s
-- [ ] Optional aids (stamina arc, lift streaks, answer ticks, prompts always on)
-- [ ] Accessibility (flap toggle, self-levelling, calm passes, captions, less shake and
-      field-of-view change), remapping, the controls of the table
-- [ ] Photo mode; free flight after the credits with the six skies, the flock, the signs
+- [~] Title on live sea; pause arc with chapters to replay; cards 4 s (seen in stills, no key
+      pressed yet)   - [ ] call ring
+- [~] Optional aids: the stamina arc and prompts always on are built; the options for lift
+      streaks and answer ticks exist (`GameSettings::aid_lift`, `aid_answers`) and wait for
+      what draws them (answers: `Captions::push` with a place draws the tick)
+- [~] Accessibility: flap toggle, captions, less field-of-view change, remapping with two
+      one-handed layouts are built; `assist_level` and `calm_passes` are options the flight
+      and the passes have yet to read
+- [~] Photo mode   - [ ] free flight after the credits with the six skies, the flock, the signs
 Phase 5: music in layers (section 17)
 - [ ] Surf layer, theme (first, complete, full), call in harmony, flock voices, lift tone,
       drum pulse by the canoe, strings at the reveals, silence
@@ -58,6 +62,20 @@ animation and detail to a high standard. Known: the bird on the mast lies on its
 legs or feet to be seen (a perched pose, standing, feet gripping, is needed on mast, spar,
 branch, ledge); the nest tree is crude close to.
 Also asked for on 8 December: the sea drawn better still; the clouds drawn better.
+The user's two target pictures (8 December, shown in the conversation, not in the repo) set the
+bar for the look: chapter 3 from Moorea's high ridge (a deep blue channel, Tahiti across it
+green under a white cap of cumulus, a turquoise lagoon inside white lines of surf on the reef,
+the canoe small in the bay, the flock below the eye over a green knife ridge) and chapter 5
+above the cloud (a white sea of soft, billowed cloud to a dark blue horizon, lit low from one
+side with long shadows in its folds, wisps tearing round a dark summit, far peaks standing out,
+the bird large in the foreground banking). Reference given for sea and cloud technique: the
+Sea of Thieves talk (SIGGRAPH 2018): sea colour blended deep to sub-surface by view, sun and a
+wave-peak mask; foam blurred with feedback; clouds as blurred low-resolution opaque shapes
+with distorted fluffy edges.
+Test runs go through `scratchpad/one.sh` (one instance of the game at a time).
+Progress since: chapters 3 to 6 and the epilogue brought to the design ([~]); free flight after
+the credits is chapter `journey::FREE` (`GAME_CHAPTER=9`; D-pad left and right change the sky;
+`journey::SIGHTS`); the perched bird stands on its feet, held to the hull.
 Open in the design itself: the summit (the model tops out at 1,836 m; Orohena is 2,240 m).
 
 ## Where the code is
@@ -68,6 +86,7 @@ Open in the design itself: the summit (the model tops out at 1,836 m; Orohena is
 | `journey.rs` | The journey's state (`Journey`), its clock and sky, the chapters and their beats (`story`), cards and prompts, saving. |
 | `journey_air.rs` | Rising air: ridge lift from the elevation model, placed thermals, wave lift, the gust front, valley wind. One function, `air_at`. |
 | `journey_life.rs` | Everything alive or afloat: the canoe and its crew, the flock, the bird pile, the frigatebird, flying fish, dolphins, the whales, rays, drift, the settlement of the epilogue. |
+| `interface.rs` | The interface (design section 16), a child of `game.rs`: the type, the title and the other menus, the pause's arc, the options and their file, the bindings and their screen, the stamina arc, captions and ticks, the photo mode. |
 
 Assets are in `assets/trade_wind/journey/` (built in Blender by script; listed below).
 
@@ -221,8 +240,9 @@ Stated plainly, so nobody takes the build for the finished four-hour game:
 - **Sea life.** Whales and dolphins move tail and fins on rigid bodies; fish boils and rays
   are drawn on the water.
 - **Sound.** All synthesised (see above); no theme written for the journey, no voices.
-- **Interface.** Chapter cards and first-use prompts only; no pause arc, photo mode,
-  accessibility options or remapping.
+- **Interface.** Built (see "The interface" below) but never operated by hand: the call's
+  ring, lift streaks and the answers' ticks are not drawn yet, and two options (hold height,
+  calm reef passes) are not read yet.
 - **Free flight after the credits** is the existing free flight; the thirty signs are not there.
 
 ## What has been checked, and how
@@ -253,7 +273,43 @@ locked screen gives black window shots. Everything below was seen in stills read
 - **Frame times** in these runs (720p, M2 Pro, MetalFX): 16 to 24 ms at sea and in the storm,
   23 to 30 ms near land.
 
+## The interface (design section 16)
+
+All of it is in `interface.rs`, but the journey's cards, prompts and fade (`journey::interface`).
+
+- **Type**: Mona Sans (a variable font) at its light weight, capitals, letter spacing a fifth
+  of the size, white with a soft shadow, laid out for a screen 1440 high (`UiScale`); nothing
+  over 56 px there (the design's 4 %). The chosen item is full white with a small dot before
+  it (or a thin line under its row); the others are at 55 %.
+- **Title**: on the live scene, to the left. Begin (or Continue and Begin again), Chapters,
+  Free flight, Time attack, Options, Quit.
+- **Pause** (`Screen::Pause`): the world dims. In the journey, the arc of the six days from
+  dawn to dusk, each chapter's mark at its dawn, the sun at `(chapter - 1 + day) / 6` of the
+  way; up from Resume goes onto the arc, left and right along the chapters reached, select
+  replays one from its dawn. The furthest chapter reached is the second number in
+  `cache/journey.save` (`journey::reached`).
+- **Options** (`Screen::Options`), kept in `assets/trade_wind/cache/options.txt`: picture,
+  sound, the aids and the accessibility switches, all off as built. **Buttons and keys**
+  (`Screen::Controls`): choose an action, press its new button or key (what was on it takes the
+  old one); the sticks' rows swap the sticks; three layouts (standard, one hand right, one hand
+  left). `read_controls` reads `interface::Bindings` for the journey's actions; the other
+  modes' own (rolls, landing) and the menus' are fixed.
+- **Over the flight, when asked for** (`interface::overlay`): the stamina arc under the bird;
+  captions (`Captions::push(word, place)`: the word at the bottom of the screen, and a tick at
+  the screen's edge towards the place).
+- **Photo mode** (D-pad up or P, any flight): `Time<Virtual>` is paused, the interface hidden,
+  the camera free within 60 m of the bird; Cross, Enter or Space saves a PNG of the window in
+  `~/Pictures/TradeWind`.
+
 ## Test switches
+
+- `GAME_MENU=options|controls|tracks|spots|chapters`: opens on that screen. `GAME_MENU=pause`
+  (with `JOURNEY=n` or `GAME_START=free`): pauses four seconds into the flight.
+  `GAME_SELECT=n`: the screen opens with its n-th item chosen. `GAME_REACHED=n`: the pause's
+  arc as if the journey had come to chapter n.
+- `GAME_AIDS=1`: the stamina arc, captions and ticks on for the run (nothing is saved), with a
+  caption and a tick every two seconds. `GAME_PHOTO=seconds`: the photo mode that long into
+  the flight, the camera taken round the bird; `GAME_PHOTO_SHOT=1`: and a picture a second on.
 
 - `JOURNEY=n` (with `GAME=1`): start in chapter n (0 the prologue, 7 the epilogue); `JOURNEY=n,b`
   at beat b.
