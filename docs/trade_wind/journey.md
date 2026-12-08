@@ -78,27 +78,55 @@ the credits is chapter `journey::FREE` (`GAME_CHAPTER=9`; D-pad left and right c
 `journey::SIGHTS`); the perched bird stands on its feet, held to the hull.
 Open in the design itself: the summit (the model tops out at 1,836 m; Orohena is 2,240 m).
 
-## Handover: what remains, as of 8 December 2026, 17:10 (for whoever takes this on)
+## Handover: what remains, as of 8 December 2026, 17:00 (for whoever takes this on)
 
 Read this section first. Everything above it in this file is the running list; this is the
 state at the moment of writing, most important first. "Seen" means seen in a still or a log
-from a test run; nobody has played any of this by hand yet except the user, briefly.
+from a test run; nobody has played any of this by hand yet except the user, briefly. Work was
+paused by the user at this point, in the middle of several things: see "Work in progress".
 
-**State of the trees.** `bevy-0.20` branch `trade-wind-0.20`: committed up to the notes commit
-after `73c5d809d`; NOT committed: `examples/3d/meshlet_forest/game.rs` (interface work in
-progress by a side job, plus the perched-bird stand: `PERCH_STAND`, `PERCH_PITCH`),
-`examples/3d/meshlet_forest/interface.rs` (new, the side job's), `examples/3d/meshlet_forest.rs`
-(cloud material changes and the `SCORE_DUMP` hook), `assets/shaders/trade_wind_clouds.wesl`
-(cloud rework in progress), `journey.rs` (spray switched off). Nothing is pushed.
-`../bevy_fft` (the water library, its own repo, never committed by us without the user's word):
-uncommitted changes in `src/water/surface.wesl`, `surface.rs`, `optics.wesl` that the game now
-NEEDS to build and look right (the swell uniform, ripple layers, reflection lobe, crest foam,
-light through crests). The user has said the water library may be reworked freely.
+**State of the trees.** `bevy-0.20`, branch `trade-wind-0.20`: committed up to this notes
+commit (after `86ce25c01`); nothing is pushed. The working tree compiles as it stands
+(`cargo build --release --example meshlet_forest --features "meshlet meshlet_processor
+free_camera"`), with these files modified and NOT committed:
+
+| File | What is in it, uncommitted | State |
+|---|---|---|
+| `examples/3d/meshlet_forest/game.rs` | The interface side job's work (menus, options, controls, photo mode...) and the perched bird's stand (`PERCH_STAND`, `PERCH_PITCH`, held exactly to its perch once settled) | Interface: in progress, unreviewed, its final report not yet received. Perch: seen working on the masthead |
+| `examples/3d/meshlet_forest/interface.rs` (new, untracked) | The interface side job's new module | In progress, unreviewed |
+| `examples/3d/meshlet_forest/journey.rs` | `JOURNEY_VIEW=ridge` / `above` (sets up the two target pictures: use with `JOURNEY=3,5` and `JOURNEY=5,5`); possibly the interface job's edits to `interface` and the save functions | The view switch compiles; never yet run |
+| `examples/3d/meshlet_forest.rs` | Cloud material changes (cloud side job), the `SCORE_DUMP` hook | Clouds: in progress, unreviewed |
+| `assets/shaders/trade_wind_clouds.wesl` | The cumulus rework (cloud side job) | In progress; loaded at run time, so the game shows whatever state it was left in. Last seen: puffy lumps with a bright outline, uniform in size. Not accepted |
+
+`../bevy_fft` (the water library, its own repo; never committed by us without the user's
+word; the user has said it may be reworked freely): uncommitted changes the game NEEDS to
+build and to look as described: `src/water/surface.rs` (the swell's two uniforms),
+`src/water/surface.wesl` (the swell and its crest foam, the ripple layers, the reflection lobe
+near the eye), `src/water/optics.wesl` (light through the crests; an older fix to the
+refraction path). Ask the user before committing there.
+
+**Work in progress when paused.**
+- Cloud rework (a side job): told to stop and report; its report had not arrived. Its stills
+  are in `scratchpad/clouds/` (`final_play.png`, `final_j3.png`, `v13*.png`). Review them
+  against the targets before keeping any of it; if it is not good, `git checkout` the two
+  cloud files and start from the Sea of Thieves method.
+- Interface (a side job): told to stop and report; report not arrived. Its captures are in
+  `scratchpad/ui/` (`chapters.png`, `controls.png`, `card*.png`, `aids*.png`, ...). Review
+  each screen, then do the wiring listed under "The game against the design".
+- The two target views were about to be compared with `JOURNEY_VIEW` (the first attempt,
+  starting at a late beat, came out at dawn and proved nothing). Do this first:
+  `JOURNEY=3,5 JOURNEY_VIEW=ridge` and `JOURNEY=5,5 JOURNEY_VIEW=above`, then work on the gap.
+- Light through the crests was narrowed to the peaks (it tinted the whole back of a swell
+  teal); built, not yet looked at.
+- The scratchpad (`/private/tmp/claude-501/s/868179190158/scratchpad/`: `build.sh`, `one.sh`,
+  `jstrip.sh`, `sea*.sh`, `analyse.py`, all stills) is temporary and may be gone: the scripts
+  are a few lines each (build with the cargo line above; a still is the game run with
+  `SCREENSHOT=path STILL_IMAGE=2 WARMUP_SECS=30` and the `JOURNEY*` switches).
 
 **Rules the user set.** Never push or open a PR without asking. Budget: 720p render under about
 33 ms on an M2 Pro (render height is now a setting: 720/900/1080, upscaled to 1440p). Do not
 bring the game's window to the front. One test instance of the game at a time
-(`scratchpad/one.sh` wraps launches; the scratchpad is temporary: recreate it if gone). The
+(`scratchpad/one.sh` wraps launches). The
 island is pure nature. Judge every look against the user's targets (below) and say plainly
 what is not there yet.
 
