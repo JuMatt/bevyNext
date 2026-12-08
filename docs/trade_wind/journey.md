@@ -78,6 +78,23 @@ Stated plainly, so nobody takes the build for the finished four-hour game:
   accessibility options or remapping.
 - **Free flight after the credits** is the existing free flight; the thirty signs are not there.
 
+## What has been checked, and how
+
+The Mac's screen was locked for most of this work, so nothing was played by hand. Checked:
+
+- Every chapter from the prologue to the epilogue runs its beats in order and hands over to
+  the next under `JOURNEY_AUTO=1` (chapter 6 only as far as the canoe at the pass's mouth: its
+  last three beats ran no further than the canoe starting down the channel).
+- Stills (`STILL_IMAGE=2`, 720p, no interface on them) of: the bird on the masthead; the canoe
+  and crew at sea; dawn and the cloud tower in chapter 1; the pile's birds; Moorea at dawn; the
+  squall's rain and gloom; the cloud's floor from above with the summits standing out of it;
+  the canoe under Tahiti Iti; the glade with houses, terraces and the platform; the nest tree.
+- Not looked at: the prologue's lightning, the frigatebird's chase, the dolphins, the whale's
+  breach, the rays, the flying fish, the forest birds, the squall wall as it comes, the
+  inside of the cloud, the flock (formation, circling in lift, leaving), the crew's heads
+  turning and the navigator's arm, the cards, prompts and title, the pass with the canoe
+  in it, the egg and chick on the branch. These are written and compile; expect to tune them.
+
 ## Test switches
 
 - `JOURNEY=n` (with `GAME=1`): start in chapter n (0 the prologue, 7 the epilogue); `JOURNEY=n,b`
@@ -86,3 +103,9 @@ Stated plainly, so nobody takes the build for the finished four-hour game:
   completed and to take stills.
 - `JOURNEY_SPEED=x`: the story clock and the autopilot run x times faster.
 - `JOURNEY_LOG=1`: logs each beat as it starts.
+- `JOURNEY_JUMP=1` (with the autopilot): long legs are skipped.
+- `JOURNEY_CAM=canoe[,distance]`, `pile` or `site`: the camera stands off the canoe, the bird
+  pile or the epilogue's glade.
+- `JOURNEY_HUD=1`: speed, height and the story's state as text.
+- `STILL_IMAGE=2` (with `SCREENSHOT=`): the still is read from the render image, which is drawn
+  even when the screen is locked or the window covered.

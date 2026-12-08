@@ -439,7 +439,7 @@ pub fn canoe(
             // not lead, and it is never more than a minute's flight behind
             let lead = c.progress_of(bird.xz());
             let gap = lead - c.along;
-            let speed = ((gap - 120.0) * 0.06).clamp(if gap > 40.0 { 2.5 } else { 0.0 }, c.top_speed);
+            let speed = ((gap - 120.0) * 0.06).max(if gap > 40.0 { 2.5 } else { 0.0 }).min(c.top_speed);
             let (ahead, _) = c.course_point(c.along + 30.0);
             (ahead, speed.min(c.course_length() - c.along))
         }
@@ -896,8 +896,8 @@ pub fn creatures(
             }
             Kind::Pile(v) => {
                 // Wheeling over the fish in a column; the boobies fold and drop on them
-                let r = 18.0 + 75.0 * hash(c.index as u32 * 7 + 3);
-                let h = 6.0 + 150.0 * hash(c.index as u32 * 13 + 5).powi(2);
+                let r = 12.0 + 48.0 * hash(c.index as u32 * 7 + 3);
+                let h = 4.0 + 115.0 * hash(c.index as u32 * 13 + 5).powi(2);
                 let spin = if c.index % 2 == 0 { 1.0 } else { -1.0 } * (9.0 + 5.0 * hash(c.index as u32 + 9)) / r;
                 c.phase += spin * dt;
                 let mut wanted = life.pile_at + Vec3::new(c.phase.cos() * r, h + 3.0 * (c.phase * 2.0).sin(), c.phase.sin() * r);

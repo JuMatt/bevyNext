@@ -598,7 +598,22 @@ impl Dem {
         let cliffs = 1.0 - smooth(2.2, 3.6, slope);
         let clearings = smooth(-0.3, -0.1, fbm(x / 700.0 + 2.0, z / 700.0 + 9.0, 3) + 0.25 - 0.35 * (1.0 - inland));
         // No forest in river beds or lakes; none on the high crests (see `summit`)
-        (inland * cliffs * clearings * self.rivers.clearance(x, z) * (1.0 - self.summit(x, z))).clamp(0.0, 1.0)
+        (inland * cliffs * clearings * self.rivers.clearance(x, z) * (1.0 - self.summit(x, z)) * self.glade(x, z)).clamp(0.0, 1.0)
+    }
+
+    /// 0 in the glades the story needs open, 1 elsewhere: the grassy flat behind the beach at
+    /// the valley mouth inside the Hava'e pass, where the journey's canoe lands and its
+    /// people settle (`journey.rs`).
+    pub fn glade(&self, x: f32, z: f32) -> f32 {
+        let mut open = 1.0f32;
+        for &(lat, lon, radius) in GLADES {
+            let c = self.world_at(lat, lon);
+            let d = Vec2::new(x - c.x, z - c.y).length() / radius;
+            // (a ragged edge: tongues of forest into the grass)
+            let ragged = d + 0.25 * fbm(x / 28.0 + 3.0, z / 28.0 - 7.0, 3);
+            open = open.min(((ragged - 0.75) / 0.25).clamp(0.0, 1.0));
+        }
+        open
     }
 
     /// How much `x`, `z` is a high crest above the tree line, 0 to 1: the knife ridges and
@@ -714,6 +729,9 @@ impl Dem {
 
 /// Real passes through the reef: name, latitude, longitude (degrees), radius (m). The
 /// positions are approximate (public sources agree to a few hundred metres).
+/// Glades kept clear of forest: latitude, longitude, radius in metres (see [`Dem::glade`]).
+const GLADES: &[(f64, f64, f32)] = &[(-17.856137, -149.251059, 175.0)];
+
 const KNOWN_PASSES: &[(&str, f64, f64, f32)] = &[
     // Hava'e pass, the Teahupo'o break, off the village (-17.8465, -149.267)
     // The Hava'e pass at Teahupo'o (-17.85983, -149.25263 on satellite imagery), a channel

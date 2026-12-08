@@ -1066,3 +1066,12 @@ Not done: waterfalls and peaks; the river water's dimming from the bake; the fer
 - **Foreshore**: a 25 m backshore rising 1 in 10 behind the 12 m beach before the land lifts.
 - **Ferns**: `props_kit.py` slides the cut's edge onto the leaf's outline.
 - **Lagoon foam**: thin foam uses the small cells only.
+
+## The journey (2026-12-08)
+
+The story mode after the design "The Tern and the Canoe" is in `game.rs` (`Mode::Journey`),
+`journey.rs`, `journey_air.rs` and `journey_life.rs`; how it is built, what is thinner than the
+design and what has and has not been checked are in `docs/trade_wind/journey.md`. Its models
+are in `assets/trade_wind/journey/`, built by the Blender scripts in
+`docs/trade_wind/journey_assets/`. `Dem::glade` keeps the epilogue's valley mouth open, and
+`KNOWN_PASSES` has Moorea's Tareu pass.
