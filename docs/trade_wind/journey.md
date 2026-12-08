@@ -78,6 +78,95 @@ the credits is chapter `journey::FREE` (`GAME_CHAPTER=9`; D-pad left and right c
 `journey::SIGHTS`); the perched bird stands on its feet, held to the hull.
 Open in the design itself: the summit (the model tops out at 1,836 m; Orohena is 2,240 m).
 
+## Handover: what remains, as of 8 December 2026, 17:10 (for whoever takes this on)
+
+Read this section first. Everything above it in this file is the running list; this is the
+state at the moment of writing, most important first. "Seen" means seen in a still or a log
+from a test run; nobody has played any of this by hand yet except the user, briefly.
+
+**State of the trees.** `bevy-0.20` branch `trade-wind-0.20`: committed up to the notes commit
+after `73c5d809d`; NOT committed: `examples/3d/meshlet_forest/game.rs` (interface work in
+progress by a side job, plus the perched-bird stand: `PERCH_STAND`, `PERCH_PITCH`),
+`examples/3d/meshlet_forest/interface.rs` (new, the side job's), `examples/3d/meshlet_forest.rs`
+(cloud material changes and the `SCORE_DUMP` hook), `assets/shaders/trade_wind_clouds.wesl`
+(cloud rework in progress), `journey.rs` (spray switched off). Nothing is pushed.
+`../bevy_fft` (the water library, its own repo, never committed by us without the user's word):
+uncommitted changes in `src/water/surface.wesl`, `surface.rs`, `optics.wesl` that the game now
+NEEDS to build and look right (the swell uniform, ripple layers, reflection lobe, crest foam,
+light through crests). The user has said the water library may be reworked freely.
+
+**Rules the user set.** Never push or open a PR without asking. Budget: 720p render under about
+33 ms on an M2 Pro (render height is now a setting: 720/900/1080, upscaled to 1440p). Do not
+bring the game's window to the front. One test instance of the game at a time
+(`scratchpad/one.sh` wraps launches; the scratchpad is temporary: recreate it if gone). The
+island is pure nature. Judge every look against the user's targets (below) and say plainly
+what is not there yet.
+
+**The look (the user is not satisfied yet).**
+1. Clouds: "look terrible" (user, 8 Dec). The cumulus layer (`trade_wind_clouds.wesl`,
+   `CloudMaterial` in `meshlet_forest.rs`) was being reworked: from flat smears and cones to
+   puffy lumps, but they are uniform popcorn with hard, outlined silhouettes. Wanted: varied
+   sizes, flat grey bases, sunlit tops with soft self-shadow, wispy edges, haze with distance,
+   a cap of cumulus on the high island. Reference: Sea of Thieves (soft, blurred, low-resolution
+   cloud shapes with noise-distorted edges, composited) and the user's chapter 3 picture.
+2. The sea of cloud of chapter 5 (`trade_wind_weather.wesl`, `cloud_sea`) against the user's
+   chapter 5 picture: needs soft billows lit low from one side with long shadows in the folds,
+   wisps tearing round the summits, a dark blue sky above. Not yet compared (stills
+   `scratchpad/t5*.png` were queued).
+3. Chapter 3's view from the high ridge against the user's picture: lagoon turquoise inside
+   white surf lines on the reef, deep blue channel, Tahiti green with its cloud cap, the canoe
+   in the bay, the flock. Not yet compared (`scratchpad/t3*.png` queued).
+4. The sea, against the Sea of Thieves frame the user sent ("do better"): ours now has fine
+   ripples, sky mirrored per facet, sharper crests (choppiness 0.7), a surfable swell with a
+   lace of foam on its higher crests, and light through the peaks (teal toward the sun).
+   Missing: big steep chop close to the eye in fresh wind, sharp glitter, small bursts of spray
+   at breaking peaks, foam that disperses softly (theirs is blurred with feedback), and the
+   far whitecaps are blurry blobs. The spray off the swell's crests (`trade_wind_wind.wesl`,
+   kind < 0.6) is switched OFF (`WIND_SPRAY=1` shows it): it looked like white cloud on the
+   water; redo as small glittering drops. The user also saw "pixelisation" on the water at
+   720p: try 900p, and check the upscaled output, not only the 720p stills.
+5. The swell's numbers are guesses: 75 m, 1.1 m amplitude, 36 km/h. Whether it reads as "dunes"
+   and is fun to surf needs a human with a controller.
+
+**The game against the design (`journey_design_2026-12-08.txt`).** Built and run on the
+autopilot, not played: the flight of section 4 (surf, chain, cruise that decays above 20 m,
+hover, flare, wingtip, striking the water), the camera, the wind's streaks and asking the
+wind, catching and joining with no button, chapters 0 to 6 and the epilogue beat by beat, free
+flight after the credits (six skies, thirty sights), the score wired to the game. Still to do:
+- Interface (section 16), in progress by a side job when this was written: title, pause arc
+  with chapter replay, options (aids, accessibility), remapping, photo mode, saved settings,
+  captions. When it lands: read its report, wire `GameSettings` fields it added
+  (`calm_passes` into chapter 6's pass, `aid_lift` to draw lift streaks, `aid_answers` and
+  captions for answers), hook title FREE FLIGHT to `journey::free_flight_from`, call its
+  "finished" flag where the epilogue ends, add the credits (none yet: the epilogue returns to
+  the menu), and show `journey::sights_found()`.
+- Wind per chapter along the route: done for chapters 0 to 2; chapters 3 to 6 still use the
+  first build's trade wind (ridge lift on Rotui was placed for it: check before changing).
+- Cloud rows with lift under them (chapter 2, design section 8); foam lines as a track.
+- Chapter 4 "no objective": the look button and autopilot still have one internally; check
+  nothing shows it. Chapter 6: a call tightening the canoe's line; sets of waves at the pass.
+- The canoe: cloth sails (the design asks for Verlet cloth; sails only scale now), crew loops.
+- Lift made visible by real things (spray blown up at falls, mist drawn up slopes, canopy
+  rippling uphill): only the flock circling and the wind streaks exist.
+- The summit: the height model tops out at 1,836 m; Orohena is 2,240 m (design, open question).
+- Sound: everything is synthesised and measured, NOT listened to: the world's sounds
+  (`sounds::Scene`, `Shot`), the score (`sounds::Score`; `SCORE_DUMP=dir` writes WAVs). The user
+  must judge them; expect retuning. The theme and its forms are in the score's code.
+
+**Polish pass (asked for by the user, after the build-out).** Every chapter's starting point,
+animation and detail to a high standard. Known: the perched bird now stands on its feet on the
+masthead (seen), check spar, prow, branch, ledge, log and the take-off from each; camp fires
+are three blinking blobs (make flames); the nest tree is crude close to (flat faceted leaves);
+forest birds are white specks; crew are rigid; check each chapter's first frame after the
+fade (bird on its perch, canoe placed, sky right) and the frigate chase and the flock settling
+at the last roost, never yet caught in a still.
+
+**How to test** (see "Test switches" at the end, plus): `SURF_TEST=height` (hold the bird over
+the swell, log crests), `JOURNEY_ASK=1`, `GAME_CHAPTER=n` (9: free flight), `RENDER_SWITCH=h`,
+`SWELL=amplitude`, `OCEAN_*`, `WIND_PARTICLES`, `WIND_SPRAY`, `PERCH_STAND`, `PERCH_PITCH`,
+`SCORE_DUMP`, `MUSIC_DUMP`. Starting at a later beat (`JOURNEY=n,b`) skips what earlier beats
+set up (sky, props, flock): judge looks from runs that start at the chapter's first beat.
+
 ## Where the code is
 
 | File | What it holds |
@@ -287,7 +376,9 @@ All of it is in `interface.rs`, but the journey's cards, prompts and fade (`jour
   dawn to dusk, each chapter's mark at its dawn, the sun at `(chapter - 1 + day) / 6` of the
   way; up from Resume goes onto the arc, left and right along the chapters reached, select
   replays one from its dawn. The furthest chapter reached is the second number in
-  `cache/journey.save` (`journey::reached`).
+  `cache/journey.save` (`journey::reached`), and the third is 1 once the credits have been
+  seen (`journey::mark_finished`, `finished`): the title's Free flight is then the journey's
+  own (`journey::free_flight_from` the spot picked), and its pause shows the sights found.
 - **Options** (`Screen::Options`), kept in `assets/trade_wind/cache/options.txt`: picture,
   sound, the aids and the accessibility switches, all off as built. **Buttons and keys**
   (`Screen::Controls`): choose an action, press its new button or key (what was on it takes the
@@ -306,7 +397,8 @@ All of it is in `interface.rs`, but the journey's cards, prompts and fade (`jour
 - `GAME_MENU=options|controls|tracks|spots|chapters`: opens on that screen. `GAME_MENU=pause`
   (with `JOURNEY=n` or `GAME_START=free`): pauses four seconds into the flight.
   `GAME_SELECT=n`: the screen opens with its n-th item chosen. `GAME_REACHED=n`: the pause's
-  arc as if the journey had come to chapter n.
+  arc as if the journey had come to chapter n. `GAME_FINISHED=1`: as if the journey had been
+  finished.
 - `GAME_AIDS=1`: the stamina arc, captions and ticks on for the run (nothing is saved), with a
   caption and a tick every two seconds. `GAME_PHOTO=seconds`: the photo mode that long into
   the flight, the camera taken round the bird; `GAME_PHOTO_SHOT=1`: and a picture a second on.

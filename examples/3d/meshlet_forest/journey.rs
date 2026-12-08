@@ -42,8 +42,11 @@ fn save_path() -> std::path::PathBuf {
     std::path::PathBuf::from(root).join("assets/trade_wind/cache/journey.save")
 }
 
-/// The furthest chapter the journey has ever come to (the pause's arc offers those again).
+/// The furthest chapter the journey has ever come to (the pause's arc offers those again),
+/// and whether it has ever been flown to its end (the title's free flight is then the
+/// journey's own, after the credits).
 static REACHED: AtomicUsize = AtomicUsize::new(0);
+static FINISHED: AtomicUsize = AtomicUsize::new(0);
 
 /// The chapter the journey was left in (0: not begun, or finished).
 pub fn saved_chapter() -> usize {
@@ -51,14 +54,30 @@ pub fn saved_chapter() -> usize {
     if cached != usize::MAX {
         return cached;
     }
-    // (the file: the chapter it was left in, then the furthest ever reached; an older save
-    // has only the first)
+    // (the file: the chapter it was left in, then the furthest ever reached, then 1 once the
+    // journey has been finished; an older save has only the first)
     let text = std::fs::read_to_string(save_path()).unwrap_or_default();
     let mut numbers = text.split_whitespace().filter_map(|n| n.parse::<usize>().ok());
     let read = numbers.next().unwrap_or(0);
     REACHED.store(numbers.next().unwrap_or(0).max(read), Ordering::Relaxed);
+    FINISHED.store(numbers.next().unwrap_or(0).min(1), Ordering::Relaxed);
     SAVED.store(read, Ordering::Relaxed);
     read
+}
+
+/// The journey has been flown to the end of its credits, now or before (`GAME_FINISHED=1`: as
+/// if it had, for this run).
+pub fn finished() -> bool {
+    saved_chapter();
+    FINISHED.load(Ordering::Relaxed) != 0 || env_or("GAME_FINISHED", 0u8) != 0
+}
+
+/// The credits are over: kept, with the save. (Every chapter has then been reached.)
+pub fn mark_finished() {
+    saved_chapter();
+    FINISHED.store(1, Ordering::Relaxed);
+    REACHED.fetch_max(6, Ordering::Relaxed);
+    save(saved_chapter());
 }
 
 /// The furthest chapter ever reached (0: none; 7: the epilogue), whatever is being played now.
@@ -71,7 +90,7 @@ fn save(chapter: usize) {
     let furthest = reached().max(chapter);
     SAVED.store(chapter, Ordering::Relaxed);
     REACHED.store(furthest, Ordering::Relaxed);
-    let _ = std::fs::write(save_path(), format!("{chapter} {furthest}"));
+    let _ = std::fs::write(save_path(), format!("{chapter} {furthest} {}", FINISHED.load(Ordering::Relaxed)));
 }
 
 /// The chapters as the menu lists them (`start_at` takes the index).
@@ -2948,7 +2967,9 @@ fn wind_shown(
             m.swell_phase = Vec4::new(swell.phase, origin.offset.x, origin.offset.y, swell.group);
             // (spray: a little lighter than the air it flies in; less of it in a light wind, none
             // where the swell is low)
-            let spray = ((speed - 3.0) / 6.0).clamp(0.0, 1.3) * ((swell.amplitude - 0.3) / 0.6).clamp(0.0, 1.0);
+            // (off unless `WIND_SPRAY=1`: as soft quads it read as white puffs of cloud lying on
+            // the sea; it is to be redone as small, short-lived, glittering drops)
+            let spray = ((speed - 3.0) / 6.0).clamp(0.0, 1.3) * ((swell.amplitude - 0.3) / 0.6).clamp(0.0, 1.0) * env_or("WIND_SPRAY", 0.0_f32);
             let light = if journey { j.veil * 1.6 + Vec3::splat(0.4 * (1.0 - 0.85 * j.sky_now.dark)) } else { Vec3::splat(1.6) };
             m.light = light.extend(spray);
             m.more = Vec4::new(sea, swell.speed, if blind { 0.0 } else { 0.045 }, 0.0);
@@ -3432,11 +3453,11 @@ fn interface(
     mut idle: Local<f32>,
     roots: Query<(), With<Fade>>,
     mut fades: Query<&mut BackgroundColor, With<Fade>>,
-    mut cards: Query<(&mut Text, &mut TextColor), (With<Card>, Without<Prompt>, Without<Title>)>,
-    mut prompts: Query<(&mut Text, &mut TextColor), (With<Prompt>, Without<Card>, Without<Title>)>,
-    mut titles: Query<(&mut Text, &mut TextColor), (With<Title>, Without<Card>, Without<Prompt>)>,
+    mut cards: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<Card>, Without<Prompt>, Without<Title>)>,
+    mut prompts: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<Prompt>, Without<Card>, Without<Title>)>,
+    mut titles: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<Title>, Without<Card>, Without<Prompt>)>,
 ) {
-    use super::interface::{spaced, thin, white};
+    use super::interface::{fade, spaced, thin};
     const CARD_SECS: f32 = 4.0;
     const PROMPT_SECS: f32 = 3.0;
     let dt = time.delta_secs().min(0.05);
@@ -3445,12 +3466,12 @@ fn interface(
             .spawn((Hud, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }))
             .with_children(|h| {
                 h.spawn((Fade, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
-                h.spawn((Card, Node { position_type: PositionType::Absolute, left: Val::Percent(5.0), bottom: Val::Percent(8.0), ..default() }, Text::new(""), thin(&font, 38.0), TextColor(Color::NONE)));
+                h.spawn((Card, Node { position_type: PositionType::Absolute, left: Val::Percent(5.0), bottom: Val::Percent(8.0), ..default() }, Text::new(""), thin(&font, 38.0), TextColor(Color::WHITE)));
                 h.spawn(Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), bottom: Val::Percent(8.0), justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
-                    p.spawn((Prompt, Node { margin: UiRect::left(Val::Px(28.0 * 0.2)), ..default() }, Text::new(""), thin(&font, 28.0), TextColor(Color::NONE)));
+                    p.spawn((Prompt, Node { margin: UiRect::left(Val::Px(28.0 * 0.2)), ..default() }, Text::new(""), thin(&font, 28.0), TextColor(Color::WHITE)));
                 });
                 h.spawn(Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(40.0), justify_content: JustifyContent::Center, ..default() }).with_children(|t| {
-                    t.spawn((Title, Node { margin: UiRect::left(Val::Px(56.0 * 0.55)), ..default() }, Text::new(""), spaced(&font, 56.0, 0.55), TextColor(Color::NONE)));
+                    t.spawn((Title, Node { margin: UiRect::left(Val::Px(56.0 * 0.55)), ..default() }, Text::new(""), spaced(&font, 56.0, 0.55), TextColor(Color::WHITE)));
                 });
             });
         return;
@@ -3460,23 +3481,23 @@ fn interface(
     }
     // (in and out over `fade` seconds)
     let ease = |left: f32, whole: f32, fade: f32| (left.min(whole - left) / fade).clamp(0.0, 1.0);
-    for (mut text, mut colour) in &mut cards {
+    for (mut text, mut colour, mut shadow) in &mut cards {
         match j.card.as_mut() {
             Some((words, left)) => {
                 if text.0 != *words {
                     text.0 = words.clone();
                 }
                 *left = left.min(CARD_SECS);
-                colour.0 = white(ease(*left, CARD_SECS, 0.8) * 0.95);
+                fade(&mut colour, &mut shadow, ease(*left, CARD_SECS, 0.8) * 0.95);
                 *left -= dt;
             }
-            None => colour.0 = Color::NONE,
+            None => fade(&mut colour, &mut shadow, 0.0),
         }
     }
     if j.card.as_ref().is_some_and(|c| c.1 <= 0.0) {
         j.card = None;
     }
-    for (mut text, mut colour) in &mut prompts {
+    for (mut text, mut colour, mut shadow) in &mut prompts {
         match j.prompt.as_mut() {
             Some((words, left)) => {
                 // (the button or key the action is on now, not the one the story names)
@@ -3485,10 +3506,10 @@ fn interface(
                     text.0 = words;
                 }
                 *left = left.min(PROMPT_SECS);
-                colour.0 = white(ease(*left, PROMPT_SECS, 0.4) * 0.92);
+                fade(&mut colour, &mut shadow, ease(*left, PROMPT_SECS, 0.4) * 0.92);
                 *left -= dt;
             }
-            None => colour.0 = Color::NONE,
+            None => fade(&mut colour, &mut shadow, 0.0),
         }
     }
     if j.prompt.as_ref().is_some_and(|p| p.1 <= 0.0) {
@@ -3505,15 +3526,15 @@ fn interface(
     } else {
         *idle = 0.0;
     }
-    for (mut text, mut colour) in &mut titles {
+    for (mut text, mut colour, mut shadow) in &mut titles {
         if j.title > 0.0 {
             if text.0.is_empty() {
                 text.0 = "TRADE WIND".into();
             }
-            colour.0 = white((j.title.min(1.5) / 1.5).min(1.0) * 0.95);
+            fade(&mut colour, &mut shadow, (j.title.min(1.5) / 1.5).min(1.0) * 0.95);
             j.title -= dt;
         } else {
-            colour.0 = Color::NONE;
+            fade(&mut colour, &mut shadow, 0.0);
         }
     }
 }
