@@ -11,6 +11,7 @@ use super::journey_life::{self as life, CanoeMode, Kind, Life, LifeEvent, Sails,
 use super::{Air, Bird, CameraCue, Controls, Flight, Hud, Mode, Perch, PerchSpot, PerchSpots, Screen};
 use crate::origin::MapOrigin;
 use crate::{env_or, tahiti};
+use bevy::audio::AddAudioSource;
 use bevy::prelude::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -141,6 +142,10 @@ pub struct Journey {
     sky_now: Sky,
     reveal: Option<(Vec3, f32)>,
     lightning: f32,
+    /// How many times the lightning has struck.
+    strikes: u32,
+    /// The colour of the murk as drawn (the rain is seen against it).
+    veil: Vec3,
     places: Option<Places>,
     speed: f32,
     auto: bool,
@@ -174,6 +179,8 @@ impl Default for Journey {
             sky_now: Sky::fair(),
             reveal: None,
             lightning: 0.0,
+            strikes: 0,
+            veil: Vec3::ZERO,
             places: None,
             speed: env_or("JOURNEY_SPEED", 1.0_f32).max(0.1),
             auto: env_or("JOURNEY_AUTO", 0u8) != 0,
@@ -390,11 +397,14 @@ impl Places {
             ],
             te_pari: at(-17.8930, -149.1800),
             lead: vec![at(-17.8990, -149.2050), at(-17.8930, -149.2330), at(-17.8760, -149.2560)],
-            havae: [at(-17.8680, -149.2552), at(-17.86235, -149.25367), at(-17.85983, -149.25263), at(-17.85600, -149.25100)],
+            // (out at sea, the pass, inside it, and the lagoon off the landing beach)
+            havae: [at(-17.8680, -149.2552), at(-17.86235, -149.25367), at(-17.85983, -149.25263), landing.xz() + (at(-17.85983, -149.25263) - landing.xz()).normalize_or(Vec2::Y) * 75.0],
             landing,
             nest_tree,
-            nest: nest_tree - Vec3::new(inland.x, 0.0, inland.y) * 3.27 + Vec3::Y * 5.05,
-            nest_yaw: inland.x.atan2(inland.y),
+            // (the tree turned so its bare branch runs along the shore: seen from the seaward
+            // side it crosses the view, with the valley behind it)
+            nest: nest_tree + Vec3::new(-inland.y, 0.0, inland.x) * 3.27 + Vec3::Y * 5.05,
+            nest_yaw: inland.y.atan2(-inland.x),
             village: Vec3::new(green.x, dem.ground(green.x, green.y), green.y),
             tahiti_top: summit,
         }
@@ -409,7 +419,10 @@ fn active(flight: Res<Flight>) -> bool {
 
 impl Plugin for JourneyPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Journey>()
+        app.add_plugins((MaterialPlugin::<WeatherMaterial>::default(), MaterialPlugin::<RainMaterial>::default()))
+            .add_audio_source::<crate::sounds::Storm>()
+            .add_systems(Startup, storm_sound)
+            .init_resource::<Journey>()
             .init_resource::<Life>()
             .add_systems(Startup, life::setup_life)
             .add_systems(
@@ -423,14 +436,14 @@ impl Plugin for JourneyPlugin {
             )
             .add_systems(
                 Update,
-                (auto_steer, life::verbs, life::creatures, story, life::spawner, life::wings, life::glints, cues)
+                (auto_steer, life::verbs, life::creatures, life::rigs, life::limbs, story, life::spawner, life::wings, life::glints, cues)
                     .chain()
                     .after(super::fly)
                     .before(super::chase_camera)
                     .run_if(in_state(Screen::Playing))
                     .run_if(active),
             )
-            .add_systems(Update, (weather, interface).after(super::chase_camera).run_if(in_state(Screen::Playing)).run_if(active))
+            .add_systems(Update, (weather, rain, interface).chain().after(super::chase_camera).run_if(in_state(Screen::Playing)).run_if(active))
             .add_systems(OnExit(Screen::Playing), leave)
             .add_systems(Update, restore);
     }
@@ -466,7 +479,7 @@ fn restore(
     mut refresh: ResMut<crate::sky_light::SkyLightRefresh>,
     mut clouds: ResMut<Assets<crate::CloudMaterial>>,
     creatures: Query<Entity, Or<(With<life::Creature>, With<life::CanoeParts>)>>,
-    mut extras: Query<&mut Visibility, Or<(With<Rain>, With<Tower>, With<CloudFloor>, With<SquallWall>)>>,
+    mut extras: Query<&mut Visibility, Or<(With<Rain>, With<Weather>, With<Bolt>)>>,
 ) {
     let on = flight.active == Some(Mode::Journey);
     if on || !*was {
@@ -500,6 +513,7 @@ fn restore(
             material.params.x = before.cover;
             material.sun = towards.extend(material.sun.w);
             material.slab.x = before.cloud_base;
+            material.slab.y = config.cloud_thickness;
         }
     }
     bake.wanted = Some(towards);
@@ -624,29 +638,76 @@ fn auto_steer(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut bird
 }
 
 /// Where the camera's cues point.
-fn cues(time: Res<Time>, mut j: ResMut<Journey>, origin: Res<MapOrigin>, life: Res<Life>, mut cue: ResMut<CameraCue>) {
+fn cues(
+    time: Res<Time>,
+    mut j: ResMut<Journey>,
+    origin: Res<MapOrigin>,
+    life: Res<Life>,
+    mut cue: ResMut<CameraCue>,
+    creatures: Query<&life::Creature>,
+    birds: Query<&Transform, With<Bird>>,
+) {
     let dt = time.delta_secs();
     // The look button: the goal, or the canoe when there is none
     let goal = if j.objective.stay && life.canoe.shown { life.canoe.position() + Vec3::Y * 4.0 } else { j.objective.at };
     cue.goal = Some(origin.render(goal));
-    // `JOURNEY_CAM=canoe[,distance]`: the camera stands off the canoe (to look at it)
-    if std::env::var("JOURNEY_CAM").is_ok_and(|v| v == "whale") {
-        if let Some(w) = life.whale {
-            let at = origin.render(w);
-            cue.fixed = Some((at + Vec3::new(26.0, 7.0, 22.0), at + Vec3::Y * 2.0));
+    // `JOURNEY_CAM=<what>[,distance[,height[,bearing in degrees[,field of view]]]]`: a test
+    // camera that stands off something and looks at it: `canoe`, `crew`, `bird`, `pile`,
+    // `site`, `nest`, `at` (the objective), or the nearest creature of a kind (`flock`, `wild`,
+    // `frigate`, `passing`, `fish`, `dolphin`, `whale`, `calf`, `ray`, `coconut`, `log`,
+    // `forest`, `rising`, `booby`, `noddy`, `splash`, `prop`)
+    if let Ok(text) = std::env::var("JOURNEY_CAM") {
+        let mut parts = text.split(',');
+        let what = parts.next().unwrap_or("canoe");
+        let numbers: Vec<f32> = parts.filter_map(|v| v.trim().parse().ok()).collect();
+        let here = birds.single().map_or(Vec3::ZERO, |t| origin.map(t.translation));
+        let kind_of = |k: Kind| match k {
+            Kind::Flock => "flock",
+            Kind::Wild => "wild",
+            Kind::Leaving => "leaving",
+            Kind::Rising => "rising",
+            Kind::Pile(0) => "tern",
+            Kind::Pile(1) => "booby",
+            Kind::Pile(_) => "noddy",
+            Kind::Frigate => "frigate",
+            Kind::Passing => "passing",
+            Kind::FlyingFish => "fish",
+            Kind::Dolphin(_) => "dolphin",
+            Kind::Whale => "whale",
+            Kind::Calf => "calf",
+            Kind::Ray => "ray",
+            Kind::Coconut => "coconut",
+            Kind::Log => "log",
+            Kind::Boil => "boil",
+            Kind::ForestBird => "forest",
+            Kind::Splash => "splash",
+            Kind::Prop => "prop",
+        };
+        let canoe = life.canoe.position();
+        let (target, far, up) = match what {
+            "canoe" => (Some(canoe + Vec3::Y * 3.0), 16.0, 0.35),
+            "crew" => (Some(canoe + Vec3::Y * 2.0), 6.0, 0.35),
+            "bird" => (Some(here), 2.5, 0.25),
+            "pile" => (Some(life.pile_at + Vec3::Y * 40.0), 190.0, 0.0),
+            "site" => (j.places.as_ref().map(|p| p.village), 100.0, 0.8),
+            "nest" => (j.places.as_ref().map(|p| p.nest), 2.2, 0.2),
+            "at" => (Some(j.objective.at), 60.0, 0.3),
+            kind => (
+                creatures.iter().filter(|c| kind_of(c.kind) == kind).min_by(|a, b| a.at.distance(here).total_cmp(&b.at.distance(here))).map(|c| c.at),
+                6.0,
+                0.3,
+            ),
+        };
+        let far = numbers.first().copied().unwrap_or(far);
+        let height = numbers.get(1).copied().unwrap_or(far * up);
+        // (`JOURNEY_ORBIT=degrees a second`: the camera goes round what it looks at)
+        let bearing = (numbers.get(2).copied().unwrap_or(40.0) + env_or("JOURNEY_ORBIT", 0.0_f32) * time.elapsed_secs()).to_radians();
+        cue.fov = numbers.get(3).copied().unwrap_or(0.0);
+        cue.snap = true;
+        if let Some(target) = target {
+            let at = origin.render(target);
+            cue.fixed = Some((at + Vec3::new(bearing.sin() * far, height, bearing.cos() * far), at));
         }
-    } else if std::env::var("JOURNEY_CAM").is_ok_and(|v| v == "pile") {
-        let at = origin.render(life.pile_at);
-        cue.fixed = Some((at + Vec3::new(150.0, 28.0, 110.0), at + Vec3::Y * 40.0));
-    } else if std::env::var("JOURNEY_CAM").is_ok_and(|v| v == "site") {
-        if let Some(p) = j.places.as_ref() {
-            let at = origin.render(p.village);
-            cue.fixed = Some((at + Vec3::new(70.0, 80.0, 70.0), at));
-        }
-    } else if let Ok(text) = std::env::var("JOURNEY_CAM") {
-        let far: f32 = text.split(',').nth(1).and_then(|v| v.parse().ok()).unwrap_or(16.0);
-        let at = origin.render(life.canoe.position());
-        cue.fixed = Some((at + Vec3::new(far * 0.8, far * 0.35, far * 0.7), at + Vec3::Y * 3.0));
     }
     cue.reveal = None;
     if let Some((point, left)) = j.reveal {
@@ -673,6 +734,8 @@ struct Ctx<'a> {
     dt: f32,
     events: Vec<LifeEvent>,
     place: Option<Place>,
+    /// What to add to a map position to have it where it is drawn.
+    drawn: Vec3,
 }
 
 enum Place {
@@ -789,6 +852,7 @@ fn story(
         dt,
         events,
         place: None,
+        drawn: origin.render(Vec3::ZERO),
     };
     // Between chapters: black, the new one set up, a moment for the world to stream in, then light
     c.j.fade += (c.j.fade_to - c.j.fade).clamp(-real / 1.6, real / 1.2);
@@ -821,6 +885,13 @@ fn story(
             // (a test start late in the last chapter: by the canoe, not on the summit)
             if chapter == 6 && beat >= 2 {
                 c.place = Some(Place::Air(Ctx::sea(c.p.te_pari, 90.0) + Vec3::new(500.0, 0.0, 200.0), Vec3::NEG_X));
+            }
+            // (and from the pass on: the canoe already led to its mouth)
+            if chapter == 6 && beat >= 4 {
+                let off = c.p.lead[c.p.lead.len() - 1];
+                c.life.canoe.place(off, (c.p.havae[0] - off).normalize_or(Vec2::NEG_X));
+                c.life.canoe.sails = Sails::Full;
+                c.place = Some(Place::Air(Ctx::sea(off, 30.0), Vec3::NEG_X));
             }
             c.j.clock = c.j.clock_to;
             c.j.sky_now = c.j.sky;
@@ -909,7 +980,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
         0 => {
             // Night, the storm's last hour, far out at sea
             c.j.clock_to = 4.6;
-            c.j.sky = Sky { visibility: 500.0, fog: Vec3::new(0.02, 0.025, 0.03), cover: 0.3, dark: 1.0, rain: 1.0, ..Sky::fair() };
+            c.j.sky = Sky { visibility: 700.0, fog: Vec3::new(0.16, 0.19, 0.24), cover: 0.3, dark: 1.0, rain: 1.0, ..Sky::fair() };
             c.j.env = AirEnv { rain: 1.0, gusts: 5.0, ..airs::trade(14.0) };
             c.life.canoe.place(p.sea_start + east * 2400.0, east);
             c.life.canoe.shown = false;
@@ -995,6 +1066,7 @@ fn prologue(c: &mut Ctx) {
                 if c.j.t >= at && c.j.acc[0] < k as f32 + 0.5 {
                     c.j.acc[0] = k as f32 + 1.0;
                     c.j.lightning = 1.0;
+                    c.j.strikes += 1;
                 }
             }
             if c.j.t > 18.0 {
@@ -1139,7 +1211,7 @@ fn empty_sea(c: &mut Ctx) {
         _ => {
             // Dusk: back to the mast
             if c.first() {
-                c.j.clock_to = 17.9;
+                c.j.clock_to = 17.5;
             }
             let mast = c.canoe_mast();
             c.go(mast, 70.0).act = true;
@@ -1253,7 +1325,7 @@ fn bird_pile(c: &mut Ctx) {
         _ => {
             // Landfall at dusk: a low wooded hill behind its ring of pale water. Roost in a tree
             if c.first() {
-                c.j.clock_to = 17.8;
+                c.j.clock_to = 17.5;
                 c.life.canoe.mode = CanoeMode::To(p.maiao_beach.xz() + (c.life.canoe.at - p.maiao_beach.xz()).normalize_or(Vec2::NEG_X) * 260.0);
                 let inland = (p.maiao_roost - p.maiao_beach).with_y(0.0);
                 c.perch(PERCH_ROOST, p.maiao_roost, -inland);
@@ -1378,7 +1450,7 @@ fn green_island(c: &mut Ctx) {
         _ => {
             // Dusk: the crew camps on the beach. Roost above them
             if c.first() {
-                c.j.clock_to = 17.8;
+                c.j.clock_to = 17.5;
                 c.life.canoe.mode = CanoeMode::To(p.camp.xz() + (p.bay - p.camp.xz()).normalize_or(Vec2::NEG_Y) * 40.0);
                 c.perch(PERCH_ROOST, p.camp_roost, (p.camp - p.camp_roost).with_y(0.0));
             }
@@ -1395,6 +1467,15 @@ fn crossing(c: &mut Ctx) {
     let p = c.p;
     let course = (p.tahiti_west - p.moorea_east).normalize();
     let line = |d: f32| Ctx::sea(p.moorea_east + course * d, 0.0);
+    // The wall comes on, and goes on over her
+    if let Some((at, dir)) = c.j.sky.wall.as_mut() {
+        // (faster than she flies: it cannot be outrun)
+        *at += *dir * 42.0 * c.dt;
+        let at = *at;
+        if let Some(g) = c.j.env.gust.as_mut() {
+            g.at = at + Vec2::Y * 900.0;
+        }
+    }
     match c.j.beat {
         0 => {
             // Departure with the full flock and dolphins at the bow: the best flying so far
@@ -1415,15 +1496,6 @@ fn crossing(c: &mut Ctx) {
                 c.j.sky.wall = Some((from, Vec2::Y));
                 c.j.env = AirEnv { wind_to: Vec2::Y, wind_speed: 12.0, waves: true, gust: Some(GustFront { at: from, towards: Vec2::Y }), ..default() };
             }
-            // The wall comes on
-            if let Some((at, dir)) = c.j.sky.wall.as_mut() {
-                // (faster than she flies: it cannot be outrun)
-                *at += *dir * 42.0 * c.dt;
-                let at = *at;
-                if let Some(g) = c.j.env.gust.as_mut() {
-                    g.at = at + Vec2::Y * 900.0;
-                }
-            }
             let wall = c.j.sky.wall.map_or(c.here.xz(), |w| w.0);
             let _ = course;
             if c.j.acc[1] == 0.0 {
@@ -1439,7 +1511,7 @@ fn crossing(c: &mut Ctx) {
             // The wall hits: rain, gusts, the world down to a few hundred metres. The flock
             // peels away one bird at a time. The call still works; nothing answers
             if c.first() {
-                c.j.sky = Sky { visibility: 330.0, fog: Vec3::new(0.2, 0.24, 0.24), cover: 0.2, dark: 0.55, rain: 1.0, tower: false, ..Sky::fair() };
+                c.j.sky = Sky { visibility: 330.0, fog: Vec3::new(0.2, 0.24, 0.24), cover: 0.2, dark: 0.55, rain: 1.0, tower: false, wall: c.j.sky.wall, ..Sky::fair() };
                 c.j.env = AirEnv { wind_to: Vec2::new(0.25, 0.97), wind_speed: 13.0, drift: 0.35, waves: true, rain: 1.0, gusts: 6.0, ..default() };
                 c.life.canoe.sails = Sails::Storm;
                 c.j.clock_to = 13.0;
@@ -1464,6 +1536,7 @@ fn crossing(c: &mut Ctx) {
                 if c.j.t >= at && c.j.acc[0] < k as f32 + 0.5 {
                     c.j.acc[0] = k as f32 + 1.0;
                     c.j.lightning = 1.0;
+                    c.j.strikes += 1;
                     let away = Vec2::new(-0.5, 0.86);
                     c.life.canoe.at = c.here.xz() + away * far;
                     c.life.canoe.shown = true;
@@ -1508,6 +1581,7 @@ fn crossing(c: &mut Ctx) {
             if c.first() {
                 c.j.clock_to = 19.2;
                 c.j.sky.visibility = 900.0;
+                c.j.sky.wall = None;
                 c.j.sky.rain = 0.6;
                 c.j.env.rain = 0.6;
                 c.j.env.gusts = 3.0;
@@ -1738,7 +1812,7 @@ fn the_pass(c: &mut Ctx) {
         5 => {
             // The lagoon at sunset: the canoe grounds at the valley mouth
             if c.first() {
-                c.j.clock_to = 17.7;
+                c.j.clock_to = 17.25;
                 let off = p.landing.xz() + (p.havae[3] - p.landing.xz()).normalize_or(Vec2::Y) * 14.0;
                 c.life.canoe.mode = CanoeMode::To(off);
                 c.life.spawn.push(Spawn::prop("nest_tree", p.nest_tree, p.nest_yaw, 1.0, 50));
@@ -1754,8 +1828,9 @@ fn the_pass(c: &mut Ctx) {
         }
         _ => {
             // The tree: a bare branch on the slope above them. One of the flock lands beside
+            // (the mast will do as well: the day ends with her at rest beside them)
             c.go(p.nest, 85.0).act = true;
-            if c.on(PERCH_NEST) {
+            if c.on(PERCH_NEST) || c.on_canoe() {
                 c.life.roost = true;
                 c.j.acc[0] += c.dt;
             }
@@ -1769,20 +1844,26 @@ fn the_pass(c: &mut Ctx) {
 /// The epilogue: one branch, and a thousand years.
 fn epilogue(c: &mut Ctx) {
     let p = c.p;
-    let site = p.village;
     let towards_sea = (p.landing - p.nest_tree).with_y(0.0).normalize_or(Vec3::X);
     let side = towards_sea.cross(Vec3::Y);
     let on_ground = |dem: &tahiti::Dem, q: Vec3| q.with_y(dem.ground(q.x, q.z).max(0.6));
-    // The camera stands by the branch and turns slowly from the bird to the valley and back
+    // The camera stands just seaward of the bare branch, which crosses its view; beyond the
+    // egg lies the valley. It drifts slowly from the one to the other and back
     c.j.acc[3] += c.dt * 0.1;
     let swing = 0.5 - 0.5 * c.j.acc[3].cos();
     let nest = p.nest;
-    let to_site = (site - p.nest_tree).with_y(0.0).normalize_or(side);
-    // (off the end of the bare branch, clear of the crown)
-    let eye = nest + towards_sea * (2.4 + 0.8 * swing) - to_site * (1.6 + 1.0 * swing) + Vec3::Y * (0.45 + 0.9 * swing);
-    let target = (nest + Vec3::Y * 0.05).lerp(site + Vec3::Y * 2.0 + towards_sea * 25.0, swing * 0.9);
+    // (the way the branch runs out from the trunk)
+    let branch = (nest - p.nest_tree).with_y(0.0).normalize_or(side);
+    // The hamlet: on the open grass inland of the tree, where the view from the branch is
+    // clear of its crown. Places in it are given along the shore (the way the branch points)
+    // and inland
+    let inland = -towards_sea;
+    let site = p.nest_tree + inland * 44.0 + branch * 13.0;
+    let spot = |dem: &tahiti::Dem, along: f32, back: f32| on_ground(dem, site + branch * along + inland * back);
+    let eye = nest + towards_sea * (1.15 + 0.5 * swing) + branch * (0.25 - 0.3 * swing) + Vec3::Y * (0.16 + 0.75 * swing);
+    let target = (nest - branch * 0.12 + Vec3::Y * 0.06).lerp(site + Vec3::Y * 2.0, (swing * 1.15).min(1.0) * 0.92);
     if c.j.beat != 7 {
-        c.cue.fixed = Some((eye, target));
+        c.cue.fixed = Some((eye + c.drawn, target + c.drawn));
     }
     c.j.objective.stay = true;
     // Days and nights go by with each slow turn
@@ -1792,7 +1873,7 @@ fn epilogue(c: &mut Ctx) {
             // The egg, alone on the bare branch
             if c.first() {
                 c.life.spawn.push(Spawn::prop("nest_tree", p.nest_tree, p.nest_yaw, 1.0, 50));
-                c.life.spawn.push(Spawn::prop("egg", nest + towards_sea * 0.32 + Vec3::Y * 0.0, 0.3, 1.0, 51));
+                c.life.spawn.push(Spawn::prop("egg", nest - branch * 0.28 + Vec3::Y * 0.004, 0.3, 1.35, 51));
                 let ashore = p.landing - towards_sea * 6.0;
                 c.life.canoe.place(ashore.xz(), Vec2::new(side.x, side.z));
                 c.life.canoe.beached = Some(ashore.y.max(0.6) + 0.5);
@@ -1808,9 +1889,9 @@ fn epilogue(c: &mut Ctx) {
             // Houses
             if c.first() {
                 c.j.clock_to = 16.0;
-                for (k, off) in [(0.0, 0.0), (24.0, 8.0), (-22.0, 6.0)].into_iter().enumerate() {
-                    let at = on_ground(c.dem, site + to_site * off.0 - towards_sea * off.1);
-                    c.life.spawn.push(Spawn::prop("fare", at, 0.6 + k as f32 * 0.9, 1.0, 60));
+                let facing = towards_sea.x.atan2(towards_sea.z);
+                for (k, off) in [(0.0, 0.0), (18.0, 10.0), (-15.0, 13.0)].into_iter().enumerate() {
+                    c.life.spawn.push(Spawn::prop("fare", spot(c.dem, off.0, off.1), facing + [0.2, -0.5, 0.6][k], 1.0, 60));
                 }
             }
             if c.j.t > stage {
@@ -1821,9 +1902,9 @@ fn epilogue(c: &mut Ctx) {
             // Planted terraces
             if c.first() {
                 c.j.clock_to = 10.0;
-                for (k, off) in [(48.0, 4.0), (66.0, 16.0), (40.0, 22.0)].into_iter().enumerate() {
-                    let at = on_ground(c.dem, site + to_site * off.0 - towards_sea * off.1);
-                    c.life.spawn.push(Spawn::prop("terrace", at, k as f32 * 0.5, 1.0, 61));
+                let facing = towards_sea.x.atan2(towards_sea.z);
+                for (k, off) in [(31.0, 27.0), (7.0, 33.0), (-20.0, 36.0)].into_iter().enumerate() {
+                    c.life.spawn.push(Spawn::prop("terrace", spot(c.dem, off.0, off.1), facing + [0.1, -0.15, 0.25][k], 1.0, 61));
                 }
             }
             if c.j.t > stage {
@@ -1834,8 +1915,7 @@ fn epilogue(c: &mut Ctx) {
             // A stone platform, rising course by course
             if c.first() {
                 c.j.clock_to = 15.0;
-                let at = on_ground(c.dem, site - to_site * 44.0 + towards_sea * 6.0);
-                c.life.spawn.push(Spawn::prop("marae", at, towards_sea.x.atan2(towards_sea.z), 1.0, life::MARAE_TAG));
+                c.life.spawn.push(Spawn::prop("marae", spot(c.dem, 40.0, 2.0), towards_sea.x.atan2(towards_sea.z) + 0.35, 1.0, life::MARAE_TAG));
                 c.life.marae_stage = 0;
             }
             c.life.marae_stage = ((c.j.t / (stage * 1.6) * 5.0) as i32).min(4);
@@ -1844,12 +1924,12 @@ fn epilogue(c: &mut Ctx) {
             }
         }
         4 => {
-            // More canoes in the lagoon
+            // More canoes have come: more houses stand
             if c.first() {
                 c.j.clock_to = 8.0;
-                for (k, off) in [(60.0, 90.0), (-70.0, 130.0)].into_iter().enumerate() {
-                    let at = (p.landing + towards_sea * off.1 + side * off.0).with_y(0.0);
-                    c.life.spawn.push(Spawn::prop("canoe", at, 1.0 + k as f32 * 2.0, 1.0, 62));
+                let facing = towards_sea.x.atan2(towards_sea.z);
+                for (k, off) in [(-33.0, 27.0), (27.0, -9.0), (44.0, 30.0)].into_iter().enumerate() {
+                    c.life.spawn.push(Spawn::prop("fare", spot(c.dem, off.0, off.1), facing + [-0.4, 0.9, 0.1][k], [0.8, 0.7, 0.9][k], 62));
                 }
             }
             if c.j.t > stage {
@@ -1861,7 +1941,7 @@ fn epilogue(c: &mut Ctx) {
             if c.first() {
                 c.j.clock_to = 14.0;
                 c.life.drop_tags.push(51);
-                c.life.spawn.push(Spawn::prop("chick", nest + towards_sea * 0.32, 2.6, 1.6, 52));
+                c.life.spawn.push(Spawn::prop("chick", nest - branch * 0.3, towards_sea.x.atan2(towards_sea.z) + std::f32::consts::PI, 1.6, 52));
             }
             if c.j.t > stage {
                 c.next();
@@ -1893,14 +1973,15 @@ fn epilogue(c: &mut Ctx) {
                 c.life.drop_tags.extend([60, 61, 62]);
                 c.life.canoe.shown = false;
                 c.life.marae_stage = 4;
-                let at = on_ground(c.dem, site - to_site * 44.0 + towards_sea * 6.0);
-                for (k, off) in [(-9.0, -5.0), (10.0, 4.0), (-3.0, 12.0), (14.0, -11.0), (-15.0, 8.0)].into_iter().enumerate() {
-                    let q = on_ground(c.dem, at + side * off.0 + towards_sea * off.1);
+                for (k, off) in [(-9.0, -5.0), (10.0, 4.0), (-3.0, 12.0), (14.0, -11.0), (-15.0, 8.0), (-40.0, 3.0), (-26.0, 16.0)].into_iter().enumerate() {
+                    let q = spot(c.dem, 40.0 + off.0, 2.0 + off.1);
                     c.life.spawn.push(Spawn::prop("nest_tree", q, k as f32 * 1.3, 0.8 + 0.1 * k as f32, 63));
                 }
-                // A white bird on the same branch
-                c.life.spawn.push(Spawn::prop("tern", nest + towards_sea * 0.4, 2.0, 1.0, 64));
+                // A white bird on the same branch, and another beside it
                 c.place = Some(Place::Perch(PERCH_NEST));
+                c.life.roost = true;
+                c.life.flock_wanted = 1;
+                c.life.spawn.push(Spawn::new(Kind::Flock, nest - branch * 0.5 + Vec3::Y * 0.4));
             }
             if c.j.t > stage * 1.5 {
                 c.j.title = 12.0;
@@ -1931,14 +2012,62 @@ fn sun_at(clock: f32) -> (Vec3, f32) {
 #[derive(Component)]
 struct Rain;
 #[derive(Component)]
-struct Tower;
-#[derive(Component)]
-struct CloudFloor;
-#[derive(Component)]
-struct SquallWall;
-/// One of the shells of murk round the camera in rain, cloud and night: 0 the nearest.
-#[derive(Component)]
-struct Murk(usize);
+struct Bolt;
+/// The weather drawn by `trade_wind_weather.wesl`.
+#[derive(Component, Clone, Copy)]
+enum Weather {
+    /// Haze, rain, murk and night: over the whole view.
+    Veil,
+    /// The tower of cloud over the high island.
+    Tower,
+    Squall,
+    /// The cloud seen from above.
+    CloudSea,
+}
+
+/// What `trade_wind_weather.wesl` draws on the inside of a box (see the shader for each field).
+#[derive(Asset, TypePath, bevy::render::render_resource::AsBindGroup, Clone)]
+pub struct WeatherMaterial {
+    #[uniform(0)]
+    kind: Vec4,
+    #[uniform(1)]
+    place: Vec4,
+    #[uniform(2)]
+    extent: Vec4,
+    #[uniform(3)]
+    origin: Vec4,
+    #[uniform(4)]
+    haze: Vec4,
+    /// Later in the blended pass the higher this is: the veil over the world, then the things
+    /// that haze themselves.
+    order: f32,
+}
+
+impl Material for WeatherMaterial {
+    fn fragment_shader() -> bevy::shader::ShaderRef {
+        "shaders/trade_wind_weather.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+    fn depth_bias(&self) -> f32 {
+        self.order
+    }
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        // The inside of the box, whatever stands in front of it: the shader stops at the
+        // prepass's depth itself
+        descriptor.primitive.cull_mode = Some(bevy::render::render_resource::Face::Front);
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            depth.depth_compare = Some(bevy::render::render_resource::CompareFunction::Always);
+        }
+        Ok(())
+    }
+}
 
 /// The hour's sun, the weather's air and the story's clouds, brought to the world.
 fn weather(
@@ -1952,12 +2081,10 @@ fn weather(
     mut bake: ResMut<tahiti::SunBake>,
     mut refresh: ResMut<crate::sky_light::SkyLightRefresh>,
     mut clouds: ResMut<Assets<crate::CloudMaterial>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut extras: Query<(Entity, &mut Transform, &mut Visibility, Option<&Rain>, Option<&Tower>, Option<&CloudFloor>, Option<&SquallWall>), (Without<Camera3d>, Without<DirectionalLight>, Without<Murk>)>,
-    mut murk: Query<(&Murk, &mut Transform, &mut Visibility, &MeshMaterial3d<StandardMaterial>), (Without<Camera3d>, Without<DirectionalLight>)>,
-    mut lit_for: Local<Option<Vec3>>,
-    mut made: Local<bool>,
+    (mut meshes, mut materials, mut weathers): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>, ResMut<Assets<WeatherMaterial>>),
+    mut skies: Query<(&Weather, &mut Transform, &mut Visibility, &MeshMaterial3d<WeatherMaterial>), (Without<Camera3d>, Without<DirectionalLight>)>,
+    mut bolts: Query<(&mut Transform, &mut Visibility), (With<Bolt>, Without<Camera3d>, Without<DirectionalLight>, Without<Weather>)>,
+    (mut lit_for, mut made, mut shown, mut struck): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>),
 ) {
     let dt = time.delta_secs().min(0.05);
     let Ok((camera, eye, fog_now)) = cameras.single() else {
@@ -1996,8 +2123,13 @@ fn weather(
             *t = Transform::default().looking_to(-Vec3::new(0.3, 0.9, 0.2).normalize(), Vec3::Y);
             sun.illuminance = light_consts::lux::RAW_SUNLIGHT * 0.5 * flash;
         } else {
-            *t = Transform::default().looking_to(-towards.with_y(towards.y.max(0.012)).normalize(), Vec3::Y);
-            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * light * (1.0 - 0.88 * sky.dark);
+            // (by night the light is the sky's own, from overhead: a sun under the horizon
+            // laid a red road on the sea)
+            let from = if light > 0.0 { towards.with_y(towards.y.max(0.012)).normalize() } else { Vec3::new(0.25, 0.9, -0.3).normalize() };
+            *t = Transform::default().looking_to(-from, Vec3::Y);
+            // (never quite none: a night at sea has the sky's own glow, enough to tell the
+            // bird from the water)
+            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * (light * (1.0 - 0.88 * sky.dark)).max(0.006);
         }
     }
     // The bakes and the sky's light follow it, a few degrees at a time
@@ -2022,37 +2154,67 @@ fn weather(
                 material.params.x = sky.cover;
                 material.sun = towards_cloud.extend(material.sun.w);
                 material.slab.x = sky.cloud_base;
+                // (trade-wind cumulus: a few hundred metres deep. Deeper, the largest of them
+                // stood in the sky like pale mountains)
+                material.slab.y = config.cloud_thickness.min(620.0);
             }
         }
     }
-    // Haze, rain and cloud: distance fog over the atmosphere's own, which is far too clear
-    // over a hundred kilometres of tropical sea (Tahiti stood sharp on the horizon from west
-    // of Maiao). Its colour is the horizon's: pale blue by day, warm and dim about a low sun
+    // Haze, rain, cloud and night: the atmosphere's own air is far too clear over a hundred
+    // kilometres of tropical sea (Tahiti stood sharp on the horizon from west of Maiao). A veil
+    // drawn over the whole view hides what is far by how far it is, the sea and the sky with
+    // the land. Its colour is the horizon's: pale blue by day, warm and dim about a low sun
     let low = 1.0 - ((towards.y - 0.05) / 0.3).clamp(0.0, 1.0);
-    let dim = (0.2 + 0.8 * light) * (1.0 - 0.8 * sky.dark) * (1.0 - 0.45 * low) + flash;
-    let colour = sky.fog.lerp(Vec3::new(0.62, 0.5, 0.42), 0.6 * low * (1.0 - sky.dark)) * dim;
-    let fog = DistanceFog {
-        color: Color::srgb(colour.x, colour.y, colour.z),
-        directional_light_color: Color::srgba(1.0, 0.72, 0.42, 0.55 * low * light * (1.0 - sky.dark)),
-        directional_light_exponent: 9.0,
-        falloff: FogFalloff::from_visibility(sky.visibility),
-    };
-    let _ = fog_now;
-    commands.entity(camera).insert(fog);
-    // Rain, the tower, the cloud floor and the squall's wall: made once, shown as needed
+    let dim = ((0.2 + 0.8 * light) * (1.0 - 0.8 * sky.dark) * (1.0 - 0.45 * low)).max(0.09);
+    let colour = sky.fog.lerp(Vec3::new(0.62, 0.52, 0.45), 0.4 * low * (1.0 - sky.dark)) * dim;
+    if fog_now.is_some() {
+        commands.entity(camera).remove::<DistanceFog>();
+    }
+    j.veil = colour;
+    // (`JOURNEY_FLASH=seconds`: lightning that often, to look at it)
+    let often = env_or("JOURNEY_FLASH", 0.0_f32);
+    if often > 0.0 && (time.elapsed_secs() / often).floor() != ((time.elapsed_secs() - dt) / often).floor() {
+        j.lightning = 1.0;
+        j.strikes += 1;
+    }
     if !*made {
         *made = true;
-        // Rain: streaks in a box round the camera, falling through it
-        let mut positions = Vec::new();
-        let mut indices = Vec::new();
-        for n in 0..700u32 {
-            let h = |q: u32| { let mut v = (n * 97 + q).wrapping_mul(0x9E37_79B9); v ^= v >> 15; v = v.wrapping_mul(0x2C1B_3C6D); (v >> 8) as f32 / (1u32 << 24) as f32 };
-            let (x, y, z) = ((h(1) - 0.5) * 26.0, (h(2) - 0.5) * 32.0, (h(3) - 0.5) * 26.0);
-            let base = positions.len() as u32;
-            let (w, len) = (0.006, 0.55 + 0.5 * h(4));
-            positions.extend([[x - w, y, z], [x + w, y, z], [x - w + 0.08, y + len, z], [x + w + 0.08, y + len, z], [x, y, z - w], [x, y, z + w], [x + 0.08, y + len, z - w], [x + 0.08, y + len, z + w]]);
-            indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 4, base + 5, base + 6, base + 5, base + 7, base + 6]);
+        // The veil, the tower over the high island, the squall and the sea of cloud: each
+        // marched in `trade_wind_weather.wesl` on the inside of a box
+        let cube = meshes.add(Cuboid::from_length(2.0));
+        for (k, what) in [Weather::Veil, Weather::Tower, Weather::Squall, Weather::CloudSea].into_iter().enumerate() {
+            let material = weathers.add(WeatherMaterial {
+                kind: Vec4::new([3.0, 0.0, 1.0, 2.0][k], 0.0, 0.0, 0.0),
+                place: Vec4::new(2000.0, 1.0, 1.0, 0.0),
+                extent: Vec4::ONE,
+                origin: Vec4::ZERO,
+                haze: Vec4::new(0.6, 0.7, 0.8, 100_000.0),
+                order: (k + 1) as f32 * 1.0e6,
+            });
+            commands.spawn((what, Mesh3d(cube.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
         }
+        // A bolt of lightning: a jagged ribbon of light, shown for a blink where it strikes
+        let mut positions = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let mut walk = |from: Vec3, to: Vec3, width: f32, seed: u32| {
+            let n = 26;
+            let mut last = from;
+            for i in 1..=n {
+                let h = |q: u32| { let mut v = ((seed * 131 + i as u32) * 97 + q).wrapping_mul(0x9E37_79B9); v ^= v >> 15; v = v.wrapping_mul(0x2C1B_3C6D); (v >> 8) as f32 / (1u32 << 24) as f32 };
+                let f = i as f32 / n as f32;
+                let wander = (to - from).length() * 0.045;
+                let next = if i == n { to } else { from.lerp(to, f) + Vec3::new((h(1) - 0.5) * wander, 0.0, (h(2) - 0.5) * wander) + (last - from.lerp(to, f - 1.0 / n as f32)) * 0.7 };
+                let w = width * (1.0 - 0.5 * f);
+                let base = positions.len() as u32;
+                positions.extend([[last.x - w, last.y, last.z], [last.x + w, last.y, last.z], [next.x - w, next.y, next.z], [next.x + w, next.y, next.z], [last.x, last.y, last.z - w], [last.x, last.y, last.z + w], [next.x, next.y, next.z - w], [next.x, next.y, next.z + w]]);
+                indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 4, base + 5, base + 6, base + 5, base + 7, base + 6]);
+                last = next;
+            }
+        };
+        // (in a unit box: a kilometre tall when shown; the main stroke and two forks)
+        walk(Vec3::new(0.06, 1.0, 0.0), Vec3::ZERO, 0.0035, 1);
+        walk(Vec3::new(0.035, 0.62, 0.01), Vec3::new(0.2, 0.3, 0.08), 0.0016, 2);
+        walk(Vec3::new(0.02, 0.38, 0.0), Vec3::new(-0.12, 0.16, -0.05), 0.0013, 3);
         let count = positions.len();
         let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
@@ -2060,117 +2222,292 @@ fn weather(
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; count]);
         mesh.insert_indices(bevy::mesh::Indices::U32(indices));
         commands.spawn((
-            Rain,
+            Bolt,
             Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgba(0.75, 0.8, 0.85, 0.3), unlit: true, alpha_mode: AlphaMode::Blend, cull_mode: None, double_sided: true, ..default() })),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::WHITE,
+                emissive: LinearRgba::rgb(60.0, 70.0, 110.0),
+                unlit: true,
+                cull_mode: None,
+                double_sided: true,
+                fog_enabled: false,
+                alpha_mode: AlphaMode::Blend,
+                depth_bias: 6.0e6,
+                ..default()
+            })),
             Transform::IDENTITY,
             Visibility::Hidden,
             bevy::light::NotShadowCaster,
+            bevy::camera::visibility::NoFrustumCulling,
         ));
-        // Murk: the distance fog above does not reach the sea or the sky, so in rain, cloud
-        // and night three shells round the camera close the world in, each thicker than the last
-        let shell = meshes.add(Sphere::new(1.0).mesh().ico(4).unwrap());
-        for k in 0..3 {
-            commands.spawn((
-                Murk(k),
-                Mesh3d(shell.clone()),
-                // (the outermost is opaque: the sky is drawn wherever nothing wrote depth, over
-                // anything blended)
-                MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::BLACK, unlit: true, alpha_mode: if k == 2 { AlphaMode::Opaque } else { AlphaMode::Blend }, cull_mode: None, double_sided: true, fog_enabled: false, ..default() })),
-                Transform::IDENTITY,
-                Visibility::Hidden,
-                bevy::light::NotShadowCaster,
-            ));
-        }
-        // The tower of cloud that marks the high island: heaped cumulus, kilometres tall
-        let puff = meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap());
-        let white = materials.add(StandardMaterial { base_color: Color::srgb(0.96, 0.96, 0.97), perceptual_roughness: 1.0, reflectance: 0.0, fog_enabled: false, ..default() });
-        let tower = commands.spawn((Tower, Transform::IDENTITY, Visibility::Hidden)).id();
-        // (turrets of small puffs heaped on one another: a few large balls read as balls)
-        for n in 0..420u32 {
-            let h = |q: u32| { let mut v = (n * 131 + q).wrapping_mul(0x9E37_79B9); v ^= v >> 15; v = v.wrapping_mul(0x2C1B_3C6D); (v >> 8) as f32 / (1u32 << 24) as f32 };
-            let turret = n % 16;
-            let ht = |q: u32| { let mut v = (turret * 977 + q).wrapping_mul(0x9E37_79B9); v ^= v >> 15; v = v.wrapping_mul(0x2C1B_3C6D); (v >> 8) as f32 / (1u32 << 24) as f32 };
-            // (each turret its own place and height; the tallest in the middle, spreading
-            // into an anvil at the top)
-            let a = ht(1) * std::f32::consts::TAU;
-            let out = 4200.0 * ht(2).sqrt();
-            let tall = 3200.0 + 5200.0 * (1.0 - out / 4200.0) * (0.6 + 0.4 * ht(3));
-            let level = h(1).powf(0.8);
-            let width = 900.0 + 1300.0 * (1.0 - level) + 2600.0 * ((level - 0.85).max(0.0) / 0.15) * (1.0 - out / 4200.0);
-            let b = h(2) * std::f32::consts::TAU;
-            let r = width * h(3).sqrt();
-            let size = 480.0 + 520.0 * h(4);
-            commands.spawn((
-                ChildOf(tower),
-                Mesh3d(puff.clone()),
-                MeshMaterial3d(white.clone()),
-                Transform::from_xyz(a.cos() * out + b.cos() * r, 1500.0 + level * tall, a.sin() * out + b.sin() * r).with_scale(Vec3::new(size, size * 0.8, size)),
-                bevy::light::NotShadowCaster,
-            ));
-        }
-        // The cloud's floor, seen from above
-        commands.spawn((
-            CloudFloor,
-            Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(90_000.0)).mesh())),
-            MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.93, 0.94, 0.96), perceptual_roughness: 1.0, reflectance: 0.0, cull_mode: None, double_sided: true, ..default() })),
-            Transform::IDENTITY,
-            Visibility::Hidden,
-            bevy::light::NotShadowCaster,
-        ));
-        // The squall: a wall of rain from the sea to the cloud, a white line at its foot
-        let wall = commands
-            .spawn((
-                SquallWall,
-                Mesh3d(meshes.add(Plane3d::new(Vec3::Z, Vec2::new(40_000.0, 2600.0)).mesh())),
-                MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.045, 0.055, 0.07), unlit: true, cull_mode: None, double_sided: true, fog_enabled: false, ..default() })),
-                Transform::IDENTITY,
-                Visibility::Hidden,
-                bevy::light::NotShadowCaster,
-            ))
-            .id();
-        commands.spawn((
-            ChildOf(wall),
-            Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::new(40_000.0, 60.0)).mesh())),
-            MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.92, 0.93), unlit: true, ..default() })),
-            Transform::from_xyz(0.0, -2598.0, 70.0),
-            bevy::light::NotShadowCaster,
-        ));
-    }
-    for (shell, mut t, mut visible, material) in &mut murk {
-        let closed = sky.visibility < 20_000.0;
-        *visible = if closed { Visibility::Inherited } else { Visibility::Hidden };
-        if !closed {
-            continue;
-        }
-        let (reach, alpha) = [(0.45, 0.4), (0.75, 0.6), (1.05, 0.985)][shell.0];
-        t.translation = eye.translation;
-        t.scale = Vec3::splat(sky.visibility * reach);
-        if let Some(mut m) = materials.get_mut(&material.0) {
-            m.base_color = Color::srgba(colour.x, colour.y, colour.z, alpha);
-        }
     }
     let now_s = time.elapsed_secs();
-    for (_, mut t, mut visible, rain, tower, floor, wall) in &mut extras {
-        if rain.is_some() {
-            *visible = if sky.rain > 0.05 { Visibility::Inherited } else { Visibility::Hidden };
-            t.translation = eye.translation + Vec3::new(0.0, 8.0 - (now_s * 17.0) % 16.0, 0.0);
-            t.rotation = Quat::from_rotation_y(0.4);
-        } else if tower.is_some() {
-            *visible = if sky.tower { Visibility::Inherited } else { Visibility::Hidden };
-            if let Some(p) = j.places.as_ref() {
-                t.translation = origin.render(p.tahiti_top.with_y(0.0));
+    let eye_map = origin.map(eye.translation);
+    // What is there eases in and out
+    let ease = |now: &mut f32, on: bool| {
+        *now = (*now + if on { dt / 3.0 } else { -dt / 2.0 }).clamp(0.0, 1.0);
+        *now
+    };
+    let tower_on = ease(&mut shown[0], sky.tower);
+    let squall_on = ease(&mut shown[1], sky.wall.is_some());
+    let sea_on = ease(&mut shown[2], sky.floor.is_some());
+    // (close weather is the same all the way up; fair-weather haze lies low over the sea)
+    let closed = 1.0 - ((sky.visibility - 600.0) / 4400.0).clamp(0.0, 1.0);
+    let scale_height = 1800.0 + 100_000.0 * closed * closed;
+    let haze = colour.extend(sky.visibility);
+    let map_origin = Vec4::new(origin.offset.x, origin.offset.y, 0.0, 0.0);
+    let tower_at = j.places.as_ref().map_or(Vec3::ZERO, |p| p.tahiti_top);
+    for (what, mut t, mut visible, material) in &mut skies {
+        // (`WEATHER_OFF=bits`, to tell one from another: 1 the veil, 2 the tower, 4 the squall,
+        // 8 the sea of cloud)
+        if env_or("WEATHER_OFF", 0u32) & (1 << (*what as u32)) != 0 {
+            *visible = Visibility::Hidden;
+            continue;
+        }
+        let Some(mut m) = weathers.get_mut(&material.0) else { continue };
+        m.origin = map_origin;
+        m.haze = haze;
+        m.kind.z = flash;
+        match what {
+            Weather::Veil => {
+                *visible = Visibility::Inherited;
+                m.kind.y = 1.0;
+                m.place = Vec4::new(scale_height, sky.rain, 0.0, 0.0);
+                m.extent = Vec4::new(sky.dark, 0.0, 0.0, 0.0);
+                t.translation = eye.translation;
+                t.scale = Vec3::splat(20_000.0);
             }
-        } else if floor.is_some() {
-            let show = sky.floor.is_some_and(|y| origin.map(eye.translation).y > y - 60.0);
-            *visible = if show { Visibility::Inherited } else { Visibility::Hidden };
-            t.translation = Vec3::new(eye.translation.x, sky.floor.unwrap_or(0.0), eye.translation.z);
-        } else if wall.is_some() {
-            *visible = if sky.wall.is_some() { Visibility::Inherited } else { Visibility::Hidden };
-            if let Some((at, dir)) = sky.wall {
-                t.translation = origin.render(Vec3::new(eye.translation.x + origin.offset.x, 2600.0, at.y));
-                t.rotation = Quat::from_rotation_y(if dir.y > 0.0 { 0.0 } else { std::f32::consts::PI });
-                let _ = at;
+            Weather::Tower => {
+                *visible = if tower_on > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
+                // (its base at the cumulus layer's, its anvil where the high wind shears it)
+                let (base, top, radius) = (sky.cloud_base.max(900.0) + 150.0, 10_000.0, 6800.0);
+                let lean = Vec2::new(-5200.0, 2600.0);
+                m.kind.y = tower_on;
+                m.place = Vec4::new(tower_at.x, tower_at.z, base, top);
+                m.extent = Vec4::new(radius, lean.x, lean.y, 0.0);
+                let reach = radius * 2.6;
+                t.translation = origin.render(Vec3::new(tower_at.x + lean.x * 0.5, (base + top) * 0.5, tower_at.z + lean.y * 0.5));
+                t.scale = Vec3::new(reach, (top - base) * 0.5, reach);
+            }
+            Weather::Squall => {
+                *visible = if squall_on > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
+                if let Some((at, dir)) = sky.wall {
+                    let (top, depth, half) = (3400.0, 14_000.0, 60_000.0);
+                    // (its length kept abreast of the eye)
+                    let side = Vec2::new(-dir.y, dir.x);
+                    let foot = at + side * (eye_map.xz() - at).dot(side);
+                    m.kind.y = squall_on;
+                    m.place = Vec4::new(foot.x, foot.y, dir.x, dir.y);
+                    m.extent = Vec4::new(top, depth, half, 0.0);
+                    let centre = foot + dir * (1900.0 - depth) * 0.5;
+                    t.translation = origin.render(Vec3::new(centre.x, top * 0.5, centre.y));
+                    t.rotation = Quat::from_mat3(&Mat3::from_cols(Vec3::new(dir.y, 0.0, -dir.x), Vec3::Y, Vec3::new(dir.x, 0.0, dir.y)));
+                    t.scale = Vec3::new(half, top * 0.5, (1900.0 + depth) * 0.5);
+                }
+            }
+            Weather::CloudSea => {
+                let top = sky.floor.unwrap_or(1500.0);
+                let above = eye_map.y > top - 420.0;
+                *visible = if sea_on > 0.0 && above { Visibility::Inherited } else { Visibility::Hidden };
+                m.kind.y = sea_on;
+                m.place = Vec4::new(top, 330.0, 0.0, 0.0);
+                t.translation = eye.translation;
+                t.scale = Vec3::splat(15_000.0);
+            }
+        }
+    }
+    // The bolt: where the flash struck, for as long as the flash
+    if j.strikes != struck.1 {
+        struck.1 = j.strikes;
+        // (ahead and to one side, a different place each time)
+        let turn = (now_s * 7.31).sin() * 0.9;
+        let ahead = (Quat::from_rotation_y(turn) * *eye.forward()).with_y(0.0).normalize_or(Vec3::X);
+        struck.0 = (eye.translation + ahead * (sky.visibility * 0.8).clamp(300.0, 6000.0)).with_y(origin.render(Vec3::ZERO).y);
+    }
+    for (mut t, mut visible) in &mut bolts {
+        // (it flickers: two return strokes in the quarter second it lasts)
+        let lit = j.lightning > 0.45 && (j.lightning * 9.0).fract() > 0.25;
+        *visible = if lit { Visibility::Inherited } else { Visibility::Hidden };
+        t.translation = struck.0;
+        let tall = (sky.visibility * 2.2).clamp(900.0, 3200.0);
+        t.scale = Vec3::splat(tall);
+    }
+}
+
+/// The rain's sound and the thunder's (`sounds::Storm`), set by [`rain`].
+#[derive(Resource)]
+struct StormSound {
+    rain: crate::sounds::Shared,
+    thunder: crate::sounds::Shared,
+    claps: f32,
+}
+
+fn storm_sound(mut commands: Commands, mut storms: ResMut<Assets<crate::sounds::Storm>>) {
+    let rain = crate::sounds::Shared::new(0.0);
+    let thunder = crate::sounds::Shared::new(0.0);
+    commands.spawn((AudioPlayer(storms.add(crate::sounds::Storm { rain: rain.clone(), thunder: thunder.clone() })), PlaybackSettings::LOOP));
+    commands.insert_resource(StormSound { rain, thunder, claps: 0.0 });
+}
+
+/// The rain, every drop a particle moved on the GPU (`trade_wind_rain.wesl`).
+#[derive(Asset, TypePath, bevy::render::render_resource::AsBindGroup, Clone)]
+pub struct RainMaterial {
+    /// How hard it rains (0 to 1), the sea's height as drawn, seconds a drop is seen for.
+    #[uniform(0)]
+    params: Vec4,
+    /// The wind (x, z) and how hard its gusts sweep the rain about (w).
+    #[uniform(1)]
+    wind: Vec4,
+    #[uniform(2)]
+    eye_velocity: Vec4,
+    /// The light a drop gives back, and how much it hides.
+    #[uniform(3)]
+    glow: Vec4,
+}
+
+impl Material for RainMaterial {
+    fn vertex_shader() -> bevy::shader::ShaderRef {
+        "shaders/trade_wind_rain.wesl".into()
+    }
+    fn fragment_shader() -> bevy::shader::ShaderRef {
+        "shaders/trade_wind_rain.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+    // (drawn after the veil, which would hide it with what is behind it)
+    fn depth_bias(&self) -> f32 {
+        5.0e6
+    }
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+/// How many drops fall at the rain's heaviest.
+const RAIN_DROPS: usize = 11000;
+
+/// The rain: its drops' mesh made once, then its weather kept current; splashes where it
+/// meets the sea near the eye; and its sound and the thunder's.
+fn rain(
+    mut commands: Commands,
+    time: Res<Time>,
+    j: Res<Journey>,
+    origin: Res<MapOrigin>,
+    cameras: Query<&Transform, With<Camera3d>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut rains: ResMut<Assets<RainMaterial>>,
+    mut entities: Query<(&mut Visibility, &mut Transform, &MeshMaterial3d<RainMaterial>), (With<Rain>, Without<Camera3d>)>,
+    trail: Option<Res<super::TrailAssets>>,
+    mut state: Local<(bool, Vec3, u32, f32)>,
+    mut sound: ResMut<StormSound>,
+    settings: Res<super::GameSettings>,
+    flight: Res<Flight>,
+) {
+    let Ok(eye) = cameras.single() else {
+        return;
+    };
+    // Heard: the rain by how hard it falls, a clap for each flash (nearer in thicker weather)
+    let on = if flight.active == Some(Mode::Journey) { settings.sfx_level as f32 / 10.0 } else { 0.0 };
+    sound.rain.set(j.sky_now.rain.clamp(0.0, 1.0) * on);
+    if j.strikes as f32 != sound.claps && on > 0.0 {
+        sound.claps = j.strikes as f32;
+        let near = (1.0 - (j.sky_now.visibility / 4000.0).min(0.7)) * on.min(0.99);
+        sound.thunder.set(sound.claps + near.clamp(0.05, 0.99));
+    }
+    let dt = time.delta_secs().min(0.05);
+    let (made, last_eye, seed, carry) = &mut *state;
+    if !*made {
+        *made = true;
+        // Each drop a spindle of six points: its head, a ring of four a third of the way
+        // back, its tail. All six carry the drop's place in its box (the position), its size
+        // and fall (the first texture coordinates) and which point of it they are (the second)
+        let mut rng = 0x51ED_270Bu32;
+        let mut rand = move || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            (rng >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (mut positions, mut sizes, mut parts, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for n in 0..RAIN_DROPS as u32 {
+            let place = [rand(), rand(), rand()];
+            // (2 to 5 mm across, drawn a little over life size; the big ones fall faster)
+            let size = 0.0035 + 0.0055 * rand().powi(2);
+            let fall = 6.0 + 4.0 * (size - 0.0035) / 0.0055 + rand();
+            for part in [[0.0, 0.0], [0.3, 0.0], [0.3, 0.25], [0.3, 0.5], [0.3, 0.75], [1.0, 0.0]] {
+                positions.push(place);
+                sizes.push([size * 100.0, fall / 12.0]);
+                parts.push(part);
+            }
+            let b = n * 6;
+            for k in 0..4 {
+                let (r0, r1) = (b + 1 + k, b + 1 + (k + 1) % 4);
+                indices.extend([b, r1, r0, b + 5, r0, r1]);
+            }
+        }
+        let count = positions.len();
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, sizes);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, parts);
+        mesh.insert_indices(bevy::mesh::Indices::U32(indices));
+        let material = rains.add(RainMaterial { params: Vec4::new(0.0, 0.0, 0.02, 0.0), wind: Vec4::ZERO, eye_velocity: Vec4::ZERO, glow: Vec4::ONE });
+        commands.spawn((Rain, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
+        *last_eye = eye.translation;
+    }
+    let heavy = j.sky_now.rain.clamp(0.0, 1.0);
+    let falling = heavy > 0.03;
+    // (how the eye moved: a drop is drawn out along its path as the eye sees it)
+    let eye_velocity = if dt > 0.0 { ((eye.translation - *last_eye) / dt).clamp_length_max(70.0) } else { Vec3::ZERO };
+    *last_eye = eye.translation;
+    let sea = origin.render(Vec3::ZERO).y;
+    let flash = j.lightning * j.lightning;
+    for (mut visible, mut t, material) in &mut entities {
+        *visible = if falling { Visibility::Inherited } else { Visibility::Hidden };
+        // (kept by the eye, so it is sorted with what is near)
+        t.translation = eye.translation;
+        if falling && let Some(mut m) = rains.get_mut(&material.0) {
+            let wind = j.env.wind_to * j.env.wind_speed * 0.55;
+            m.params = Vec4::new(heavy, sea + 0.05, 0.016, 0.0);
+            m.wind = Vec4::new(wind.x, 0.0, wind.y, 1.2 + 0.35 * j.env.gusts);
+            m.eye_velocity = eye_velocity.extend(0.0);
+            // A little lighter than the murk they fall through, or they are not seen at
+            // all; lightning shows every drop for an instant
+            // (not much lighter: a thin bright line gets a dark rim from the sharpening that
+            // follows)
+            let glow = (j.veil + Vec3::new(0.6, 0.7, 1.0) * flash * 0.9) * 2.2 + Vec3::splat(0.03);
+            m.glow = glow.extend(0.5);
+        }
+    }
+    // Where it meets the sea near the eye: small crowns of spray
+    if falling
+        && eye.translation.y - sea < 30.0
+        && let Some(trail) = trail.as_ref()
+    {
+        let mut rand = || {
+            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (*seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        *carry += dt * 140.0 * heavy;
+        while *carry > 1.0 {
+            *carry -= 1.0;
+            let (a, r) = (rand() * std::f32::consts::TAU, 13.0 * rand().sqrt());
+            let at = Vec3::new(eye.translation.x + a.cos() * r, sea + 0.08, eye.translation.z + a.sin() * r);
+            for _ in 0..2 {
+                let size = 0.008 + 0.012 * rand();
+                commands.spawn((
+                    super::TrailBit { age: 0.0, life: 0.22 + 0.2 * rand(), velocity: Vec3::new((rand() - 0.5) * 1.4, 0.9 + 1.3 * rand(), (rand() - 0.5) * 1.4), spray: true, size },
+                    Mesh3d(trail.drop.clone()),
+                    MeshMaterial3d(trail.drop_fade[3].clone()),
+                    Transform::from_translation(at).with_scale(Vec3::splat(size)),
+                    bevy::light::NotShadowCaster,
+                ));
             }
         }
     }

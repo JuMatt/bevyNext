@@ -415,7 +415,8 @@ fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<V
                             // Low plants: thick on the banks, thinning over 50 m into the
                             // jungle's floor, in clumps; small at the water, the broad-leaved
                             // ones waist-high further in, under the trees
-                            if (0.25..50.0).contains(&edge) && sand < 0.4 {
+                            // (in a glade only at the water's edge: its ground is grass)
+                            if (0.25..50.0).contains(&edge) && sand < 0.4 && (edge < 4.0 || dem.glade(x, z) > 0.5) {
                                 let clump = 0.3 + 1.4 * smoothstep(0.3, 0.75, noise(x, z, 7.0, 3));
                                 let inland = smoothstep(4.0, 20.0, edge);
                                 let density = (1.1 * (1.0 - smoothstep(3.0, 16.0, edge)) + 0.3 * (1.0 - smoothstep(30.0, 50.0, edge))) * clump;

@@ -113,6 +113,10 @@ struct CameraCue {
     reveal: Option<(Vec3, f32)>,
     /// The camera held at a place of its own (the epilogue): position and what it looks at.
     fixed: Option<(Vec3, Vec3)>,
+    /// The fixed camera is there at once and does not ease to its place (a test camera on
+    /// something that moves), with this field of view in degrees if not zero.
+    snap: bool,
+    fov: f32,
 }
 
 #[derive(Resource)]
@@ -2647,10 +2651,11 @@ fn chase_camera(
     // The epilogue's camera stands where it is put
     if let Some((eye, target)) = cue.fixed.filter(|_| journey) {
         let look = Transform::from_translation(eye).looking_at(target, Vec3::Y);
-        c.translation = c.translation.lerp(eye, 1.0 - (-3.0 * dt).exp());
-        c.rotation = c.rotation.slerp(look.rotation, 1.0 - (-3.0 * dt).exp());
+        let k = if cue.snap { 1.0 } else { 1.0 - (-3.0 * dt).exp() };
+        c.translation = c.translation.lerp(eye, k);
+        c.rotation = c.rotation.slerp(look.rotation, k);
         if let Projection::Perspective(p) = projection.as_mut() {
-            p.fov = 50.0_f32.to_radians();
+            p.fov = if cue.fov > 0.0 { cue.fov } else { 50.0 }.to_radians();
         }
         return;
     }

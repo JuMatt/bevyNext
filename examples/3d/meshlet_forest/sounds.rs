@@ -114,6 +114,90 @@ impl Decodable for Wind {
     }
 }
 
+// ---- Storm ----
+
+/// The journey's weather: rain on the sea (`rain` 0 to 1, its level) and thunder (a clap each
+/// time `thunder` changes; the nearer its value to 1, the nearer the strike).
+#[derive(Asset, TypePath, Clone)]
+pub struct Storm {
+    pub rain: Shared,
+    pub thunder: Shared,
+}
+
+pub struct StormDecoder {
+    storm: Storm,
+    noise: Noise,
+    level: f32,
+    /// The rain's hiss (a band of noise) and the patter of the nearer drops.
+    band: [f32; 2],
+    patter: f32,
+    /// The thunder under way: samples since the flash, how near, and its rumble's filter.
+    heard: f32,
+    clap: u32,
+    near: f32,
+    rumble: [f32; 3],
+    swell: f32,
+    swell_target: f32,
+}
+
+impl Iterator for StormDecoder {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        self.level += (self.storm.rain.get() - self.level) * 0.00005;
+        let white = self.noise.next();
+        // Rain: hiss between about 1 and 6 kHz, and single drops close by
+        self.band[0] += (white - self.band[0]) * 0.55;
+        self.band[1] += (self.band[0] - self.band[1]) * 0.12;
+        let hiss = self.band[0] - self.band[1];
+        if self.noise.next() > 1.0 - 0.0016 * self.level {
+            self.patter = 0.5 + 0.5 * self.noise.next().abs();
+        }
+        self.patter *= 0.9975;
+        let rain = (hiss * 0.5 + white * self.patter * 0.12) * self.level * 0.34;
+        // Thunder: a moment after the flash, a crack if it was near, then a rumble that
+        // rolls and dies over some seconds
+        let now = self.storm.thunder.get();
+        if now != self.heard {
+            self.heard = now;
+            self.near = now.fract().max(0.2);
+            self.clap = 1;
+        }
+        let mut thunder = 0.0;
+        if self.clap > 0 {
+            self.clap += 1;
+            let t = self.clap as f32 / RATE as f32 - (1.1 - self.near) * 1.6;
+            if t > 0.0 {
+                if self.clap % (RATE / 9) == 0 {
+                    self.swell_target = 0.35 + 0.65 * self.noise.next().abs();
+                }
+                self.swell += (self.swell_target - self.swell) * 0.0004;
+                let crack = (-t * 9.0).exp() * self.near * self.near;
+                let roll = (1.0 - (-t * 6.0).exp()) * (-t * 0.75).exp() * self.swell;
+                let cutoff = 60.0 + 900.0 * crack + 140.0 * self.swell;
+                let k = 1.0 - (-std::f32::consts::TAU * cutoff / RATE as f32).exp();
+                let mut x = self.noise.next();
+                for l in &mut self.rumble {
+                    *l += (x - *l) * k;
+                    x = *l;
+                }
+                thunder = x * (crack * 2.5 + roll * 5.0) * (0.45 + 0.55 * self.near);
+                if t > 9.0 {
+                    self.clap = 0;
+                }
+            }
+        }
+        Some((rain + thunder).clamp(-1.0, 1.0))
+    }
+}
+mono_source!(StormDecoder);
+
+impl Decodable for Storm {
+    type Decoder = StormDecoder;
+    fn decoder(&self) -> StormDecoder {
+        StormDecoder { storm: self.clone(), noise: Noise(0x9E37_79B9), level: 0.0, band: [0.0; 2], patter: 0.0, heard: self.thunder.get(), clap: 0, near: 0.0, rumble: [0.0; 3], swell: 0.5, swell_target: 0.5 }
+    }
+}
+
 // ---- Music ----
 
 /// The background tune: plucked ukulele chords, a soft bass and a sparse pentatonic melody,

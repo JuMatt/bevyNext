@@ -7,7 +7,7 @@
 //! All positions are map coordinates; each system writes the render transform from them.
 
 use super::journey_air::Thermal;
-use super::{Bird, Controls, GameSettings, Perch, PerchSpot, PerchSpots, Sounds, TrailAssets};
+use super::{Bird, Controls, GameSettings, Perch, PerchSpot, PerchSpots, Sounds, TrailAssets, TrailBit};
 use crate::origin::MapOrigin;
 use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
@@ -284,6 +284,35 @@ pub struct Creature {
     pub tag: u32,
     pub scale: f32,
     pub yaw: f32,
+    /// How hard it is working, 0 (gliding) to 1 (beating to climb or catch up): what its
+    /// wings show.
+    pub effort: f32,
+}
+
+/// A bird drawn with the player's own model (the flock is her kind): its bones, found once
+/// its scene is in, and where its wings are in their beat. Moved by [`rigs`].
+#[derive(Component, Default)]
+pub struct Rig {
+    found: bool,
+    /// Shoulder and hand of each wing, the tail's base, the streamer's base and middle: each
+    /// with its rest rotation and its parent's rotation in the model.
+    bones: [Option<(Entity, Quat, Quat)>; 7],
+    model: Option<Entity>,
+    phase: f32,
+    flapping: f32,
+    fold: f32,
+    bank: f32,
+    wave: f32,
+    last: Vec3,
+}
+
+/// The parts of a sea animal's model that move (`<name>_fluke` or `_tail`, `_fin_l`, `_fin_r`),
+/// with their rest rotations. Moved by [`limbs`].
+#[derive(Component, Default)]
+pub struct Limbs {
+    found: bool,
+    tail: Option<(Entity, Quat)>,
+    fins: [Option<(Entity, Quat)>; 2],
 }
 
 /// The wings of a bird model (`<name>_wing_l`, `<name>_wing_r`), beaten by [`wings`].
@@ -318,6 +347,11 @@ pub struct CanoeParts {
     heads: Vec<(Entity, Quat)>,
     arm: Option<(Entity, Quat)>,
     steer: Option<(Entity, Quat)>,
+    /// Each of the crew, whole: they keep their balance as the hull rolls.
+    people: Vec<(Entity, Quat)>,
+    /// Seconds towards the next patch of foam in the wake.
+    wake: f32,
+    seed: u32,
 }
 
 #[derive(Resource)]
@@ -361,9 +395,12 @@ pub fn setup_life(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut 
             ..default()
         }),
         ray: meshes.add(ray),
+        // (the sea is drawn opaque: what swims under it is drawn on it, dim and soft, as it
+        // is seen through a metre of water)
         ray_skin: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.025, 0.03, 0.035),
-            perceptual_roughness: 0.6,
+            base_color: Color::srgba(0.02, 0.035, 0.045, 0.62),
+            perceptual_roughness: 0.5,
+            alpha_mode: AlphaMode::Blend,
             double_sided: true,
             cull_mode: None,
             ..default()
@@ -414,8 +451,10 @@ pub fn canoe(
     names: Query<&Name>,
     mut parts: Query<(&mut Transform, &GlobalTransform), (Without<Bird>, Without<CanoeParts>)>,
     mut shown: Query<&mut Visibility, (Without<CanoeParts>, Without<Bird>)>,
+    trail: Option<Res<TrailAssets>>,
 ) {
-    let dt = time.delta_secs().min(0.05) * (1.0 + life.hurry);
+    let real = time.delta_secs().min(0.05);
+    let dt = real * (1.0 + life.hurry);
     let now = time.elapsed_secs();
     let bird = birds.single().map_or(Vec3::ZERO, |t| origin.map(t.translation));
     let c = &mut life.canoe;
@@ -441,7 +480,14 @@ pub fn canoe(
             // not lead, and it is never more than a minute's flight behind
             let lead = c.progress_of(bird.xz());
             let gap = lead - c.along;
-            let speed = ((gap - 120.0) * 0.06).max(if gap > 40.0 { 2.5 } else { 0.0 }).min(c.top_speed);
+            let left = c.course_length() - c.along;
+            let mut speed = ((gap - 120.0) * 0.06).max(if gap > 40.0 { 2.5 } else { 0.0 });
+            // (the bird at the course's end: the canoe comes all the way up to it. It stopped
+            // its following distance short, and never arrived)
+            if lead > c.course_length() - 90.0 {
+                speed = speed.max((left * 0.25).clamp(1.2, 8.0));
+            }
+            let speed = speed.min(c.top_speed);
             let (ahead, _) = c.course_point(c.along + 30.0);
             (ahead, speed.min(c.course_length() - c.along))
         }
@@ -496,6 +542,7 @@ pub fn canoe(
                 "crew_0_arm" => found.arm = Some((e, rest)),
                 "steer" => found.steer = Some((e, rest)),
                 n if n.starts_with("crew_") && n.ends_with("_head") => found.heads.push((e, rest)),
+                n if n.strip_prefix("crew_").is_some_and(|k| k.parse::<u32>().is_ok()) => found.people.push((e, rest)),
                 _ => {}
             }
         }
@@ -503,18 +550,30 @@ pub fn canoe(
     }
     // Sails: full, the storm's scrap, or down
     let sails = [c.sails == Sails::Full, c.sails == Sails::Full, c.sails == Sails::Storm];
-    for (e, on) in found.sails.iter().zip(sails) {
-        if let Some(e) = e
-            && let Ok(mut v) = shown.get_mut(*e)
-        {
+    for (k, (e, on)) in found.sails.iter().zip(sails).enumerate() {
+        let Some(e) = e else { continue };
+        if let Ok(mut v) = shown.get_mut(*e) {
             *v = if on { Visibility::Inherited } else { Visibility::Hidden };
+        }
+        // They breathe: the belly fills and slackens with the gusts (the model's sails are
+        // set square to the hull, their belly along it), and each swings a little on its mast
+        if let Ok((mut t, _)) = parts.get_mut(*e) {
+            let gust = (now * 0.43 + k as f32 * 1.9).sin() * 0.6 + (now * 1.13 + k as f32 * 0.7).sin() * 0.4;
+            let fill = if c.beached.is_some() { 0.0 } else { 1.0 };
+            let flutter = if k == 2 { 0.1 * (now * 7.0).sin() } else { 0.0 };
+            t.scale = Vec3::new(1.0, 1.0, 1.0 + (0.1 * gust + flutter) * fill);
+            t.rotation = Quat::from_rotation_y((0.035 * (now * 0.31 + k as f32 * 2.3).sin() + 0.5 * flutter * 0.2) * fill);
         }
     }
     // Heads turn to the bird when it is close or has called; the navigator's arm goes up
     let near = bird.distance(at) < 45.0 || c.attention > 0.0;
-    for (e, rest) in &found.heads {
+    for (i, (e, rest)) in found.heads.iter().enumerate() {
         if let Ok((mut t, global)) = parts.get_mut(*e) {
-            let mut wanted = *rest;
+            // (left alone they look about them: the sea, the sail, one another)
+            let i = i as f32;
+            let glance = 0.32 * (now * 0.21 + i * 1.7).sin() + 0.2 * (now * 0.53 + i * 2.9).sin();
+            let nod = 0.07 * (now * 0.31 + i).sin() - 0.03;
+            let mut wanted = *rest * Quat::from_rotation_y(glance) * Quat::from_rotation_x(nod);
             if near {
                 // (in the space the head rests in: each of the crew sits facing their own way)
                 let to = (origin.render(bird) - global.translation()).normalize_or(Vec3::Y);
@@ -524,7 +583,16 @@ pub fn canoe(
                 let pitch = local.y.clamp(-0.3, 0.75).asin();
                 wanted = *rest * Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
             }
-            t.rotation = t.rotation.slerp(wanted, 1.0 - (-4.0 * dt).exp());
+            t.rotation = t.rotation.slerp(wanted, 1.0 - (-4.0 * real).exp());
+        }
+    }
+    // Their bodies lean against the hull's roll and pitch, each a little in their own time
+    for (i, (e, rest)) in found.people.iter().enumerate() {
+        if let Ok((mut t, _)) = parts.get_mut(*e) {
+            let i = i as f32;
+            let own_roll = 0.014 * (now * 0.8 + i * 2.1).sin() * swell;
+            let own_pitch = 0.012 * (now * 0.63 + i * 1.3).sin() * swell;
+            t.rotation = Quat::from_rotation_x(-0.7 * pitch + own_pitch) * Quat::from_rotation_z(-0.7 * roll + own_roll) * *rest;
         }
     }
     if let Some((e, rest)) = found.arm
@@ -532,13 +600,63 @@ pub fn canoe(
     {
         let up = if c.attention > 0.0 { 1.0 } else { 0.0 };
         // (raised forward and up, towards the bird)
-        let wanted = rest * Quat::from_rotation_x(2.4 * up);
-        t.rotation = t.rotation.slerp(wanted, 1.0 - (-3.0 * dt).exp());
+        let wanted = rest * Quat::from_rotation_x(2.4 * up + 0.06 * (now * 0.9).sin() * up);
+        t.rotation = t.rotation.slerp(wanted, 1.0 - (-3.0 * real).exp());
     }
     if let Some((e, rest)) = found.steer
         && let Ok((mut t, _)) = parts.get_mut(e)
     {
-        t.rotation = rest * Quat::from_rotation_y(0.12 * (now * 0.6).sin());
+        t.rotation = rest * Quat::from_rotation_y(0.12 * (now * 0.6).sin() + 0.05 * (now * 1.7).sin() * (c.speed / 8.0).min(1.0));
+    }
+    // Under way: foam along both hulls, spreading astern, and spray off the bows as they
+    // come down on a swell
+    if let Some(trail) = trail.as_ref()
+        && c.beached.is_none()
+        && c.speed > 1.2
+    {
+        let strength = ((c.speed - 1.2) / 6.0).clamp(0.0, 1.0);
+        found.wake += real;
+        let heading3 = Vec3::new(c.heading.x, 0.0, c.heading.y);
+        let side = heading3.cross(Vec3::Y);
+        let rand = |seed: &mut u32| {
+            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (*seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut seed = found.seed;
+        while found.wake > 0.09 {
+            found.wake -= 0.09;
+            for hull_side in [-1.0f32, 1.0] {
+                // (the stems part the water; the foam slides down each hull's flanks)
+                for flank in [-1.0f32, 1.0] {
+                    // (ragged: patches of different sizes, some further out, none lasting long)
+                    let from = at.with_y(0.07) + heading3 * (6.0 + 3.0 * rand(&mut seed)) + side * (hull_side * 1.62 + flank * (0.35 + 0.5 * rand(&mut seed)));
+                    let size = (0.25 + 0.35 * strength) * (0.5 + 1.2 * rand(&mut seed));
+                    commands.spawn((
+                        TrailBit { age: 0.0, life: (1.6 + 2.2 * strength) * (0.6 + 0.8 * rand(&mut seed)), velocity: Vec3::ZERO, spray: false, size },
+                        Mesh3d(trail.foam.clone()),
+                        MeshMaterial3d(trail.foam_fade[3].clone()),
+                        Transform::from_translation(origin.render(from)).looking_to(Quat::from_rotation_y(flank * -0.35 + (rand(&mut seed) - 0.5) * 0.5) * heading3, Vec3::Y).with_scale(super::foam_scale(size, 0.0)),
+                        bevy::light::NotShadowCaster,
+                    ));
+                }
+                // Spray: more as the bows drop
+                let plunge = (-(now * 0.9 + 1.3 + c.at.x * 0.02).cos()).max(0.0);
+                let drops = (strength * (1.0 + 5.0 * plunge)) as usize;
+                for _ in 0..drops {
+                    let lateral = (rand(&mut seed) - 0.5) * 2.0;
+                    let velocity = heading3 * c.speed * (0.3 + 0.5 * rand(&mut seed)) + side * lateral * 2.2 + Vec3::Y * (1.2 + 2.6 * rand(&mut seed));
+                    let size = 0.025 + 0.04 * rand(&mut seed);
+                    commands.spawn((
+                        TrailBit { age: 0.0, life: 0.6 + 0.6 * rand(&mut seed), velocity, spray: true, size },
+                        Mesh3d(trail.drop.clone()),
+                        MeshMaterial3d(trail.drop_fade[0].clone()),
+                        Transform::from_translation(origin.render(at.with_y(0.25) + heading3 * 8.9 + side * (hull_side * 1.62 + lateral * 0.3))).with_scale(Vec3::splat(size)),
+                        bevy::light::NotShadowCaster,
+                    ));
+                }
+            }
+        }
+        found.seed = seed;
     }
     // The perches: from the model's own markers, or where a canoe of its size has them
     let fallback = [Vec3::new(0.0, 9.79, -2.6), Vec3::new(-2.2, 10.27, -3.33), Vec3::new(2.2, 10.27, -3.33), Vec3::new(-1.6, 1.26, -9.55)];
@@ -558,6 +676,8 @@ pub fn spawner(
     mut life: ResMut<Life>,
     mut spots: ResMut<PerchSpots>,
     creatures: Query<(Entity, &Creature)>,
+    trail: Option<Res<TrailAssets>>,
+    origin: Res<MapOrigin>,
 ) {
     if life.clear {
         life.clear = false;
@@ -605,11 +725,15 @@ pub fn spawner(
                 tag: s.tag,
                 scale: s.scale,
                 yaw: s.yaw,
+                effort: 0.0,
             };
             let bird_wings = |rate: f32, reach: f32, glide: f32| Wings { rate, reach, glide, phase: h(5) * TAU, ..default() };
             let base = (Transform::from_scale(Vec3::splat(s.scale)), Visibility::Inherited);
             match s.kind {
-                Kind::Flock | Kind::Wild | Kind::Leaving | Kind::Rising | Kind::ForestBird => {
+                Kind::ForestBird => {
+                    commands.spawn((creature, model(&server, "tern"), base, bird_wings(4.6, 0.75, 0.45)));
+                }
+                Kind::Flock | Kind::Wild | Kind::Leaving | Kind::Rising => {
                     if s.kind == Kind::Flock {
                         creature.index = life.flock;
                         life.flock += 1;
@@ -617,7 +741,18 @@ pub fn spawner(
                     if s.kind == Kind::Wild || s.kind == Kind::Rising {
                         creature.at.y += (h(6) - 0.5) * 12.0;
                     }
-                    commands.spawn((creature, model(&server, "tern"), base, bird_wings(4.6, 0.75, 0.45)));
+                    // Her own kind: the player's model, its wings worked by `rigs`
+                    let k = super::RIGGED_SCALE;
+                    let root = commands.spawn((creature, base.0, base.1, Rig { phase: h(5) * TAU, wave: h(7) * TAU, ..default() })).id();
+                    let scene = commands
+                        .spawn((
+                            ChildOf(root),
+                            WorldAssetRoot(server.load(GltfAssetLabel::Scene(0).from_asset(super::RIGGED_BIRD))),
+                            Transform::from_translation(-super::RIGGED_CENTRE * k).with_scale(Vec3::splat(k)),
+                            Visibility::Inherited,
+                        ))
+                        .id();
+                    commands.entity(root).insert(Rig { phase: h(5) * TAU, wave: h(7) * TAU, model: Some(scene), ..default() });
                 }
                 Kind::Pile(v) => {
                     let name = ["tern", "booby", "noddy"][v as usize % 3];
@@ -633,10 +768,10 @@ pub fn spawner(
                     commands.spawn((creature, model(&server, "flying_fish"), base));
                 }
                 Kind::Dolphin(_) => {
-                    commands.spawn((creature, model(&server, "dolphin"), base));
+                    commands.spawn((creature, model(&server, "dolphin"), base, Limbs::default()));
                 }
                 Kind::Whale | Kind::Calf => {
-                    commands.spawn((creature, model(&server, "whale"), base));
+                    commands.spawn((creature, model(&server, "whale"), base, Limbs::default()));
                 }
                 Kind::Coconut => {
                     commands.spawn((creature, model(&server, "coconut"), base));
@@ -673,8 +808,35 @@ pub fn spawner(
                     }
                 }
                 Kind::Splash => {
-                    // (drawn by `creatures`, which has the splash's meshes)
-                    commands.spawn((creature, Transform::IDENTITY, Visibility::Inherited));
+                    // Spray thrown up and a patch of foam left on the water: the same drops
+                    // and foam as the bird's own wake, which age and fade by themselves
+                    let Some(trail) = trail.as_ref() else { continue };
+                    let power = s.scale;
+                    let at = origin.render(creature.at);
+                    for d in 0..(5.0 * power.sqrt()) as u32 {
+                        let hh = |k: u32| hash(serial * 53 + d * 19 + k);
+                        let a = hh(1) * TAU;
+                        let out = (0.4 + 1.6 * hh(2)) * power.sqrt();
+                        let velocity = s.vel * (0.6 + 0.6 * hh(5)) + Vec3::new(a.cos() * out, (1.5 + 3.0 * hh(3)) * power.sqrt(), a.sin() * out);
+                        let size = (0.02 + 0.045 * hh(4)) * power.sqrt().min(2.0);
+                        commands.spawn((
+                            TrailBit { age: 0.0, life: (0.5 + 0.7 * hh(6)) * power.sqrt().min(2.5), velocity, spray: true, size },
+                            Mesh3d(trail.drop.clone()),
+                            MeshMaterial3d(trail.drop_fade[0].clone()),
+                            Transform::from_translation(at + Vec3::new(a.cos(), 0.2, a.sin()) * 0.15 * power).with_scale(Vec3::splat(size)),
+                            bevy::light::NotShadowCaster,
+                        ));
+                    }
+                    if creature.at.y < 0.6 && i % 2 == 0 {
+                        let size = (0.5 + 0.5 * h(8)) * power;
+                        commands.spawn((
+                            TrailBit { age: 0.0, life: 2.5 + 1.5 * power.min(3.0), velocity: Vec3::ZERO, spray: false, size },
+                            Mesh3d(trail.foam.clone()),
+                            MeshMaterial3d(trail.foam_fade[0].clone()),
+                            Transform::from_translation(at.with_y(0.07)).with_rotation(Quat::from_rotation_y(h(9) * TAU)).with_scale(super::foam_scale(size, 0.0)),
+                            bevy::light::NotShadowCaster,
+                        ));
+                    }
                 }
                 Kind::Prop => {
                     commands.spawn((creature, model(&server, s.scene), base));
@@ -735,6 +897,153 @@ pub fn wings(
     }
 }
 
+/// Works the wings, tail and streamers of the birds drawn with the player's model, as
+/// `animate_bird` does hers: beating by how hard each is working, the hands lagging the arms,
+/// swept back in a fast glide, folded at rest; and banks each into its turns.
+pub fn rigs(
+    time: Res<Time>,
+    mut rigs: Query<(&Creature, &mut Rig)>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    parents: Query<&ChildOf>,
+    mut bones: Query<&mut Transform, Without<Creature>>,
+    skinned: Query<&MeshMaterial3d<StandardMaterial>, With<bevy::mesh::skinning::SkinnedMesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    const NAMES: [&str; 7] = ["bone_15", "bone_17", "bone_22", "bone_24", "bone_5", "bone_7", "bone_9"];
+    for (c, mut r) in &mut rigs {
+        let Some(model) = r.model else { continue };
+        if !r.found {
+            for e in children.iter_descendants(model) {
+                if let Ok(name) = names.get(e)
+                    && let Some(k) = NAMES.iter().position(|n| *n == name.as_str())
+                    && let Ok(rest) = bones.get(e).map(|t| t.rotation)
+                {
+                    // (its parent's rotation in the model: a turn about one of the bird's
+                    // axes is applied in the bone's own frame)
+                    let mut parent = Quat::IDENTITY;
+                    let mut up = parents.get(e).map(|p| p.parent()).ok();
+                    while let Some(u) = up.filter(|u| *u != model) {
+                        parent = bones.get(u).map_or(Quat::IDENTITY, |t| t.rotation) * parent;
+                        up = parents.get(u).map(|p| p.parent()).ok();
+                    }
+                    r.bones[k] = Some((e, rest, parent));
+                }
+                // Its wings and tail are thin single sheets: drawn from both sides
+                if let Ok(handle) = skinned.get(e)
+                    && materials.get(&handle.0).is_some_and(|m| !m.double_sided)
+                    && let Some(mut m) = materials.get_mut(&handle.0)
+                {
+                    m.double_sided = true;
+                    m.cull_mode = None;
+                }
+            }
+            r.found = r.bones[..4].iter().all(|b| b.is_some());
+            if !r.found {
+                continue;
+            }
+        }
+        let resting = c.effort < 0.0;
+        r.flapping += (c.effort.clamp(0.0, 1.0) - r.flapping) * (1.0 - (-5.0 * dt).exp());
+        r.fold += (if resting { 1.0 } else { 0.0 } - r.fold) * (1.0 - (-3.0 * dt).exp());
+        let f = r.flapping;
+        let speed = c.vel.length();
+        r.phase = (r.phase + (3.3 * f + 0.5 * (1.0 - f)) * TAU * dt) % TAU;
+        let amplitude = 0.5 * f + 0.03;
+        let beat = r.phase.sin() * amplitude;
+        let glide = 1.0 - f;
+        let dihedral = 0.07 * glide;
+        let sweep = (0.06 + 0.22 * ((speed - 20.0) / 35.0).clamp(0.0, 1.0)) * glide;
+        let pose = |bone: Option<(Entity, Quat, Quat)>, turn: Quat| bone.map(|(e, rest, parent)| (e, parent.inverse() * turn * parent * rest));
+        let mut set = Vec::with_capacity(7);
+        for (k, side) in [(0usize, 1.0f32), (2, -1.0)] {
+            let arm = Quat::from_rotation_z(side * (beat + dihedral)) * Quat::from_rotation_x(0.08 * r.phase.cos() * f);
+            let flex = beat * 0.55 + (r.phase - 0.7).sin() * amplitude * 0.35;
+            let hand = Quat::from_rotation_y(-side * sweep) * Quat::from_rotation_z(side * (flex - 0.03 * glide));
+            let arm_folded = Quat::from_rotation_y(-side * 1.05) * Quat::from_rotation_z(-side * 0.12);
+            let hand_folded = Quat::from_rotation_y(-side * 1.0);
+            set.push(pose(r.bones[k], arm.slerp(arm_folded, r.fold)));
+            set.push(pose(r.bones[k + 1], hand.slerp(hand_folded, r.fold)));
+        }
+        // Banking into the turn: by how hard its path bends
+        let forward = c.vel.with_y(0.0).normalize_or(Vec3::NEG_Z);
+        let right = forward.cross(Vec3::Y);
+        let bend = if r.last == Vec3::ZERO { 0.0 } else { ((c.vel - r.last) / dt.max(1e-3)).dot(right) };
+        r.last = c.vel;
+        let wanted = (bend / 9.8).clamp(-2.0, 2.0).atan() * (1.0 - r.fold);
+        r.bank += (wanted - r.bank) * (1.0 - (-2.5 * dt).exp());
+        let lean = Quat::from_rotation_z(-r.bank);
+        // The tail tips with the climb and twists with the turn; the streamers ripple
+        let air = 1.0 - r.fold;
+        r.wave += (1.2 + (3.8 + speed * 0.12) * air) * dt;
+        set.push(pose(r.bones[4], Quat::from_rotation_x(-(c.vel.y / 12.0).clamp(-0.25, 0.25) * air) * Quat::from_rotation_z(-r.bank * 0.3)));
+        for (k, mid) in [(5usize, false), (6, true)] {
+            let phase = r.wave + 0.7 + if mid { 1.3 } else { 0.0 };
+            let reach = (if mid { 0.09 } else { 0.035 }) * (0.4 + 0.6 * air);
+            set.push(pose(r.bones[k], Quat::from_rotation_x(phase.sin() * reach) * Quat::from_rotation_y(0.02 + 0.02 * (phase * 0.7).cos())));
+        }
+        for (e, rotation) in set.into_iter().flatten() {
+            if let Ok(mut t) = bones.get_mut(e) {
+                t.rotation = rotation;
+            }
+        }
+        if let Ok(mut t) = bones.get_mut(model) {
+            t.rotation = lean;
+            t.translation = lean * (-super::RIGGED_CENTRE * super::RIGGED_SCALE);
+        }
+    }
+}
+
+/// Moves the flukes, tails and fins of the sea animals.
+pub fn limbs(
+    time: Res<Time>,
+    mut animals: Query<(Entity, &Creature, &mut Limbs)>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    mut parts: Query<&mut Transform, Without<Creature>>,
+) {
+    let now = time.elapsed_secs();
+    for (entity, c, mut l) in &mut animals {
+        if !l.found {
+            for e in children.iter_descendants(entity) {
+                let (Ok(name), Ok(rest)) = (names.get(e), parts.get(e).map(|t| t.rotation)) else { continue };
+                let name = name.as_str();
+                if name.ends_with("_fluke") || name.ends_with("_tail") {
+                    l.tail = Some((e, rest));
+                } else if name.ends_with("_fin_l") {
+                    l.fins[0] = Some((e, rest));
+                } else if name.ends_with("_fin_r") {
+                    l.fins[1] = Some((e, rest));
+                }
+            }
+            l.found = l.tail.is_some();
+            if !l.found {
+                continue;
+            }
+        }
+        let (tail, fins) = match c.kind {
+            // (two beats to each leap: down as it leaves the water, down again as it goes in)
+            Kind::Dolphin(_) => (0.38 * (c.phase * 2.0).sin(), 0.0),
+            // The breach: the flukes drive her out, the long fins flung wide as she turns
+            _ if c.state == 1 => (0.45 * (c.age * 5.0).sin() * (1.0 - c.age / 3.6).max(0.0), 1.1 * (c.age / 1.2).min(1.0)),
+            _ => (0.17 * (now * 1.1 + c.phase).sin(), 0.13 * (now * 0.7 + c.phase).sin()),
+        };
+        if let Some((e, rest)) = l.tail
+            && let Ok(mut t) = parts.get_mut(e)
+        {
+            t.rotation = rest * Quat::from_rotation_x(tail);
+        }
+        for (k, side) in [(0usize, -1.0f32), (1, 1.0)] {
+            if let Some((e, rest)) = l.fins[k]
+                && let Ok(mut t) = parts.get_mut(e)
+            {
+                t.rotation = rest * Quat::from_rotation_z(side * fins);
+            }
+        }
+    }
+}
+
 /// The call and the skim.
 pub fn verbs(
     mut commands: Commands,
@@ -780,7 +1089,6 @@ pub fn creatures(
     time: Res<Time>,
     controls: Res<Controls>,
     origin: Res<MapOrigin>,
-    trail: Option<Res<TrailAssets>>,
     mut life: ResMut<Life>,
     mut spots: ResMut<PerchSpots>,
     birds: Query<(&Bird, &Transform), Without<Creature>>,
@@ -843,11 +1151,20 @@ pub fn creatures(
                     speed_cap = 16.0;
                 }
                 let to = wanted - c.at;
-                let v = (to * 2.2).clamp_length_max(speed_cap);
+                // (the leader's own way, and what closes the gap: chasing the place alone,
+                // they trailed a dozen metres behind it)
+                let station = marked.is_none() && boil.is_none() && !perched;
+                let lead = if station { ahead * bird.speed } else { Vec3::ZERO };
+                let v = (lead + to * 2.2).clamp_length_max(speed_cap);
                 c.vel = c.vel.lerp(v, 1.0 - (-3.0 * dt).exp());
                 let step = c.vel * dt;
                 c.at += step;
                 look = Some(if c.vel.length() > 2.0 { c.vel } else { level });
+                // She beats when the leader beats, when she climbs, and to catch up; settled
+                // by the leader's perch she folds (-1)
+                let chase = ((to.length() - 2.5) / 5.0).clamp(0.0, 1.0);
+                let climb = (c.vel.y / 2.5).clamp(0.0, 1.0);
+                c.effort = if perched && life.roost && to.length() < 0.6 { -1.0 } else { bird.flapping.max(chase).max(climb) };
                 if let Some(w) = wings.as_mut() {
                     w.tuck = if perched && life.roost && to.length() < 0.6 { 1.0 } else { 0.0 };
                 }
@@ -863,6 +1180,9 @@ pub fn creatures(
                 let step = c.vel * dt;
                 c.at += step;
                 look = Some(c.vel);
+                // (circling: a few beats, a glide; climbing: beating all the way)
+                let burst = if ((now * 0.23 + c.phase).fract()) < 0.45 { 1.0 } else { 0.0 };
+                c.effort = if c.kind == Kind::Rising && c.at.y < c.home.y - 8.0 { 1.0 } else { burst };
                 if called && c.at.distance(here) < 190.0 && life.flock + joined < 12 {
                     c.kind = Kind::Flock;
                     c.index = life.flock + joined;
@@ -878,6 +1198,7 @@ pub fn creatures(
                 let step = c.vel * dt;
                 c.at += step;
                 look = Some(c.vel);
+                c.effort = 1.0;
                 if c.timer > 16.0 {
                     commands.entity(entity).despawn();
                     continue;
@@ -898,8 +1219,9 @@ pub fn creatures(
             }
             Kind::Pile(v) => {
                 // Wheeling over the fish in a column; the boobies fold and drop on them
-                let r = 12.0 + 48.0 * hash(c.index as u32 * 7 + 3);
-                let h = 4.0 + 115.0 * hash(c.index as u32 * 13 + 5).powi(2);
+                // (close and low: a column a stone's throw across, thickest over the fish)
+                let r = 6.0 + 30.0 * hash(c.index as u32 * 7 + 3);
+                let h = 3.0 + 75.0 * hash(c.index as u32 * 13 + 5).powi(2);
                 let spin = if c.index % 2 == 0 { 1.0 } else { -1.0 } * (9.0 + 5.0 * hash(c.index as u32 + 9)) / r;
                 c.phase += spin * dt;
                 let mut wanted = life.pile_at + Vec3::new(c.phase.cos() * r, h + 3.0 * (c.phase * 2.0).sin(), c.phase.sin() * r);
@@ -1032,15 +1354,19 @@ pub fn creatures(
                 let drift = Vec3::new((now * 0.05 + c.phase).cos(), 0.0, (now * 0.05 + c.phase).sin()) * 0.6;
                 c.home += drift * dt;
                 let mut wanted = c.home + if calf { Vec3::new(7.0, 0.0, 4.0) } else { Vec3::ZERO };
-                wanted.y = if calf { -0.5 } else { -1.5 } + 0.35 * (now * 0.5 + c.phase).sin();
-                let mut pitch = 0.05 * (now * 0.5 + c.phase).cos();
+                // She comes up to breathe: her back rolls through the surface as she blows,
+                // then she lies just under it
+                let since = (if calf { 12.0 } else { 17.0 }) - c.timer;
+                let up = (-((since - 1.2) / 3.2).powi(2)).exp().max((-((c.timer - 1.0) / 2.5).powi(2)).exp());
+                wanted.y = if calf { -0.75 } else { -2.0 } + if calf { 0.55 } else { 1.7 } * up + 0.2 * (now * 0.5 + c.phase).sin();
+                let mut pitch = 0.05 * (now * 0.5 + c.phase).cos() - 0.12 * up * (since - 1.2).clamp(-1.0, 1.0);
                 let mut roll = 0.0;
                 c.timer -= dt;
                 // The breath: a bushy blow every so often
                 if c.state == 0 && c.timer < 0.0 {
-                    c.timer = if calf { 9.0 } else { 14.0 } + 6.0 * hash(c.index as u32 + now as u32);
+                    c.timer = if calf { 12.0 } else { 17.0 };
                     let blow = c.at + Vec3::Y * 1.8;
-                    life.spawn.push(Spawn { vel: Vec3::Y * 5.0, ..Spawn::new(Kind::Splash, blow).many(if calf { 4 } else { 9 }, 0.5) });
+                    life.spawn.push(Spawn { vel: Vec3::Y * 6.5, scale: 1.6, ..Spawn::new(Kind::Splash, blow).many(if calf { 5 } else { 14 }, 0.4) });
                 }
                 if !calf && life.breach && c.state == 0 {
                     c.state = 1;
@@ -1050,21 +1376,25 @@ pub fn creatures(
                 if c.state == 1 {
                     // The breach: two thirds of her out of the sea, turning, and down on her back
                     let k = c.age / 3.6;
-                    wanted.y = -5.0 + 11.5 * (k * PI).sin();
+                    wanted.y = -5.0 + 9.3 * (k * PI).sin();
+                    // (white water where she leaves the sea)
+                    if (c.age - dt) < 0.9 && c.age >= 0.9 {
+                        life.spawn.push(Spawn { vel: Vec3::Y * 5.0, scale: 3.0, ..Spawn::new(Kind::Splash, c.at.with_y(0.3)).many(18, 4.0) });
+                    }
                     pitch = 1.15 * (1.0 - k * 1.5).max(-0.2);
                     roll = k * 2.2;
                     if k >= 1.0 {
                         c.state = 2;
                         c.timer = 40.0;
                         life.events.push(LifeEvent::Breached);
-                        life.spawn.push(Spawn { vel: Vec3::Y * 9.0, scale: 3.0, ..Spawn::new(Kind::Splash, c.at.with_y(0.3)).many(26, 7.0) });
+                        life.spawn.push(Spawn { vel: Vec3::Y * 10.0, scale: 5.0, ..Spawn::new(Kind::Splash, c.at.with_y(0.3)).many(50, 8.0) });
                     }
                     c.at.y = wanted.y;
                 } else if c.state == 2 && c.timer < 0.0 {
                     c.state = 0;
                 }
                 let to = wanted - c.at;
-                c.at += to * (1.0 - (-0.8 * dt).exp());
+                c.at += to * (1.0 - (-1.4 * dt).exp());
                 let dir = drift.normalize_or(Vec3::X);
                 t.rotation = facing(dir) * Quat::from_rotation_x(pitch) * Quat::from_rotation_z(roll);
             }
@@ -1073,7 +1403,9 @@ pub fn creatures(
                 let r = 14.0 + 9.0 * (c.phase * 2.0).sin();
                 let next = c.home + Vec3::new(a.cos() * r, 0.0, (a * 1.3).sin() * r);
                 look = Some((next - c.at).with_y(0.0));
-                c.at = next.with_y(-0.75);
+                c.at = next.with_y(0.1);
+                // (its wings beat slowly: the kite narrows and widens)
+                t.scale = Vec3::new(c.scale * (1.0 + 0.12 * (now * 1.3 + c.phase).sin()), 1.0, c.scale);
             }
             Kind::Coconut => {
                 c.at.y = 0.02 + 0.08 * (now * 1.1 + c.phase).sin();
@@ -1086,7 +1418,7 @@ pub fn creatures(
                 }
             }
             Kind::Log => {
-                c.at.y = 0.05 + 0.12 * (now * 0.7 + c.phase).sin();
+                c.at.y = 0.22 + 0.12 * (now * 0.7 + c.phase).sin();
                 t.rotation = Quat::from_rotation_y(c.yaw + 0.05 * (now * 0.2).sin()) * Quat::from_rotation_z(0.05 * (now * 0.9).sin());
                 let dir = t.rotation * Vec3::NEG_Z;
                 set_spot(&mut spots, PerchSpot { id: PERCH_LOG, at: c.at + Vec3::Y * (0.45 + PERCH_REST), heading: dir });
@@ -1098,30 +1430,8 @@ pub fn creatures(
                 continue;
             }
             Kind::Splash => {
-                // A burst of drops: up, out and gone
-                if c.age == dt
-                    && let Some(trail) = trail.as_ref()
-                {
-                    commands.entity(entity).insert((Mesh3d(trail.drop.clone()), MeshMaterial3d(trail.drop_fade[0].clone()), bevy::light::NotShadowCaster));
-                    let h = hash(entity.index_u32() * 3 + 1);
-                    let burst = c.scale.sqrt();
-                    c.vel += Vec3::new((h - 0.5) * 3.0, 2.0 + 3.0 * hash(entity.index_u32() * 5 + 2), (hash(entity.index_u32() * 7) - 0.5) * 3.0) * burst;
-                }
-                c.vel.y -= 9.0 * dt;
-                let step = c.vel * dt;
-                c.at += step;
-                let life_span = 1.1 * c.scale.sqrt();
-                let k = c.age / life_span;
-                t.scale = Vec3::splat((0.12 + 0.5 * k) * c.scale);
-                if let Some(trail) = trail.as_ref() {
-                    let step = ((k * trail.drop_fade.len() as f32) as usize).min(trail.drop_fade.len() - 1);
-                    commands.entity(entity).insert(MeshMaterial3d(trail.drop_fade[step].clone()));
-                }
-                if k >= 1.0 || c.at.y < -0.5 {
-                    commands.entity(entity).despawn();
-                    continue;
-                }
-                t.translation = origin.render(c.at);
+                // (spray is not a creature: the spawner turns it into drops and foam)
+                commands.entity(entity).despawn();
                 continue;
             }
             Kind::Prop => {

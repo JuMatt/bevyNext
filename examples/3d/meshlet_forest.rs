@@ -2741,6 +2741,7 @@ fn run_sweep(
     mut meshlets: ResMut<Assets<MeshletMesh>>,
     mut exit: MessageWriter<AppExit>,
     upscaled: Option<Res<metalfx::MetalFxImages>>,
+    mut strip: Local<usize>,
 ) {
     let (Some(Phase::Ready), Some(tree)) = (phase.as_deref(), tree) else {
         return;
@@ -2811,7 +2812,16 @@ fn run_sweep(
                         .observe(save_to_disk(numbered));
                 }
             }
-            if elapsed > config.warmup_secs + config.settle_secs {
+            // `STILLS=n,seconds`: n more stills, one every so many seconds, as <path>_s<k>.png
+            // (a strip of film, to look at what moves)
+            let strip_text = env_or("STILLS", String::new());
+            let mut strip_parts = strip_text.split(',').filter_map(|v| v.trim().parse::<f32>().ok());
+            let (strip_count, strip_gap) = (strip_parts.next().unwrap_or(0.0) as usize, strip_parts.next().unwrap_or(1.0));
+            if *strip < strip_count && elapsed > config.warmup_secs + strip_gap * (*strip + 1) as f32 {
+                *strip += 1;
+                commands.spawn(still()).observe(save_to_disk(path.replace(".png", &format!("_s{}.png", *strip))));
+            }
+            if elapsed > config.warmup_secs + config.settle_secs.max(strip_count as f32 * strip_gap + 1.0) {
                 let times = &sweep.frame_ms[1..];
                 if !times.is_empty() {
                     let mean = times.iter().sum::<f32>() / times.len() as f32;

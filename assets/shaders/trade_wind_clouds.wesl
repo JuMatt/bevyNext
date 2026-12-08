@@ -176,8 +176,13 @@ fn cloud_column(xz: vec2<f32>) -> vec3<f32> {
     // Towers of different heights, and cauliflower billows on top
     let towers = 0.5 + 0.5 * value_noise(q / 520.0 + vec2<f32>(3.1, 7.7));
     let billow = value_noise(q / 190.0) * 0.6 + value_noise(q / 75.0 + 3.0) * 0.4;
-    let body = saturate(sqrt(excess * 0.9));
-    let top = body * towers * slab.y * (0.75 + 0.45 * billow);
+    // (the body is full height a little way in from the edge: where the cloud field only
+    // just beats the coverage a slow rise made each cloud a cone about its one high point)
+    let body = saturate(sqrt(excess * 3.2));
+    // Turrets a kilometre or so across: without them a large cloud mass rises to one smooth
+    // peak, a pale mountain in the sky
+    let turrets = value_noise(q / 1350.0 + vec2<f32>(9.2, 4.4)) * 0.6 + value_noise(q / 640.0 + vec2<f32>(1.7, 8.3)) * 0.4;
+    let top = body * towers * slab.y * (0.75 + 0.45 * billow) * (0.42 + 0.95 * turrets * turrets);
     // Flat base, curling up at the thin edges
     let base = slab.y * 0.12 * (1.0 - saturate(excess * 4.0)) + billow * 25.0;
     return vec3<f32>(base, top, excess);
@@ -446,7 +451,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var alpha = (1.0 - transmittance) * soft;
     // Fade towards the horizon, where the atmosphere would hide them
     let distance = t_enter;
-    let fade = 1.0 - smoothstep(7000.0, 17000.0, distance);
+    let fade = 1.0 - smoothstep(9000.0, 24000.0, distance);
 
     // Cirrus behind the cumulus
     let t_cirrus = (CIRRUS_ALTITUDE - eye.y) / max(cirrus_ray.y, 1e-3);
