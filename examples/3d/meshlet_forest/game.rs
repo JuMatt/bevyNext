@@ -105,11 +105,13 @@ struct Air {
     hit: bool,
     /// What the bird is carried along with when it hovers by something that moves (the canoe).
     carry: Vec3,
+    /// The wind asked, 0 to 1 (the journey's): it is louder then.
+    asked: f32,
 }
 
 impl Default for Air {
     fn default() -> Self {
-        Self { lift: 0.0, wind: Vec3::ZERO, sink: 1.0, stamina: 100.0, cruise: 19.4, chain: 0, since_crest: 0.0, crest_side: 0.0, crests: 0, pop: 0.0, above: 100.0, at_sea: false, wingtip: 0.0, hit: false, carry: Vec3::ZERO }
+        Self { lift: 0.0, wind: Vec3::ZERO, sink: 1.0, stamina: 100.0, cruise: 19.4, chain: 0, since_crest: 0.0, crest_side: 0.0, crests: 0, pop: 0.0, above: 100.0, at_sea: false, wingtip: 0.0, hit: false, carry: Vec3::ZERO, asked: 0.0 }
     }
 }
 
@@ -1763,6 +1765,7 @@ fn apply_settings(
     mut commands: Commands,
     settings: Res<GameSettings>,
     flight: Res<Flight>,
+    air: Res<Air>,
     screen: Res<State<Screen>>,
     cameras: Query<(Entity, Has<MotionBlur>), With<Camera3d>>,
     sounds: Option<Res<Sounds>>,
@@ -1799,7 +1802,7 @@ fn apply_settings(
         let tunes = settings.music > 0 && flight.active != Some(Mode::Journey);
         s.music_volume.set(if tunes { 0.7 * settings.music_level as f32 / 10.0 } else { 0.0 });
         // The wind only while flying, at the effects level
-        s.wind_volume.set(if playing { settings.sfx_level as f32 / 10.0 } else { 0.0 });
+        s.wind_volume.set(if playing { settings.sfx_level as f32 / 10.0 * (1.0 + 0.7 * air.asked) } else { 0.0 });
         s.music_track.set(settings.music.saturating_sub(1) as f32);
     }
 }

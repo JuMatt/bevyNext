@@ -180,6 +180,11 @@ pub struct Journey {
     swells: u32,
     dive: f32,
     silence: bool,
+    /// The wind asked (design section 4): 0 to 1, up while the look button is held and for a
+    /// few seconds after; and how long the bird has flown away from where it is going (a
+    /// minute of it, and a gust crosses its path unasked).
+    pub asked: f32,
+    astray: f32,
 }
 
 impl Default for Journey {
@@ -218,6 +223,8 @@ impl Default for Journey {
             swells: 0,
             dive: 0.0,
             silence: false,
+            asked: 0.0,
+            astray: 0.0,
         }
     }
 }
@@ -450,7 +457,7 @@ fn active(flight: Res<Flight>) -> bool {
 
 impl Plugin for JourneyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((MaterialPlugin::<WeatherMaterial>::default(), MaterialPlugin::<RainMaterial>::default()))
+        app.add_plugins((MaterialPlugin::<WeatherMaterial>::default(), MaterialPlugin::<RainMaterial>::default(), MaterialPlugin::<WindMaterial>::default()))
             .add_audio_source::<crate::sounds::Storm>()
             .add_audio_source::<crate::sounds::Scene>()
             .add_audio_source::<crate::sounds::Shot>()
@@ -460,6 +467,7 @@ impl Plugin for JourneyPlugin {
             .add_systems(Startup, score_setup)
             .add_systems(Update, score_state.after(super::fly))
             .add_systems(Update, sea_state)
+            .add_systems(Update, wind_shown.after(super::chase_camera).after(swell_state))
             .init_resource::<airs::Swell>()
             .add_systems(Update, swell_state.before(super::read_controls))
             .init_resource::<Journey>()
@@ -614,6 +622,10 @@ fn auto_controls(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut c
     let Ok((bird, t)) = birds.single() else {
         return;
     };
+    // (`JOURNEY_ASK=1`: the wind is asked all the while, to look at it)
+    if env_or("JOURNEY_ASK", 0u8) != 0 {
+        controls.goal = true;
+    }
     *wait -= time.delta_secs();
     let here = origin.map(t.translation);
     let o = j.objective;
@@ -2557,6 +2569,152 @@ fn score_state(
     s.swell.set(j.swells as f32);
     s.dive.set(j.dive);
     s.silence.set(if j.silence || j.fade > 0.5 { 1.0 } else { 0.0 });
+}
+
+/// The wind made visible (`trade_wind_wind.wesl`): spray off the swell's crests and streaks
+/// in the air, every one a particle placed on the GPU.
+#[derive(Asset, TypePath, bevy::render::render_resource::AsBindGroup, Clone)]
+pub struct WindMaterial {
+    /// Where the streaks run (x, z), the wind's speed, how much it has been asked.
+    #[uniform(0)]
+    wind: Vec4,
+    #[uniform(1)]
+    swell: Vec4,
+    #[uniform(2)]
+    swell_phase: Vec4,
+    /// The spray's light, and how much spray there is.
+    #[uniform(3)]
+    light: Vec4,
+    /// The sea's height as drawn, the swell's speed, how much the streaks show unasked.
+    #[uniform(4)]
+    more: Vec4,
+}
+
+impl Material for WindMaterial {
+    fn vertex_shader() -> bevy::shader::ShaderRef {
+        "shaders/trade_wind_wind.wesl".into()
+    }
+    fn fragment_shader() -> bevy::shader::ShaderRef {
+        "shaders/trade_wind_wind.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+#[derive(Component)]
+struct WindShown;
+
+/// How many particles the wind is shown with (`WIND_PARTICLES`; the design asks whether the
+/// machine holds 100 000: measured, it does, but a fifth of that reads as well).
+fn wind_particles() -> usize {
+    env_or("WIND_PARTICLES", 20_000usize)
+}
+
+/// The wind kept visible: its particles' mesh made once, then what they follow kept current.
+/// Asking the wind (the look button held) thickens it for a few seconds and its streaks run
+/// to where the story is going; after a minute flown the wrong way a gust does the same
+/// unasked. In the squall and inside cloud it shows nothing.
+fn wind_shown(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut j: ResMut<Journey>,
+    flight: Res<Flight>,
+    controls: Res<Controls>,
+    origin: Res<MapOrigin>,
+    swell: Res<airs::Swell>,
+    mut air: ResMut<Air>,
+    cameras: Query<&Transform, With<Camera3d>>,
+    birds: Query<(&Bird, &Transform), Without<Camera3d>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut winds: ResMut<Assets<WindMaterial>>,
+    mut shown: Query<(&mut Visibility, &mut Transform, &MeshMaterial3d<WindMaterial>), (With<WindShown>, Without<Camera3d>, Without<Bird>)>,
+    mut made: Local<bool>,
+) {
+    let (Ok(eye), Ok((bird, b))) = (cameras.single(), birds.single()) else {
+        return;
+    };
+    if !*made {
+        *made = true;
+        // Each particle a quad: its four corners carry its seed (the position), which kind it
+        // is and where it is in its life (the first texture coordinates), and which corner
+        // (the second)
+        let mut rng = 0x2F6E_2B1u32;
+        let mut rand = move || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            (rng >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (mut positions, mut kinds, mut corners, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for n in 0..wind_particles() as u32 {
+            let seed = [rand(), rand(), rand()];
+            let kind = [rand(), rand()];
+            for corner in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+                positions.push(seed);
+                kinds.push(kind);
+                corners.push(corner);
+            }
+            let k = n * 4;
+            indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+        }
+        let count = positions.len();
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, kinds);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, corners);
+        mesh.insert_indices(bevy::mesh::Indices::U32(indices));
+        let material = winds.add(WindMaterial { wind: Vec4::ZERO, swell: Vec4::ZERO, swell_phase: Vec4::ZERO, light: Vec4::ONE, more: Vec4::ZERO });
+        commands.spawn((WindShown, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
+    }
+    let dt = time.delta_secs().min(0.05);
+    let journey = flight.active == Some(Mode::Journey) && j.fade < 0.9;
+    // Where the story is going, from the bird
+    let here = origin.map(b.translation);
+    let to_goal = (j.objective.at - here).xz();
+    let way = if journey && to_goal.length() > 30.0 { to_goal.normalize() } else { swell.to };
+    // Asked, or a gust unasked after a minute flown away from the goal
+    let flying = matches!(bird.perch, Perch::Flying);
+    let heading = b.forward().xz().normalize_or(way);
+    if journey && flying && to_goal.length() > 400.0 && heading.dot(way) < 0.25 {
+        j.astray += dt;
+    } else {
+        j.astray = (j.astray - 4.0 * dt).max(0.0);
+    }
+    let gust = j.astray > 60.0;
+    if j.astray > 65.0 {
+        j.astray = 0.0;
+    }
+    // (taken away in the squall and inside cloud)
+    let blind = j.sky_now.rain > 0.5 || j.sky_now.visibility < 500.0;
+    let want = if journey && (controls.goal || gust) && !blind { 1.0 } else { 0.0 };
+    j.asked += (want - j.asked).clamp(-dt / 3.5, dt / 0.5);
+    air.asked = j.asked;
+    let sea = origin.render(Vec3::ZERO).y;
+    for (mut visible, mut t, material) in &mut shown {
+        *visible = if flight.active.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+        t.translation = eye.translation;
+        if let Some(mut m) = winds.get_mut(&material.0) {
+            let speed = if journey { j.env.wind_speed.max(4.0) } else { 9.0 };
+            m.wind = Vec4::new(way.x, way.y, speed, j.asked);
+            m.swell = Vec4::new(swell.to.x, swell.to.y, swell.amplitude, swell.k());
+            m.swell_phase = Vec4::new(swell.phase, origin.offset.x, origin.offset.y, swell.group);
+            // (spray: a little lighter than the air it flies in; less of it in a light wind, none
+            // where the swell is low)
+            let spray = ((speed - 3.0) / 6.0).clamp(0.0, 1.3) * ((swell.amplitude - 0.3) / 0.6).clamp(0.0, 1.0);
+            let light = if journey { j.veil * 1.6 + Vec3::splat(0.4 * (1.0 - 0.85 * j.sky_now.dark)) } else { Vec3::splat(1.6) };
+            m.light = light.extend(spray);
+            m.more = Vec4::new(sea, swell.speed, if blind { 0.0 } else { 0.045 }, 0.0);
+        }
+    }
 }
 
 /// The world's sounds (`sounds::Scene`, `sounds::Shot`): the levels the game keeps current,
