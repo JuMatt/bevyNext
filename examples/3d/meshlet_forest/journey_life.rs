@@ -150,6 +150,9 @@ pub struct Canoe {
     pub shown: bool,
     /// Seconds the crew still has its eyes on the bird after a call.
     pub attention: f32,
+    /// Seconds a call has tightened its line still last (design section 12: "they steer for
+    /// you, and a call tightens their line"): it keeps closer behind the bird and turns sharper.
+    pub tight: f32,
     /// Its fastest, metres per second (far more than a real canoe's: it must never keep the
     /// player waiting).
     pub top_speed: f32,
@@ -170,6 +173,7 @@ impl Default for Canoe {
             sails: Sails::Full,
             shown: false,
             attention: 0.0,
+            tight: 0.0,
             top_speed: 22.0,
             beached: None,
             entity: None,
@@ -519,7 +523,11 @@ pub fn canoe(
         }
         CanoeMode::Follow => {
             let d = c.at.distance(bird.xz());
-            (bird.xz(), ((d - 90.0) * 0.08).clamp(0.0, c.top_speed))
+            let keep = if c.tight > 0.0 { 55.0 } else { 90.0 };
+            // (well behind, it is faster still: a bird at a fast glide outruns 22 m/s, and the
+            // canoe must never keep the player waiting)
+            let catch_up = 1.0 + 0.45 * ((d - 250.0) / 400.0).clamp(0.0, 1.0);
+            (bird.xz(), ((d - keep) * 0.08).clamp(0.0, c.top_speed * catch_up))
         }
         CanoeMode::To(p) => (p, ((c.at.distance(p) - 6.0) * 0.12).clamp(0.0, c.top_speed)),
         _ => (c.at + c.heading * 30.0, 0.0),
@@ -528,7 +536,9 @@ pub fn canoe(
     if c.beached.is_none() {
         let to = (target - c.at).normalize_or(c.heading);
         // (it turns as a long hull does: slowly, and only under way)
-        let turn = (1.0 - (-0.5 * dt).exp()) * (c.speed / 4.0).clamp(0.05, 1.0);
+        let sharp = if c.tight > 0.0 { 1.4 } else { 0.5 };
+        let turn = (1.0 - (-sharp * dt).exp()) * (c.speed / 4.0).clamp(0.05, 1.0);
+        c.tight = (c.tight - dt).max(0.0);
         c.heading = c.heading.lerp(to, turn).normalize_or(c.heading);
         let step = c.heading * c.speed * dt;
         c.at += step;

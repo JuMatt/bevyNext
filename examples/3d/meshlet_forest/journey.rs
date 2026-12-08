@@ -803,7 +803,9 @@ fn cues(
     let dt = time.delta_secs();
     // The look button: the goal, or the canoe when there is none
     let goal = if j.objective.stay && life.canoe.shown { life.canoe.position() + Vec3::Y * 4.0 } else { j.objective.at };
-    cue.goal = Some(origin.render(goal));
+    // (chapter 4 has no objective, design section 10: the look turns to nothing there; the
+    // autopilot alone still has one, to get through the chapter in tests)
+    cue.goal = if j.chapter == 4 { None } else { Some(origin.render(goal)) };
     // `JOURNEY_CAM=<what>[,distance[,height[,bearing in degrees[,field of view]]]]`: a test
     // camera that stands off something and looks at it: `canoe`, `crew`, `bird`, `pile`,
     // `site`, `nest`, `at` (the objective), or the nearest creature of a kind (`flock`, `wild`,
@@ -1156,7 +1158,7 @@ fn story(
         );
     }
     if c.j.log && c.j.t > dt && (c.j.t / 10.0).floor() != ((c.j.t - dt) / 10.0).floor() {
-        info!("Journey: {} canoe at {:.0} of {:.0} m, top {:.1}, bird {:.0} {:.0} {:.0}.", debug_line(), c.life.canoe.along, c.life.canoe.course_length(), c.life.canoe.top_speed, c.here.x, c.here.y, c.here.z);
+        info!("Journey: {} canoe at {:.0} of {:.0} m, top {:.1}, going {:.1} {:?}, beat count {:.0}, sets {:.2}, bird {:.0} {:.0} {:.0}.", debug_line(), c.life.canoe.along, c.life.canoe.course_length(), c.life.canoe.top_speed, c.life.canoe.speed, c.life.canoe.mode, c.j.acc[1], c.j.sets, c.here.x, c.here.y, c.here.z);
     }
     // The bird put where the chapter starts
     match c.place.take() {
@@ -1241,7 +1243,9 @@ fn enter(c: &mut Ctx, chapter: usize) {
         4 => {
             c.j.clock_to = 8.0;
             c.j.sky = Sky { tower: true, ..Sky::fair() };
-            c.j.env = AirEnv { waves: true, ..airs::trade(3.0) };
+            // (the calm before the squall: what air there is blows across to Tahiti, so that
+            // a spent bird is carried east, design section 10)
+            c.j.env = airs::toward(p.tahiti_west - p.moorea_east, 3.0);
             let to = (p.tahiti_west - p.moorea_east).normalize();
             c.life.canoe.place(p.moorea_east, to);
             c.life.canoe.sail(&[p.tahiti_west]);
@@ -1251,6 +1255,8 @@ fn enter(c: &mut Ctx, chapter: usize) {
         5 => {
             c.j.clock_to = 6.3;
             c.j.sky = Sky { visibility: 7000.0, fog: Vec3::new(0.55, 0.58, 0.6), cover: 0.2, cloud_base: 950.0, ..Sky::fair() };
+            // (the valley wind: up the valley from the sea to the summit, design section 11)
+            c.j.env = airs::toward(p.summit.xz() - p.ledge.xz(), 6.0);
             c.life.canoe.shown = false;
             let seaward = (p.tahiti_west - p.ledge.xz()).normalize_or(Vec2::NEG_X);
             c.perch(PERCH_LEDGE, p.ledge + Vec3::Y * 0.1, Vec3::new(seaward.x, 0.0, seaward.y));
@@ -2154,8 +2160,14 @@ fn the_pass(c: &mut Ctx) {
                 c.life.canoe.sails = Sails::Full;
                 c.life.canoe.mode = CanoeMode::Follow;
             }
+            // (a call from near them: they close up behind her and follow her line closely)
+            if c.happened(LifeEvent::Called) && c.near(c.life.canoe.position(), 350.0) {
+                c.life.canoe.tight = 10.0;
+                c.life.canoe.attention = 4.0;
+            }
             let k = (c.j.acc[1] as usize).min(p.lead.len() - 1);
-            c.go(Ctx::sea(p.lead[k], 14.0), 220.0);
+            let loose = c.life.canoe.tight <= 0.0;
+            c.go(Ctx::sea(p.lead[k], 14.0), 220.0).call = loose;
             if c.over(p.lead[k], 350.0) && c.life.canoe.at.distance(p.lead[k]) < 900.0 {
                 c.j.acc[1] += 1.0;
             }
@@ -3059,11 +3071,13 @@ fn wind_shown(
     // Where the story is going, from the bird
     let here = origin.map(b.translation);
     let to_goal = (j.objective.at - here).xz();
-    let way = if journey && to_goal.length() > 30.0 { to_goal.normalize() } else { swell.to };
+    // (in chapter 4 there is no way to show: asked, the wind shows only where it blows)
+    let aimless = j.chapter == 4;
+    let way = if aimless { j.env.wind_to.normalize_or(swell.to) } else if journey && to_goal.length() > 30.0 { to_goal.normalize() } else { swell.to };
     // Asked, or a gust unasked after a minute flown away from the goal
     let flying = matches!(bird.perch, Perch::Flying);
     let heading = b.forward().xz().normalize_or(way);
-    if journey && flying && to_goal.length() > 400.0 && heading.dot(way) < 0.25 {
+    if journey && flying && !aimless && to_goal.length() > 400.0 && heading.dot(way) < 0.25 {
         j.astray += dt;
     } else {
         j.astray = (j.astray - 4.0 * dt).max(0.0);
