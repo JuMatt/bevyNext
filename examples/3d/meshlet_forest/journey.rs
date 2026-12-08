@@ -630,7 +630,12 @@ fn cues(time: Res<Time>, mut j: ResMut<Journey>, origin: Res<MapOrigin>, life: R
     let goal = if j.objective.stay && life.canoe.shown { life.canoe.position() + Vec3::Y * 4.0 } else { j.objective.at };
     cue.goal = Some(origin.render(goal));
     // `JOURNEY_CAM=canoe[,distance]`: the camera stands off the canoe (to look at it)
-    if std::env::var("JOURNEY_CAM").is_ok_and(|v| v == "pile") {
+    if std::env::var("JOURNEY_CAM").is_ok_and(|v| v == "whale") {
+        if let Some(w) = life.whale {
+            let at = origin.render(w);
+            cue.fixed = Some((at + Vec3::new(26.0, 7.0, 22.0), at + Vec3::Y * 2.0));
+        }
+    } else if std::env::var("JOURNEY_CAM").is_ok_and(|v| v == "pile") {
         let at = origin.render(life.pile_at);
         cue.fixed = Some((at + Vec3::new(150.0, 28.0, 110.0), at + Vec3::Y * 40.0));
     } else if std::env::var("JOURNEY_CAM").is_ok_and(|v| v == "site") {
@@ -767,6 +772,7 @@ fn story(
     let real = time.delta_secs().min(0.05);
     let dt = real * j.speed;
     let events = std::mem::take(&mut life.events);
+    life.hurry = j.speed - 1.0;
     let mut c = Ctx {
         j: &mut j,
         life: &mut life,
@@ -859,6 +865,9 @@ fn story(
             c.life.flock_wanted,
             c.life.canoe.position().distance(c.here)
         );
+    }
+    if c.j.log && c.j.t > dt && (c.j.t / 10.0).floor() != ((c.j.t - dt) / 10.0).floor() {
+        info!("Journey: {} canoe at {:.0} of {:.0} m, top {:.1}, bird {:.0} {:.0} {:.0}.", debug_line(), c.life.canoe.along, c.life.canoe.course_length(), c.life.canoe.top_speed, c.here.x, c.here.y, c.here.z);
     }
     // The bird put where the chapter starts
     match c.place.take() {
@@ -1718,7 +1727,7 @@ fn the_pass(c: &mut Ctx) {
                 let t = ((c.here.xz() - w[0]).dot(ab) / ab.length_squared().max(1.0)).clamp(0.0, 1.0);
                 c.here.xz().distance(w[0] + ab * t)
             }).fold(f32::MAX, f32::min);
-            let good = off < 110.0 && c.here.y < 32.0;
+            let good = off < 170.0 && c.here.y < 40.0;
             c.life.canoe.top_speed = if good { 14.0 } else { 0.5 };
             c.go(Ctx::sea(p.havae[3], 9.0), 150.0);
             if c.life.canoe.arrived() {

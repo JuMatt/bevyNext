@@ -266,6 +266,8 @@ pub struct Life {
     pub marae_stage: i32,
     /// Flock birds settle by the player's perch instead of circling it.
     pub roost: bool,
+    /// How many times faster than life the canoe sails (the story's test speed, less one).
+    pub hurry: f32,
 }
 
 #[derive(Component)]
@@ -413,7 +415,7 @@ pub fn canoe(
     mut parts: Query<(&mut Transform, &GlobalTransform), (Without<Bird>, Without<CanoeParts>)>,
     mut shown: Query<&mut Visibility, (Without<CanoeParts>, Without<Bird>)>,
 ) {
-    let dt = time.delta_secs().min(0.05);
+    let dt = time.delta_secs().min(0.05) * (1.0 + life.hurry);
     let now = time.elapsed_secs();
     let bird = birds.single().map_or(Vec3::ZERO, |t| origin.map(t.translation));
     let c = &mut life.canoe;

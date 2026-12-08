@@ -83,8 +83,9 @@ Stated plainly, so nobody takes the build for the finished four-hour game:
 The Mac's screen was locked for most of this work, so nothing was played by hand. Checked:
 
 - Every chapter from the prologue to the epilogue runs its beats in order and hands over to
-  the next under `JOURNEY_AUTO=1` (chapter 6 only as far as the canoe at the pass's mouth: its
-  last three beats ran no further than the canoe starting down the channel).
+  the next under `JOURNEY_AUTO=1`, except the end of chapter 6: there the canoe was seen
+  sailing its course to the pass behind the bird and waiting when the bird flew wide, but the
+  test was not run long enough to see it through, ground and the bird take its branch.
 - Stills (`STILL_IMAGE=2`, 720p, no interface on them) of: the bird on the masthead; the canoe
   and crew at sea; dawn and the cloud tower in chapter 1; the pile's birds; Moorea at dawn; the
   squall's rain and gloom; the cloud's floor from above with the summits standing out of it;
