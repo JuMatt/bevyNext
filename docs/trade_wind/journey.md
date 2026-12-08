@@ -107,6 +107,38 @@ Positions are latitude and longitude, turned into map coordinates by `Dem::world
 - **Rays** are drawn on the water as their shadow (the sea is opaque to what swims under it).
 - **Spray** everywhere is the bird's own wake's drops and foam (`TrailBit`).
 
+## What is heard
+
+All synthesised as it plays (`sounds.rs`), nothing recorded. `sounds::Scene` is one source whose
+levels `journey::world_sound` keeps current from where the bird is and what is near her:
+
+- the **sea** under her (the swell's wash, a hiss at each crest), **surf** on shore and reef
+  (by `Dem::surf`), her feet **skimming** the water, her own **wingbeats**;
+- the **forest** (leaves, insects, a dove, a warbler, a trill) over wooded land and where the
+  forest birds answer; **falling water** by the falls the rivers found;
+- **seabirds** by how many are near (terns, boobies, noddies), **whales** (phrases of song,
+  through an echo), **dolphins** (whistles, runs of clicks), the **canoe** (water on the hulls,
+  a lashing that creaks, a sail filling), and in the epilogue the hamlet's **drums**.
+
+`sounds::Shot` plays once: splashes from a fish's to a whale's, the whale's blow, another
+tern's answer when one joins, and the crew's conch a breath after a call from near the canoe.
+The sea, surf, forest and falls are heard in free flight and time attack as well.
+
+`MUSIC_DUMP=dir` writes each of these alone as a WAV. They were balanced by measurement
+(level, spectrum) against the wind and the music; nobody has listened to them yet.
+
+## The menu's chapters
+
+The main menu has "Chapters": the prologue, the six chapters and the epilogue, any of which
+can be begun (`journey::start_at`). `GAME_CHAPTER=n` does the same from the command line, and
+`GAME_MENU=chapters` opens on that list.
+
+## The sea goes with the wind
+
+`journey::sea_state` moves the FFT ocean's wind towards the chapter's (`AirEnv::wind_speed`,
+more in rain): a calm morning's sea in the channel, a heavy one in the storm and the squall.
+`OCEAN_WIND`, `OCEAN_SWELL_WIND`, `OCEAN_CHOP`, `OCEAN_AMP`, `OCEAN_FOAM` try other seas.
+
 ## Where the build is thinner than the design
 
 Stated plainly, so nobody takes the build for the finished four-hour game:
@@ -117,8 +149,7 @@ Stated plainly, so nobody takes the build for the finished four-hour game:
   navigator's arm rises. No walking, paddling or hauling.
 - **Sea life.** Whales and dolphins move tail and fins on rigid bodies; fish boils and rays
   are drawn on the water.
-- **Sound.** Wind, the bird's call, the existing music, and synthesised rain and thunder; no
-  whale song, surf bed or theme written for the journey.
+- **Sound.** All synthesised (see above); no theme written for the journey, no voices.
 - **Interface.** Chapter cards and first-use prompts only; no pause arc, photo mode,
   accessibility options or remapping.
 - **Free flight after the credits** is the existing free flight; the thirty signs are not there.
@@ -143,8 +174,9 @@ locked screen gives black window shots. Everything below was seen in stills read
   lightning and its bolt; the climb through cloud and the sea of cloud with its summits; the
   valley and falls of chapter 5 in mist; the landing beach and glade; the epilogue from the
   branch (egg, houses, more houses, chick, the forest back).
-- **Not seen**: the chapter cards, the prompts and the title (interface: needs an unlocked
-  screen); the frigatebird's chase; the forest birds of chapter 5; the flock settling beside
+- **Seen since, with the screen unlocked**: the menus, the chapter card and a prompt (they
+  were small: enlarged); the forest birds of chapter 5 answering a call.
+- **Not seen**: the title; the frigatebird's chase; the flock settling beside
   the bird at the last roost (only its arrival); the crew and sails *in motion* (stills show
   poses, not movement); thunder and rain as sound (synthesised, never listened to).
 - **Frame times** in these runs (720p, M2 Pro, MetalFX): 16 to 24 ms at sea and in the storm,

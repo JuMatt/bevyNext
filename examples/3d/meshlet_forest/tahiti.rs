@@ -1880,6 +1880,11 @@ pub fn fft_ocean() -> bool {
     super::env_or("OCEAN", "fft".to_string()) != "classic"
 }
 
+/// The wind the sea is made for, metres a second: the trade wind's sea, and the stronger,
+/// far-off wind whose swell the largest cascade carries.
+pub const SEA_WIND: f32 = 9.0;
+pub const SWELL_WIND: f32 = 14.0;
+
 /// The FFT ocean's cascades: tile sizes in metres, largest first, each keeping a band of
 /// wavelengths so every wave is counted once.
 const FFT_CASCADE_TILES: [f32; 4] = [1024.0, 256.0, 48.0, 9.0];
@@ -1951,7 +1956,7 @@ fn spawn_fft_ocean(commands: &mut Commands) {
                 tile_size: tile,
                 band_k_min,
                 band_k_max,
-                wind_speed: if index == 0 { 14.0 } else { 9.0 },
+                wind_speed: if index == 0 { super::env_or("OCEAN_SWELL_WIND", SWELL_WIND) } else { super::env_or("OCEAN_WIND", SEA_WIND) },
                 swell: if index == 0 { 0.9 } else { 0.3 },
                 ..default()
             },

@@ -56,6 +56,8 @@ pub enum Screen {
     Audio,
     /// Free flight: the map of Tahiti and its starting spots.
     Spots,
+    /// The journey's chapters, any of which can be begun.
+    Chapters,
     /// A few seconds at the start before the flight, the trees streaming in around it.
     Takeoff,
     Playing,
@@ -532,6 +534,8 @@ impl Plugin for GamePlugin {
             .add_systems(OnExit(Screen::Tracks), despawn::<MenuRoot>)
             .add_systems(OnEnter(Screen::Spots), spawn_menu)
             .add_systems(OnExit(Screen::Spots), despawn::<MenuRoot>)
+            .add_systems(OnEnter(Screen::Chapters), spawn_menu)
+            .add_systems(OnExit(Screen::Chapters), despawn::<MenuRoot>)
             .add_systems(OnEnter(Screen::Takeoff), spawn_takeoff)
             .add_systems(OnExit(Screen::Takeoff), despawn::<LoadingRoot>)
             .add_systems(Update, takeoff.after(read_controls).run_if(in_state(Screen::Takeoff)))
@@ -1192,6 +1196,13 @@ fn build_course(
     if std::env::var("JOURNEY").is_ok() {
         flight.pending = Some(Mode::Journey);
     }
+    // `GAME_CHAPTER=n`: as if chapter n had been picked in the menu's list of chapters
+    if let Ok(n) = std::env::var("GAME_CHAPTER")
+        && let Ok(n) = n.parse::<usize>()
+    {
+        journey::start_at(n);
+        flight.pending = Some(Mode::Journey);
+    }
     // (the loading screen then goes to the menu, or straight into that flight)
 }
 
@@ -1375,6 +1386,8 @@ fn loading(
             Screen::Playing
         } else if env_or("GAME_MENU", String::new()) == "spots" {
             Screen::Spots
+        } else if env_or("GAME_MENU", String::new()) == "chapters" {
+            Screen::Chapters
         } else {
             Screen::Menu
         });
@@ -1418,6 +1431,11 @@ fn menu_items(screen: Screen, flight: &Flight, settings: &GameSettings, course: 
             items
         }
         Screen::Results => vec!["Fly again".into(), "Menu".into()],
+        Screen::Chapters => {
+            let mut items: Vec<String> = journey::CHAPTERS.iter().map(|c| c.to_string()).collect();
+            items.push("Back".into());
+            items
+        }
         Screen::Spots => {
             let mut items: Vec<String> = course.map(|c| c.spots.iter().map(|s| s.0.clone()).collect()).unwrap_or_default();
             items.push("Back".into());
@@ -1432,7 +1450,7 @@ fn menu_items(screen: Screen, flight: &Flight, settings: &GameSettings, course: 
             if journey::saved_chapter() > 0 {
                 items.push("The journey, from the start".to_string());
             }
-            items.extend(["Free flight", "Time attack", "Settings", "Quit"].map(String::from));
+            items.extend(["Chapters", "Free flight", "Time attack", "Settings", "Quit"].map(String::from));
             items
         }
     }
@@ -1454,6 +1472,7 @@ fn spawn_menu(
         Screen::Audio => ("Audio".to_string(), "Left and right to change a level".to_string()),
         Screen::Tracks => ("Time attack".to_string(), "Pick a track".to_string()),
         Screen::Spots => ("Free flight".to_string(), "Pick where to start".to_string()),
+        Screen::Chapters => ("The journey".to_string(), "Begin at any chapter".to_string()),
         Screen::Results => {
             let c = course.as_deref();
             let total = c.map_or(0.0, |c| c.time + c.penalty);
@@ -1591,7 +1610,7 @@ fn menu_input(
     if controls.back || controls.pause {
         match screen {
             Screen::Audio => next.set(Screen::Settings),
-            Screen::Settings | Screen::Results | Screen::Tracks | Screen::Spots => next.set(Screen::Menu),
+            Screen::Settings | Screen::Results | Screen::Tracks | Screen::Spots | Screen::Chapters => next.set(Screen::Menu),
             Screen::Menu if flight.active.is_some() => next.set(Screen::Playing),
             _ => {}
         }
@@ -1623,6 +1642,15 @@ fn menu_input(
                 }
                 flight.pending = Some(Mode::TimeAttack);
                 next.set(Screen::Takeoff);
+            } else {
+                next.set(Screen::Menu);
+            }
+        }
+        Screen::Chapters => {
+            if selected.0 < journey::CHAPTERS.len() {
+                journey::start_at(selected.0);
+                flight.pending = Some(Mode::Journey);
+                next.set(Screen::Playing);
             } else {
                 next.set(Screen::Menu);
             }
@@ -1659,6 +1687,7 @@ fn menu_input(
                 flight.pending = Some(Mode::Journey);
                 next.set(Screen::Playing);
             }
+            "Chapters" => next.set(Screen::Chapters),
             "Free flight" => next.set(Screen::Spots),
             "Time attack" => next.set(Screen::Tracks),
             "Settings" => next.set(Screen::Settings),

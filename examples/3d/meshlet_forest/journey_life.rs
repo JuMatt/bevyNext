@@ -13,6 +13,8 @@ use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
 
 /// The asset folder of the journey's models (built by script in Blender).
+use crate::sounds::ShotKind;
+
 const MODELS: &str = "trade_wind/journey";
 
 /// Ids of the perches this file keeps current in [`PerchSpots`].
@@ -268,6 +270,14 @@ pub struct Life {
     pub roost: bool,
     /// How many times faster than life the canoe sails (the story's test speed, less one).
     pub hurry: f32,
+    /// What made a sound this frame (what, how big, where): played by the journey's `world_sound`.
+    pub heard: Vec<(ShotKind, f32, Vec3)>,
+}
+
+impl Life {
+    pub fn hear(&mut self, kind: ShotKind, size: f32, at: Vec3) {
+        self.heard.push((kind, size, at));
+    }
 }
 
 #[derive(Component)]
@@ -1068,6 +1078,8 @@ pub fn verbs(
         if life.canoe.shown && life.canoe.position().distance(here) < 420.0 {
             life.canoe.attention = 14.0;
             life.events.push(LifeEvent::Hailed);
+            let canoe = life.canoe.position();
+            life.hear(ShotKind::Conch, 1.0, canoe);
         }
     }
     // Skim: low over a boil, or among flying fish in the air, the bill takes one
@@ -1079,6 +1091,7 @@ pub fn verbs(
             life.events.push(LifeEvent::Caught);
             air.stamina = (air.stamina + 40.0).min(100.0);
             life.spawn.push(Spawn::new(Kind::Splash, here.with_y(0.1)).many(5, 0.4));
+            life.hear(ShotKind::Splash, 0.12, here);
         }
     }
 }
@@ -1188,6 +1201,7 @@ pub fn creatures(
                     c.index = life.flock + joined;
                     joined += 1;
                     life.events.push(LifeEvent::Joined);
+                    life.hear(ShotKind::Reply, 0.9 + 0.3 * hash(c.index as u32 * 7 + 3), c.at);
                 }
             }
             Kind::Leaving => {
@@ -1239,6 +1253,7 @@ pub fn creatures(
                             c.state = 0;
                             c.timer = 7.0 + 9.0 * hash(c.index as u32 + (now as u32));
                             life.spawn.push(Spawn::new(Kind::Splash, c.at.with_y(0.1)).many(3, 0.3));
+                            life.hear(ShotKind::Splash, 0.16, c.at);
                         }
                     }
                 }
@@ -1315,6 +1330,7 @@ pub fn creatures(
                 }
                 if c.index == 0 && (now * 2.0 + c.phase).fract() < dt * 2.0 && flying {
                     life.spawn.push(Spawn::new(Kind::Splash, c.at.with_y(0.05)));
+                    life.hear(ShotKind::Splash, 0.02, c.at);
                 }
                 if c.age > 240.0 {
                     commands.entity(entity).despawn();
@@ -1344,6 +1360,7 @@ pub fn creatures(
                 look = Some(dir + Vec3::Y * c.phase.cos() * 0.7);
                 if arc > 0.0 && (c.phase - dt * 2.3).sin() <= 0.0 {
                     life.spawn.push(Spawn::new(Kind::Splash, c.at.with_y(0.05)).many(2, 0.3));
+                    life.hear(ShotKind::Splash, 0.24, c.at);
                 }
             }
             Kind::Whale | Kind::Calf => {
@@ -1367,6 +1384,7 @@ pub fn creatures(
                     c.timer = if calf { 12.0 } else { 17.0 };
                     let blow = c.at + Vec3::Y * 1.8;
                     life.spawn.push(Spawn { vel: Vec3::Y * 6.5, scale: 1.6, ..Spawn::new(Kind::Splash, blow).many(if calf { 5 } else { 14 }, 0.4) });
+                    life.hear(ShotKind::Blow, if calf { 0.5 } else { 1.0 }, blow);
                 }
                 if !calf && life.breach && c.state == 0 {
                     c.state = 1;
@@ -1380,6 +1398,7 @@ pub fn creatures(
                     // (white water where she leaves the sea)
                     if (c.age - dt) < 0.9 && c.age >= 0.9 {
                         life.spawn.push(Spawn { vel: Vec3::Y * 5.0, scale: 3.0, ..Spawn::new(Kind::Splash, c.at.with_y(0.3)).many(18, 4.0) });
+                        life.hear(ShotKind::Splash, 0.6, c.at);
                     }
                     pitch = 1.15 * (1.0 - k * 1.5).max(-0.2);
                     roll = k * 2.2;
@@ -1388,6 +1407,7 @@ pub fn creatures(
                         c.timer = 40.0;
                         life.events.push(LifeEvent::Breached);
                         life.spawn.push(Spawn { vel: Vec3::Y * 10.0, scale: 5.0, ..Spawn::new(Kind::Splash, c.at.with_y(0.3)).many(50, 8.0) });
+                        life.hear(ShotKind::Splash, 1.0, c.at);
                     }
                     c.at.y = wanted.y;
                 } else if c.state == 2 && c.timer < 0.0 {

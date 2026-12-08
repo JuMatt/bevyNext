@@ -893,8 +893,11 @@ fn main() {
         // photographs show a nearly clean sea outside the reef (coverage falls about tenfold
         // per 0.01 of the cutoff)
         .insert_resource(bevy_fft::prelude::OceanSurfaceSettings {
-            foam_cutoff: bevy_fft::prelude::OceanSurfaceSettings::default().foam_cutoff - 0.04,
-            far_foam_cutoff: bevy_fft::prelude::OceanSurfaceSettings::default().far_foam_cutoff - 0.04,
+            // (`OCEAN_FOAM`, `OCEAN_CHOP`, `OCEAN_AMP`: to try other sea states)
+            foam_cutoff: bevy_fft::prelude::OceanSurfaceSettings::default().foam_cutoff - env_or("OCEAN_FOAM", 0.04_f32),
+            far_foam_cutoff: bevy_fft::prelude::OceanSurfaceSettings::default().far_foam_cutoff - env_or("OCEAN_FOAM", 0.04_f32),
+            choppiness: env_or("OCEAN_CHOP", bevy_fft::prelude::OceanSurfaceSettings::default().choppiness),
+            amplitude: env_or("OCEAN_AMP", 1.0_f32),
             ..default()
         })
         .insert_resource(bevy_fft::prelude::WaterMedium(bevy_fft::prelude::WaterMediumUniform::jerlov(

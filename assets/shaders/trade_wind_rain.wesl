@@ -54,7 +54,9 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // nothing but lines rushing out of one point ahead)
     let across = velocity - eye_velocity.xyz * 0.35;
     let along = normalize(across);
-    let length = clamp(length(across) * params.z, 0.05, 0.8);
+    // (short: a drop with a tail, not a line; the long streaks of the first rain read as
+    // scratches on the picture, worst in a flash of lightning)
+    let length = clamp(length(across) * params.z, 0.04, 0.2);
     let side = normalize(cross(along, vec3<f32>(1.0, 0.0, 0.0)));
     let up = cross(along, side);
     let ring = f32(along_share > 0.1 && along_share < 0.9);
@@ -83,7 +85,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let body = 0.45 + 0.55 * facing;
     let tail = 1.0 - 0.6 * smoothstep(0.3, 1.0, in.uv.x);
     // (none in the eye itself; far ones fainter: there the air's own grey has them)
-    let near = smoothstep(0.25, 1.2, distance);
+    let near = smoothstep(0.5, 2.2, distance);
     let far = 1.0 - 0.5 * smoothstep(6.0, 14.0, distance);
     let alpha = glow.a * body * tail * near * far;
     return vec4<f32>(glow.rgb * (0.7 + 0.5 * facing), alpha);

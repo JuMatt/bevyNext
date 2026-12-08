@@ -58,6 +58,26 @@ fn save(chapter: usize) {
     let _ = std::fs::write(save_path(), chapter.to_string());
 }
 
+/// The chapters as the menu lists them (`start_at` takes the index).
+pub const CHAPTERS: [&str; 8] = [
+    "Prologue   The storm",
+    "I   The Empty Sea",
+    "II   The Bird Pile",
+    "III   The Green Island",
+    "IV   The Crossing",
+    "V   The Mountain that Makes the Clouds",
+    "VI   The Pass",
+    "Epilogue   The branch",
+];
+
+/// The chapter the menu asked for (`usize::MAX`: none, the saved one).
+static WANTED: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// The journey's next start is at this chapter, whatever was saved.
+pub fn start_at(chapter: usize) {
+    WANTED.store(chapter, Ordering::Relaxed);
+}
+
 pub fn forget_save() {
     save(0);
 }
@@ -421,7 +441,11 @@ impl Plugin for JourneyPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((MaterialPlugin::<WeatherMaterial>::default(), MaterialPlugin::<RainMaterial>::default()))
             .add_audio_source::<crate::sounds::Storm>()
-            .add_systems(Startup, storm_sound)
+            .add_audio_source::<crate::sounds::Scene>()
+            .add_audio_source::<crate::sounds::Shot>()
+            .add_systems(Startup, (storm_sound, world_sound_setup))
+            .add_systems(Update, world_sound.after(super::chase_camera).after(rain))
+            .add_systems(Update, sea_state)
             .init_resource::<Journey>()
             .init_resource::<Life>()
             .add_systems(Startup, life::setup_life)
@@ -540,8 +564,13 @@ fn begin(mut commands: Commands, wanted: Option<Res<Begin>>, mut j: ResMut<Journ
         j.places = Some(p);
     }
     let asked: Vec<usize> = std::env::var("JOURNEY").ok().map(|s| s.split(',').filter_map(|p| p.trim().parse().ok()).collect()).unwrap_or_default();
-    let chapter = asked.first().copied().unwrap_or_else(saved_chapter).min(7);
-    let beat = asked.get(1).copied().unwrap_or(0);
+    // (the menu's choice of chapter first, then the test's, then where it was left)
+    let picked = WANTED.swap(usize::MAX, Ordering::Relaxed);
+    let (chapter, beat) = if picked != usize::MAX {
+        (picked.min(7), 0)
+    } else {
+        (asked.first().copied().unwrap_or_else(saved_chapter).min(7), asked.get(1).copied().unwrap_or(0))
+    };
     j.fade = 1.0;
     j.fade_to = 1.0;
     j.change = Some((chapter, beat));
@@ -1649,12 +1678,18 @@ fn mountain(c: &mut Ctx) {
             let k = (c.j.acc[1] as usize + 1).min(p.valley.len() - 1);
             let at = p.valley[k] + Vec3::Y * 110.0;
             c.go(at, 260.0).call = true;
-            if c.over(at.xz(), 320.0) {
+            // (nearer than the goal's own radius, so that the call it asks for is made on the way)
+            if c.over(at.xz(), 200.0) {
                 c.j.acc[1] += 1.0;
             }
             if c.happened(LifeEvent::Called) && c.dem.forest_cover(c.here.x, c.here.z) > 0.4 && c.j.acc[2] < 3.0 {
                 c.j.acc[2] += 1.0;
                 let canopy = c.dem.ground(c.here.x, c.here.z) + 22.0;
+                let heard_at = c.here + c.forward.with_y(0.0) * 40.0;
+                if c.j.log {
+                    info!("Journey: forest birds answer.");
+                }
+                c.life.hear(crate::sounds::ShotKind::Reply, 1.17, heard_at);
                 c.life.spawn.push(Spawn { scale: 0.55, ..Spawn::new(Kind::ForestBird, Vec3::new(c.here.x, canopy, c.here.z) + c.forward.with_y(0.0) * 40.0).many(6, 25.0) });
             }
             if c.over(p.falls.xz(), 900.0) || c.j.acc[1] as usize >= p.valley.len() - 2 {
@@ -2357,6 +2392,272 @@ fn storm_sound(mut commands: Commands, mut storms: ResMut<Assets<crate::sounds::
     commands.insert_resource(StormSound { rain, thunder, claps: 0.0 });
 }
 
+/// The sea goes with the wind: the journey's storm and squall raise it, its calm morning
+/// lays it flat, and every other mode has the trade wind's sea. The wind moves slowly to
+/// where the chapter has it (a sea does not change in a second), and the spectra are remade
+/// as it goes.
+fn sea_state(
+    time: Res<Time>,
+    j: Res<Journey>,
+    flight: Res<Flight>,
+    mut cascades: Query<(&bevy_fft::prelude::OceanCascade, &mut bevy_fft::prelude::OceanSimSettings)>,
+    mut now: Local<Option<f32>>,
+) {
+    let fair = env_or("OCEAN_WIND", tahiti::SEA_WIND);
+    let wanted = if flight.active == Some(Mode::Journey) {
+        // (the air's wind, with the squall's rain worth a few metres a second more of it)
+        (fair + (j.env.wind_speed - 9.0) * 0.9 + 3.0 * j.env.rain).clamp(4.0, 19.0)
+    } else {
+        fair
+    };
+    let wind = now.get_or_insert(fair);
+    let step = 0.5 * time.delta_secs().min(0.05) * if j.fade > 0.9 { 40.0 } else { 1.0 };
+    *wind += (wanted - *wind).clamp(-step, step);
+    let swell = env_or("OCEAN_SWELL_WIND", tahiti::SWELL_WIND) + (*wind - fair) * 0.6;
+    for (cascade, mut settings) in &mut cascades {
+        let speed = if cascade.index == 0 { swell } else { *wind };
+        if (settings.wind_speed - speed).abs() > 0.08 {
+            settings.wind_speed = speed;
+        }
+    }
+}
+
+/// The world's sounds (`sounds::Scene`, `sounds::Shot`): the levels the game keeps current,
+/// and the sounds that happen once, ready to play.
+#[derive(Resource)]
+struct WorldSound {
+    scene: crate::sounds::Scene,
+    /// Splashes from a fish's to a whale's.
+    splash: [Handle<crate::sounds::Shot>; 4],
+    blow: Handle<crate::sounds::Shot>,
+    conch: Handle<crate::sounds::Shot>,
+    reply: [Handle<crate::sounds::Shot>; 3],
+    /// When a small splash, a reply and the conch were last heard, and when the conch is due
+    /// (it answers a call a moment after it).
+    last: [f32; 3],
+    conch_due: Option<(f32, f32)>,
+}
+
+fn world_sound_setup(mut commands: Commands, mut scenes: ResMut<Assets<crate::sounds::Scene>>, mut shots: ResMut<Assets<crate::sounds::Shot>>) {
+    use crate::sounds::{Scene, Shot, ShotKind};
+    use bevy::audio::Decodable as _;
+    let scene = Scene::default();
+    commands.spawn((AudioPlayer(scenes.add(scene.clone())), PlaybackSettings::LOOP));
+    let mut shot = |kind, size| shots.add(Shot { kind, size });
+    let sound = WorldSound {
+        scene,
+        splash: [0.03, 0.2, 0.6, 1.0].map(|size| shot(ShotKind::Splash, size)),
+        blow: shot(ShotKind::Blow, 1.0),
+        conch: shot(ShotKind::Conch, 1.0),
+        reply: [0.9, 1.04, 1.17].map(|size| shot(ShotKind::Reply, size)),
+        last: [-10.0; 3],
+        conch_due: None,
+    };
+    // `MUSIC_DUMP=dir`: each of the world's sounds alone, written as a WAV (to check levels
+    // and look at their spectra, since nothing here can listen)
+    if let Ok(dir) = std::env::var("MUSIC_DUMP") {
+        let solo = |set: &dyn Fn(&Scene)| {
+            let s = Scene::default();
+            s.volume.set(1.0);
+            set(&s);
+            s
+        };
+        let all: [(&str, Scene); 11] = [
+            ("sea", solo(&|s| s.sea.set(1.0))),
+            ("surf", solo(&|s| s.surf.set(1.0))),
+            ("skim", solo(&|s| s.skim.set(1.0))),
+            ("forest", solo(&|s| s.forest.set(1.0))),
+            ("falls", solo(&|s| s.falls.set(1.0))),
+            ("colony", solo(&|s| s.colony.set(1.0))),
+            ("whale", solo(&|s| s.whale.set(1.0))),
+            ("dolphin", solo(&|s| s.dolphin.set(1.0))),
+            ("canoe", solo(&|s| s.canoe.set(1.0))),
+            ("village", solo(&|s| s.village.set(1.0))),
+            ("flap", solo(&|s| s.flap.set(1.0))),
+        ];
+        for (name, s) in all {
+            // (the wings: a beat of 3.3 a second, stepped as the game steps it, 60 times a second)
+            let beat = s.beat.clone();
+            let mut n = 0u32;
+            let flapping = name == "flap";
+            let samples = s.decoder().inspect(move |_| {
+                n += 1;
+                if flapping && n % 735 == 0 {
+                    beat.set(n as f32 / 44100.0 * 3.3 * std::f32::consts::TAU);
+                }
+            });
+            crate::sounds::dump(&format!("{dir}/world_{name}.wav"), samples, 24.0);
+        }
+        for (name, kind, size, seconds) in [
+            ("splash_fish", ShotKind::Splash, 0.03, 1.0),
+            ("splash_dolphin", ShotKind::Splash, 0.2, 1.5),
+            ("splash_whale", ShotKind::Splash, 1.0, 3.5),
+            ("blow", ShotKind::Blow, 1.0, 1.5),
+            ("conch", ShotKind::Conch, 1.0, 3.3),
+            ("reply", ShotKind::Reply, 1.04, 0.8),
+        ] {
+            crate::sounds::dump(&format!("{dir}/shot_{name}.wav"), Shot { kind, size }.decoder().chain(std::iter::repeat(0.0)), seconds);
+        }
+        let storm = crate::sounds::Storm { rain: crate::sounds::Shared::new(1.0), thunder: crate::sounds::Shared::new(0.0) };
+        let thunder = storm.thunder.clone();
+        let mut n = 0u32;
+        let samples = storm.decoder().inspect(move |_| {
+            n += 1;
+            if n == 44100 * 3 {
+                thunder.set(1.9);
+            }
+        });
+        crate::sounds::dump(&format!("{dir}/storm.wav"), samples, 14.0);
+    }
+    commands.insert_resource(sound);
+}
+
+/// What the bird hears of the world: how near the sea, the surf, the forest, falling water
+/// and each kind of creature are, kept current for [`sounds::Scene`]; and the splashes, blows,
+/// answering calls and the canoe's conch, played as they happen.
+fn world_sound(
+    mut commands: Commands,
+    time: Res<Time>,
+    screen: Res<State<Screen>>,
+    flight: Res<Flight>,
+    settings: Res<super::GameSettings>,
+    j: Res<Journey>,
+    mut life: ResMut<Life>,
+    island: Option<Res<tahiti::Island>>,
+    origin: Res<MapOrigin>,
+    birds: Query<(&Bird, &Transform)>,
+    creatures: Query<&life::Creature>,
+    mut sound: ResMut<WorldSound>,
+) {
+    use crate::sounds::ShotKind;
+    let heard = std::mem::take(&mut life.heard);
+    let playing = *screen.get() == Screen::Playing && flight.active.is_some();
+    let volume = if playing { settings.sfx_level as f32 / 10.0 } else { 0.0 };
+    let s = &sound.scene;
+    s.volume.set(volume);
+    let (Some(island), Ok((bird, t)), true) = (island, birds.single(), playing) else {
+        sound.conch_due = None;
+        return;
+    };
+    let journey = flight.active == Some(Mode::Journey) && j.fade < 0.9;
+    let dem = &island.dem;
+    let here = origin.map(t.translation);
+    let (x, z) = (here.x, here.z);
+    let ground = dem.ground(x, z).max(0.0);
+    let at_sea = dem.model(x, z) <= 0.5;
+    let near = |d: f32, reach: f32| 1.0 / (1.0 + (d / reach) * (d / reach));
+    // The sea: loud close over it, gone a few hundred metres up or inland
+    let shore = if at_sea { dem.coast_distance(x, z) } else { dem.inland_distance(x, z) };
+    let low = (-(here.y - 1.0).max(0.0) / 70.0).exp();
+    s.sea.set(if at_sea { 0.25 + 0.75 * low } else { near(shore, 120.0) * (-(here.y - ground).max(0.0) / 120.0).exp() * 0.6 });
+    // Surf: on the shore and on the reef's crest, by how hard the sea breaks there
+    let reef = if at_sea { (shore - dem.reef_distance(x, z)).abs() } else { 1.0e6 };
+    let breaking = near(shore, 110.0).max(near(reef, 140.0));
+    s.surf.set(breaking * (0.35 + 0.65 * dem.surf(x, z)) * (-(here.y - ground).max(0.0) / 260.0).exp());
+    let flying = matches!(bird.perch, Perch::Flying);
+    s.skim.set(if flying && at_sea && here.y < 0.75 { (bird.speed / 22.0).clamp(0.3, 1.0) } else { 0.0 });
+    // The forest: under and just over the trees
+    let over = (here.y - ground).max(0.0);
+    let mut forest = if at_sea { 0.0 } else { dem.forest_cover(x, z) * (-(over - 25.0).max(0.0) / 70.0).exp() };
+    // Falling water: the nearest fall, louder the more water goes over it
+    let mut falls = 0.0f32;
+    for f in &dem.rivers.falls {
+        let d = (f.bottom - here).length().min((f.top - here).length());
+        if d < 1500.0 {
+            falls = falls.max(near(d, 60.0 + f.drop.min(200.0) * 0.8));
+        }
+    }
+    // The creatures (the journey's): seabirds, whales, dolphins, the forest's birds
+    let (mut colony, mut whale, mut dolphin) = (0.0f32, 0.0f32, 0.0f32);
+    let mut canoe = 0.0;
+    let mut village = 0.0;
+    if journey {
+        for c in &creatures {
+            let d = c.at.distance(here);
+            match c.kind {
+                Kind::Pile(_) | Kind::Passing | Kind::Frigate | Kind::Leaving => colony += near(d, 55.0) * 0.3,
+                Kind::Wild | Kind::Rising => colony += near(d, 70.0) * 0.5,
+                Kind::Flock => colony += near(d, 25.0) * 0.04,
+                Kind::Whale | Kind::Calf => whale = whale.max(near(d, 420.0)),
+                Kind::Dolphin(_) => dolphin = dolphin.max(near(d, 60.0)),
+                Kind::ForestBird => forest = forest.max(near(d, 120.0)),
+                _ => {}
+            }
+        }
+        if life.canoe.shown {
+            canoe = near(life.canoe.position().distance(here), 28.0);
+        }
+        if let Some(p) = j.places.as_ref() {
+            falls = falls.max(near(p.falls.distance(here), 320.0));
+            // (the epilogue's years: the hamlet under the tree is heard while it stands)
+            if j.chapter == 7 && (1..=5).contains(&j.beat) {
+                village = near(p.village.distance(here), 160.0).max(0.4);
+            }
+        }
+    }
+    s.forest.set(forest);
+    s.falls.set(falls);
+    s.colony.set(colony.min(1.0));
+    // (whales are heard best low over the water they sing in)
+    s.whale.set(whale * (0.35 + 0.65 * low));
+    s.dolphin.set(dolphin);
+    s.canoe.set(canoe);
+    s.village.set(village);
+    s.flap.set(if flying { bird.flapping.clamp(0.0, 1.0) } else { 0.0 });
+    s.beat.set(bird.flap_phase);
+    // What happened: each heard by how big it is and how far
+    let now = time.elapsed_secs();
+    let play = |commands: &mut Commands, handle: &Handle<crate::sounds::Shot>, level: f32| {
+        if level * volume > 0.02 {
+            commands.spawn((AudioPlayer(handle.clone()), PlaybackSettings::DESPAWN.with_volume(bevy::audio::Volume::Linear((level * volume).min(1.0)))));
+        }
+    };
+    let mut played = 0;
+    for (kind, size, at) in heard {
+        if !journey || played >= 3 {
+            break;
+        }
+        let d = at.distance(here);
+        match kind {
+            ShotKind::Splash => {
+                if size < 0.1 && now - sound.last[0] < 0.25 {
+                    continue;
+                }
+                if size < 0.1 {
+                    sound.last[0] = now;
+                }
+                let which = if size < 0.1 { 0 } else if size < 0.4 { 1 } else if size < 0.8 { 2 } else { 3 };
+                play(&mut commands, &sound.splash[which], near(d, 18.0 + 420.0 * size) * (0.45 + 0.55 * size));
+                played += 1;
+            }
+            ShotKind::Blow => {
+                play(&mut commands, &sound.blow, near(d, 220.0) * (0.5 + 0.5 * size));
+                played += 1;
+            }
+            ShotKind::Reply => {
+                if now - sound.last[1] > 0.35 {
+                    sound.last[1] = now;
+                    play(&mut commands, &sound.reply[((size - 0.9) / 0.3 * 2.99).clamp(0.0, 2.0) as usize], near(d, 140.0).max(0.3));
+                    played += 1;
+                }
+            }
+            ShotKind::Conch => {
+                // (the crew answer a call with the conch, a breath after it, and not every time)
+                if now - sound.last[2] > 16.0 && sound.conch_due.is_none() {
+                    sound.conch_due = Some((now + 1.3, near(d, 170.0).max(0.25)));
+                }
+            }
+        }
+    }
+    if let Some((due, level)) = sound.conch_due
+        && now >= due
+    {
+        sound.conch_due = None;
+        sound.last[2] = now;
+        play(&mut commands, &sound.conch, level);
+    }
+}
+
 /// The rain, every drop a particle moved on the GPU (`trade_wind_rain.wesl`).
 #[derive(Asset, TypePath, bevy::render::render_resource::AsBindGroup, Clone)]
 pub struct RainMaterial {
@@ -2445,7 +2746,7 @@ fn rain(
         for n in 0..RAIN_DROPS as u32 {
             let place = [rand(), rand(), rand()];
             // (2 to 5 mm across, drawn a little over life size; the big ones fall faster)
-            let size = 0.0035 + 0.0055 * rand().powi(2);
+            let size = 0.006 + 0.008 * rand().powi(2);
             let fall = 6.0 + 4.0 * (size - 0.0035) / 0.0055 + rand();
             for part in [[0.0, 0.0], [0.3, 0.0], [0.3, 0.25], [0.3, 0.5], [0.3, 0.75], [1.0, 0.0]] {
                 positions.push(place);
@@ -2489,7 +2790,7 @@ fn rain(
             // all; lightning shows every drop for an instant
             // (not much lighter: a thin bright line gets a dark rim from the sharpening that
             // follows)
-            let glow = (j.veil + Vec3::new(0.6, 0.7, 1.0) * flash * 0.9) * 2.2 + Vec3::splat(0.03);
+            let glow = (j.veil + Vec3::new(0.6, 0.7, 1.0) * flash * 0.45) * 2.2 + Vec3::splat(0.03);
             m.glow = glow.extend(0.5);
         }
     }
@@ -2549,12 +2850,12 @@ fn interface(
             .spawn((Hud, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }))
             .with_children(|h| {
                 h.spawn((Fade, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
-                h.spawn((Card, Node { position_type: PositionType::Absolute, left: Val::Percent(5.0), bottom: Val::Percent(8.0), ..default() }, Text::new(""), thin(30.0), TextColor(Color::WHITE)));
+                h.spawn((Card, Node { position_type: PositionType::Absolute, left: Val::Percent(5.0), bottom: Val::Percent(8.0), ..default() }, Text::new(""), thin(52.0), TextColor(Color::WHITE)));
                 h.spawn((
                     Prompt,
                     Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), bottom: Val::Percent(7.0), justify_content: JustifyContent::Center, ..default() },
                     Text::new(""),
-                    thin(24.0),
+                    thin(38.0),
                     TextColor(Color::WHITE),
                     TextLayout::justify(Justify::Center),
                 ));
@@ -2562,7 +2863,7 @@ fn interface(
                     Title,
                     Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(40.0), justify_content: JustifyContent::Center, ..default() },
                     Text::new(""),
-                    thin(64.0),
+                    thin(96.0),
                     TextColor(Color::WHITE),
                     TextLayout::justify(Justify::Center),
                 ));
