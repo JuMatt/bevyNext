@@ -160,7 +160,8 @@ pub struct Sky {
     pub rain: f32,
     /// The tower of cloud over Tahiti.
     pub tower: bool,
-    /// A floor of cloud at this altitude (seen from above it), if any.
+    /// A floor of cloud seen from above it, if any: the altitude of its crests over the high
+    /// island (lower out to sea, see [`cloud_floor`]).
     pub floor: Option<f32>,
     /// The squall's wall: a point on its foot and the way it moves (map x, z).
     pub wall: Option<(Vec2, Vec2)>,
@@ -1092,11 +1093,12 @@ fn story(
                     c.place = Some(Place::Air(at, (c.p.tahiti_top - at).with_y(-250.0)));
                 }
                 Ok("above") => {
-                    // (mid-morning, the sun low in the east-north-east and to the left: the
-                    // picture is lit from one side, its folds in long shadow)
-                    c.j.clock_to = 8.4;
-                    let at = c.p.summit + Vec3::new(-700.0, 160.0, -500.0);
-                    c.place = Some(Place::Air(at, (c.p.summit - at).with_y(-120.0)));
+                    // (mid-afternoon, the sun low in the north-west, to the right and a little
+                    // behind: the picture is lit from one side, its folds in long shadow; the
+                    // summit dark ahead)
+                    c.j.clock_to = 16.2;
+                    let at = c.p.summit + Vec3::new(450.0, 130.0, -1110.0);
+                    c.place = Some(Place::Air(at, (c.p.summit - at).with_y(-160.0)));
                 }
                 _ => {}
             }
@@ -1264,7 +1266,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
         }
         6 => {
             c.j.clock_to = 15.6;
-            c.j.sky = Sky { floor: Some(1500.0), cover: 1.1, ..Sky::fair() };
+            c.j.sky = Sky { floor: Some(FLOOR_TOP), cover: 1.1, ..Sky::fair() };
             c.life.canoe.place(p.te_pari, Vec2::new(-1.0, 0.0));
             c.life.canoe.mode = CanoeMode::Hold;
             c.life.canoe.sails = Sails::Storm;
@@ -1394,7 +1396,7 @@ fn free_sky(which: usize) -> (Sky, AirEnv, f32) {
             AirEnv { rain: 1.0, gusts: 6.0, ..airs::trade(13.0) },
             16.0,
         ),
-        4 => (Sky { floor: Some(1500.0), cover: 1.1, ..Sky::fair() }, airs::trade(8.0), 13.0),
+        4 => (Sky { floor: Some(FLOOR_TOP), cover: 1.1, ..Sky::fair() }, airs::trade(8.0), 13.0),
         _ => (Sky { cover: 0.9, ..Sky::fair() }, airs::trade(9.0), 16.6),
     }
 }
@@ -1971,7 +1973,8 @@ fn crossing(c: &mut Ctx) {
 fn mountain(c: &mut Ctx) {
     let p = c.p;
     let base = 950.0;
-    let top = 1500.0;
+    // (the cloud's top where the bird is: higher toward the summit)
+    let top = cloud_floor(FLOOR_TOP, p.summit.xz(), c.here.xz()).1;
     // In the cloud there is only white, and a brighter patch overhead
     let in_cloud = c.here.y > base && c.here.y < top;
     if c.j.beat >= 3 {
@@ -1984,7 +1987,7 @@ fn mountain(c: &mut Ctx) {
         };
         c.j.sky.visibility = visibility;
         c.j.sky.fog = fog;
-        c.j.sky.floor = Some(top);
+        c.j.sky.floor = Some(FLOOR_TOP);
     }
     match c.j.beat {
         0 => {
@@ -2059,9 +2062,10 @@ fn mountain(c: &mut Ctx) {
         }
         5 => {
             // Above the cloud: hard light, a floor of cloud to every horizon, a few dark
-            // summits standing out of it like islands
+            // summits standing out of it like islands (the afternoon's low sun from one side,
+            // long shadows in its folds: the white and gold of the design's palette)
             if c.first() {
-                c.j.clock_to = 13.0;
+                c.j.clock_to = 15.2;
                 c.j.sky.cover = 1.1;
                 c.j.env.thermals.push(Thermal { at: p.summit.xz(), radius: 600.0, strength: 3.0, bottom: top - 100.0, top: p.summit.y + 260.0 });
                 c.reveal(p.summit + Vec3::Y * 40.0, 7.0);
@@ -2432,6 +2436,24 @@ fn sun_at(clock: f32) -> (Vec3, f32) {
     (towards, light)
 }
 
+/// The sea of cloud of chapters 5 and 6: its crests' altitude over the middle of the high island.
+const FLOOR_TOP: f32 = 1720.0;
+/// How far its heaps stand above its hollows, metres.
+const FLOOR_RELIEF: f32 = 300.0;
+/// How much lower its crests are far out to sea, and how far out half of that is reached.
+const FLOOR_DROP: f32 = 700.0;
+const FLOOR_RADIUS: f32 = 16_000.0;
+
+/// The sea of cloud at `xz` (map coordinates), as `trade_wind_weather.wesl` draws it: the
+/// altitude of its crests and of its mean surface. It piles against the high island (the trade
+/// wind lifts the air up its slopes) and lies lower out to sea, so the far islands' teeth stand
+/// out of it.
+pub fn cloud_floor(top: f32, centre: Vec2, xz: Vec2) -> (f32, f32) {
+    let d = xz.distance(centre) / FLOOR_RADIUS;
+    let crests = top - FLOOR_DROP * (1.0 - (-d * d * 0.69).exp());
+    (crests, crests - FLOOR_RELIEF * 0.55)
+}
+
 #[derive(Component)]
 struct Rain;
 #[derive(Component)]
@@ -2500,19 +2522,20 @@ fn weather(
     origin: Res<MapOrigin>,
     mut config: ResMut<crate::Config>,
     mut lights: Query<(&mut Transform, &mut DirectionalLight), Without<Camera3d>>,
-    cameras: Query<(Entity, &Transform, Option<&DistanceFog>), With<Camera3d>>,
+    mut cameras: Query<(Entity, &Transform, Option<&DistanceFog>, Option<&mut bevy::camera::Exposure>), With<Camera3d>>,
     mut bake: ResMut<tahiti::SunBake>,
     mut refresh: ResMut<crate::sky_light::SkyLightRefresh>,
     mut clouds: ResMut<Assets<crate::CloudMaterial>>,
     (mut meshes, mut materials, mut weathers): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>, ResMut<Assets<WeatherMaterial>>),
     mut skies: Query<(&Weather, &mut Transform, &mut Visibility, &MeshMaterial3d<WeatherMaterial>), (Without<Camera3d>, Without<DirectionalLight>)>,
     mut bolts: Query<(&mut Transform, &mut Visibility), (With<Bolt>, Without<Camera3d>, Without<DirectionalLight>, Without<Weather>)>,
-    (mut lit_for, mut made, mut shown, mut struck): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>),
+    (mut lit_for, mut made, mut shown, mut struck, mut base_ev): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>, Local<Option<f32>>),
 ) {
     let dt = time.delta_secs().min(0.05);
-    let Ok((camera, eye, fog_now)) = cameras.single() else {
+    let Ok((camera, eye, fog_now, exposure)) = cameras.single_mut() else {
         return;
     };
+    let eye = *eye;
     // The sky eases to what the story asks
     let k = 1.0 - (-0.7 * dt * j.speed).exp();
     let want = j.sky;
@@ -2680,6 +2703,17 @@ fn weather(
     let tower_on = ease(&mut shown[0], sky.tower);
     let squall_on = ease(&mut shown[1], sky.wall.is_some());
     let sea_on = ease(&mut shown[2], sky.floor.is_some());
+    // The eye stops down over the bright floor of cloud (and the sky above it deepens), as a
+    // camera does: the design's "exposure carries each chapter"
+    if let Some(mut exposure) = exposure {
+        let base = *base_ev.get_or_insert(exposure.ev100);
+        let over = sky.floor.map_or(0.0, |top| {
+            let (_, mean) = cloud_floor(top, j.places.as_ref().map_or(Vec2::ZERO, |p| p.tahiti_top.xz()), eye_map.xz());
+            ((eye_map.y - mean + 50.0) / 150.0).clamp(0.0, 1.0)
+        });
+        let want = base + 0.35 * over * sea_on;
+        exposure.ev100 += (want - exposure.ev100) * (1.0 - (-1.5 * dt).exp());
+    }
     // (close weather is the same all the way up; fair-weather haze lies low over the sea)
     let closed = 1.0 - ((sky.visibility - 600.0) / 4400.0).clamp(0.0, 1.0);
     let scale_height = 1800.0 + 100_000.0 * closed * closed;
@@ -2740,11 +2774,13 @@ fn weather(
                 }
             }
             Weather::CloudSea => {
-                let top = sky.floor.unwrap_or(1500.0);
-                let above = eye_map.y > top - 420.0;
+                let top = sky.floor.unwrap_or(FLOOR_TOP);
+                let (_, mean) = cloud_floor(top, tower_at.xz(), eye_map.xz());
+                let above = eye_map.y > mean - FLOOR_RELIEF;
                 *visible = if sea_on > 0.0 && above { Visibility::Inherited } else { Visibility::Hidden };
                 m.kind.y = sea_on;
-                m.place = Vec4::new(top, 520.0, 0.0, 0.0);
+                m.place = Vec4::new(top, FLOOR_RELIEF, tower_at.x, tower_at.z);
+                m.extent = Vec4::new(FLOOR_DROP, FLOOR_RADIUS, 0.0, 0.0);
                 t.translation = eye.translation;
                 t.scale = Vec3::splat(15_000.0);
             }
