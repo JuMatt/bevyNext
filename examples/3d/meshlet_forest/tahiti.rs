@@ -221,6 +221,35 @@ impl Dem {
         -self.corner
     }
 
+    /// The elevation model, coarse, for shaders that need only the shape of the land (the
+    /// weather's caps of cloud, `trade_wind_weather.wesl`): one texel per `step` cells, the
+    /// highest of them (a cap must not cut a peak), metres over 2048 in a byte. With the map
+    /// rectangle it covers: x, z of its north-west corner, its size.
+    pub fn coarse_heights(&self, step: usize) -> (Image, Vec4) {
+        let (w, h) = (self.width.div_ceil(step), self.height.div_ceil(step));
+        let mut data = Vec::with_capacity(w * h);
+        for j in 0..h {
+            for i in 0..w {
+                let mut top = 0.0_f32;
+                for jj in j * step..((j + 1) * step).min(self.height) {
+                    for ii in i * step..((i + 1) * step).min(self.width) {
+                        top = top.max(self.data[jj * self.width + ii]);
+                    }
+                }
+                data.push(((top.max(0.0) / 2048.0).min(1.0) * 255.0).round() as u8);
+            }
+        }
+        let mut image = Image::new(
+            Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            data,
+            TextureFormat::R8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.sampler = ImageSampler::linear();
+        (image, Vec4::new(self.corner.x, self.corner.y, (w * step) as f32 * self.east, (h * step) as f32 * self.south))
+    }
+
     /// World x, z of a latitude and longitude.
     pub fn world_at(&self, lat: f64, lon: f64) -> Vec2 {
         let (lon0, lat0, dlon, dlat) = self.geo;

@@ -1087,9 +1087,16 @@ fn story(
                 Ok("ridge") => {
                     c.j.clock_to = 11.4;
                     c.j.sky = Sky { cover: 0.72, cloud_base: 1450.0, tower: true, visibility: 240_000.0, ..Sky::fair() };
-                    c.life.canoe.place(c.p.bay, Vec2::NEG_Y);
-                    c.life.canoe.mode = CanoeMode::Hold;
                     let at = c.p.ridge + Vec3::Y * 90.0;
+                    // (the canoe small in the lagoon below, on the way to Tahiti: where the
+                    // line from the ridge to Tahiti leaves the land, a little way out)
+                    let way = (c.p.tahiti_top.xz() - at.xz()).normalize();
+                    let shore = (0..400).map(|k| at.xz() + way * (k as f32 * 50.0)).find(|q| c.dem.model(q.x, q.y) < 0.0).unwrap_or(c.p.bay);
+                    c.life.canoe.place(shore + way * 260.0, Vec2::new(way.y, -way.x));
+                    c.life.canoe.mode = CanoeMode::Hold;
+                    // (and the flock below the eye)
+                    c.life.flock_wanted = 8;
+                    c.life.spawn.push(Spawn::new(Kind::Flock, at + Vec3::new(way.x, 0.0, way.y) * 60.0 - Vec3::Y * 30.0).many(8, 25.0));
                     c.place = Some(Place::Air(at, (c.p.tahiti_top - at).with_y(-250.0)));
                 }
                 Ok("above") => {
@@ -2488,6 +2495,13 @@ pub struct WeatherMaterial {
     origin: Vec4,
     #[uniform(4)]
     haze: Vec4,
+    /// The land's shape, coarse ([`tahiti::Dem::coarse_heights`]), and the map rectangle it
+    /// covers: what the caps of cloud sit on.
+    #[uniform(5)]
+    ground_rect: Vec4,
+    #[texture(6)]
+    #[sampler(7)]
+    ground: Handle<Image>,
     /// Later in the blended pass the higher this is: the veil over the world, then the things
     /// that haze themselves.
     order: f32,
@@ -2534,7 +2548,8 @@ fn weather(
     (mut meshes, mut materials, mut weathers): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>, ResMut<Assets<WeatherMaterial>>),
     mut skies: Query<(&Weather, &mut Transform, &mut Visibility, &MeshMaterial3d<WeatherMaterial>), (Without<Camera3d>, Without<DirectionalLight>)>,
     mut bolts: Query<(&mut Transform, &mut Visibility), (With<Bolt>, Without<Camera3d>, Without<DirectionalLight>, Without<Weather>)>,
-    (mut lit_for, mut made, mut shown, mut struck, mut base_ev): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>, Local<Option<f32>>),
+    (mut lit_for, mut made, mut shown, mut struck, mut base_ev, mut ground): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>, Local<Option<f32>>, Local<Option<(Handle<Image>, Vec4)>>),
+    (island, mut images): (Option<Res<tahiti::Island>>, ResMut<Assets<Image>>),
 ) {
     let dt = time.delta_secs().min(0.05);
     let Ok((camera, eye, fog_now, exposure, air)) = cameras.single_mut() else {
@@ -2633,6 +2648,14 @@ fn weather(
         // The veil, the tower over the high island, the squall and the sea of cloud: each
         // marched in `trade_wind_weather.wesl` on the inside of a box
         let cube = meshes.add(Cuboid::from_length(2.0));
+        // (no land yet: flat; the island's shape comes once it is loaded)
+        let flat = images.add(Image::new_fill(
+            bevy::render::render_resource::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            bevy::render::render_resource::TextureDimension::D2,
+            &[0],
+            bevy::render::render_resource::TextureFormat::R8Unorm,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        ));
         for (k, what) in [Weather::Veil, Weather::Tower, Weather::Squall, Weather::CloudSea].into_iter().enumerate() {
             let material = weathers.add(WeatherMaterial {
                 kind: Vec4::new([3.0, 0.0, 1.0, 2.0][k], 0.0, 0.0, 0.0),
@@ -2640,6 +2663,8 @@ fn weather(
                 extent: Vec4::ONE,
                 origin: Vec4::ZERO,
                 haze: Vec4::new(0.6, 0.7, 0.8, 100_000.0),
+                ground_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
+                ground: flat.clone(),
                 order: (k + 1) as f32 * 1.0e6,
             });
             commands.spawn((what, Mesh3d(cube.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
@@ -2736,6 +2761,13 @@ fn weather(
     let haze = colour.extend(sky.visibility);
     let map_origin = Vec4::new(origin.offset.x, origin.offset.y, 0.0, 0.0);
     let tower_at = j.places.as_ref().map_or(Vec3::ZERO, |p| p.tahiti_top);
+    // The land's shape for the caps, once the island is there (made once: eight cells a texel)
+    if ground.is_none() {
+        if let Some(island) = island.as_ref() {
+            let (image, rect) = island.dem.coarse_heights(8);
+            *ground = Some((images.add(image), rect));
+        }
+    }
     for (what, mut t, mut visible, material) in &mut skies {
         // (`WEATHER_OFF=bits`, to tell one from another: 1 the veil, 2 the tower, 4 the squall,
         // 8 the sea of cloud)
@@ -2746,6 +2778,12 @@ fn weather(
         let Some(mut m) = weathers.get_mut(&material.0) else { continue };
         m.origin = map_origin;
         m.haze = haze;
+        if let Some((image, rect)) = ground.as_ref() {
+            if m.ground != *image {
+                m.ground = image.clone();
+                m.ground_rect = *rect;
+            }
+        }
         m.kind.z = flash;
         match what {
             Weather::Veil => {
@@ -2770,8 +2808,13 @@ fn weather(
                 m.place = Vec4::new(tower_at.x, tower_at.z, base, top);
                 m.extent = Vec4::new(radius, lean.x, lean.y, cap);
                 let reach = radius * 2.6;
-                t.translation = origin.render(Vec3::new(tower_at.x + lean.x * 0.5, (base + top) * 0.5, tower_at.z + lean.y * 0.5));
-                t.scale = Vec3::new(reach, (top - base) * 0.5, reach);
+                // (the box the shader is drawn on holds the cap too, which comes down the
+                // slopes to the height the air condenses at: with its floor at the tower's
+                // base, nothing under it had a pixel, and from Moorea's ridge, a little below
+                // that base, the island looked cut off flat at the eye's level)
+                let (low, high) = if cap > 0.0 { (base.min(860.0), top.max(3500.0)) } else { (base, top) };
+                t.translation = origin.render(Vec3::new(tower_at.x + lean.x * 0.5, (low + high) * 0.5, tower_at.z + lean.y * 0.5));
+                t.scale = Vec3::new(reach, (high - low) * 0.5, reach);
             }
             Weather::Squall => {
                 *visible = if squall_on > 0.0 { Visibility::Inherited } else { Visibility::Hidden };

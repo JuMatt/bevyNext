@@ -32,6 +32,20 @@ import bevy_pbr::prepass::utils::prepass_depth;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> origin: vec4<f32>;
 /// rgb: the haze's colour (as drawn); w: how far one sees, metres.
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> haze: vec4<f32>;
+/// The land's shape, coarse (the highest of 8 by 8 cells, metres over 2048): the map rectangle
+/// it covers (x, z of its north-west corner, its size), and the texture.
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> ground_rect: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var ground_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var ground_sampler: sampler;
+
+/// The land's height under a map point, metres (0 at sea).
+fn ground_at(xz: vec2<f32>) -> f32 {
+    let uv = (xz - ground_rect.xy) / ground_rect.zw;
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        return 0.0;
+    }
+    return textureSampleLevel(ground_texture, ground_sampler, uv, 0.0).r * 2048.0;
+}
 
 fn hash2(p: vec2<f32>) -> f32 {
     // (an integer hash of the cell: no `sin`, which was most of the sea of cloud's cost)
@@ -126,27 +140,40 @@ fn box_span(eye: vec3<f32>, ray: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -> 
 
 // ---------------------------------------------------------------- the tower
 
+/// The lowest a cap's base comes down the slopes, metres.
+const CAP_LOW: f32 = 950.0;
+
 /// Density 0 to 1 of the tower of cloud at a map point: a cluster of cumulus turrets on a flat
 /// base, narrowing as they rise, the tallest spreading into an anvil that leans downwind.
 fn tower_density(p: vec3<f32>, detailed: bool) -> f32 {
+    let cap = extent.w;
+    if cap >= 1.0 {
+        return cap_density(p, detailed);
+    }
+    let tall = tall_density(p, detailed);
+    if cap <= 0.0 {
+        return tall;
+    }
+    return mix(tall, cap_density(p, detailed), cap);
+}
+
+/// The tower seen from far out at sea: a cluster of turrets on a flat base, the tallest
+/// spreading into an anvil that leans downwind.
+fn tall_density(p: vec3<f32>, detailed: bool) -> f32 {
     let h = (p.y - place.z) / (place.w - place.z);
     if h <= 0.0 || h >= 1.0 {
         return 0.0;
     }
     let lean = extent.yz * h * h;
     let r = length(p.xz - place.xy - lean) / extent.x;
-    let cap = extent.w;
-    // (a cap: a broad dome, wide at its base and rounding over, with no anvil)
-    let tower_shape = mix(1.0, 0.66, smoothstep(0.05, 0.6, h)) + 0.35 * (1.0 - smoothstep(0.0, 0.16, h)) + 0.85 * smoothstep(0.72, 0.95, h);
-    let cap_shape = 1.05 * sqrt(max(1.0 - h * h * 1.1, 0.0)) + 0.2 * (1.0 - smoothstep(0.0, 0.2, h));
-    let envelope = mix(tower_shape, cap_shape, cap);
+    let envelope = mix(1.0, 0.66, smoothstep(0.05, 0.6, h)) + 0.35 * (1.0 - smoothstep(0.0, 0.16, h)) + 0.85 * smoothstep(0.72, 0.95, h);
     if r > envelope + 0.75 {
         return 0.0;
     }
-    // Turrets: lumps a few kilometres across (a cap's, one or two), rising slowly
-    let q = (p + vec3<f32>(0.0, -globals.time * 3.0, 0.0)) / mix(2700.0, 1500.0, cap);
+    // Turrets: lumps a few kilometres across, rising slowly
+    let q = (p + vec3<f32>(0.0, -globals.time * 3.0, 0.0)) / 2700.0;
     let lumps = noise3(q) * 0.62 + noise3(q * 2.13 + vec3<f32>(7.3, 1.1, 4.7)) * 0.38;
-    var d = envelope - r + (lumps - 0.5) * mix(1.45, 1.7, cap);
+    var d = envelope - r + (lumps - 0.5) * 1.45;
     d *= smoothstep(0.0, 0.035, h) * (1.0 - smoothstep(0.9, 1.0, h));
     if d <= 0.0 {
         return 0.0;
@@ -159,11 +186,53 @@ fn tower_density(p: vec3<f32>, detailed: bool) -> f32 {
     return saturate(d * 3.2);
 }
 
+/// What the high island wears on a fair day, seen from near: a cap of cumulus sitting on the
+/// mountains themselves. It lies over the land that rises above the height at which the trade
+/// wind's air condenses as it is driven up the slopes; its base is that height, ragged, and the
+/// slopes above it are inside it; its top a broad heap of turrets. (A dome about the summit,
+/// as it was, left the flanks in front of it clear from Moorea and cut the island off flat at
+/// the eye's level.)
+fn cap_density(p: vec3<f32>, detailed: bool) -> f32 {
+    // (the land's height smoothed over a kilometre or so: the cap heaps over the mountain's
+    // mass, not over each ridge)
+    var ground = ground_at(p.xz);
+    if detailed {
+        ground = (ground * 2.0 + ground_at(p.xz + vec2<f32>(700.0, 400.0)) + ground_at(p.xz - vec2<f32>(400.0, 700.0))) * 0.25;
+    }
+    let base = CAP_LOW + 160.0 * (noise3(p / vec3<f32>(900.0, 400.0, 900.0)) - 0.5);
+    // Turrets: lumps a kilometre or two across, rising slowly
+    let q = (p + vec3<f32>(0.0, -globals.time * 3.0, 0.0)) / 1500.0;
+    let lumps = noise3(q) * 0.62 + noise3(q * 2.13 + vec3<f32>(7.3, 1.1, 4.7)) * 0.38;
+    let h = (p.y - base) / 2200.0;
+    if h <= 0.0 || h >= 1.0 {
+        return 0.0;
+    }
+    // Higher up it stands over higher land only: a heap rounding over the mountain, its sides
+    // sloping in, not walls standing on the line where the land passes a height
+    let over = (ground - (CAP_LOW - 450.0) - h * h * 900.0) / 500.0;
+    var d = over - 0.25 + (lumps - 0.5) * 1.3;
+    if d <= -0.5 {
+        return 0.0;
+    }
+    d *= smoothstep(0.0, 0.035, h);
+    if d <= 0.0 {
+        return 0.0;
+    }
+    if detailed {
+        let b = noise3(p / 620.0) * 0.6 + noise3(p / 260.0 + vec3<f32>(3.0, 9.0, 1.0)) * 0.4;
+        d -= (1.0 - saturate(d * 1.6)) * b * 0.8;
+    }
+    return saturate(d * 3.2);
+}
+
 fn tower(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32> {
-    let reach = extent.x * 2.6;
+    // (a cap is no wider than its dome and turrets: marching the tall tower's box for it spent
+    // the steps on clear air and left its edges grainy)
+    let reach = extent.x * mix(2.6, 1.95, extent.w);
     let centre = place.xy + extent.yz * 0.5;
-    let low = vec3<f32>(centre.x - reach, place.z, centre.y - reach);
-    let high = vec3<f32>(centre.x + reach, place.w, centre.y + reach);
+    let low = vec3<f32>(centre.x - reach, mix(place.z, CAP_LOW - 80.0, extent.w), centre.y - reach);
+    let high_top = mix(place.w, 3400.0, extent.w);
+    let high = vec3<f32>(centre.x + reach, high_top, centre.y + reach);
     let span = box_span(eye, ray, low, high);
     let t0 = span.x;
     let t1 = min(span.y, t_scene);
@@ -178,7 +247,7 @@ fn tower(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32>
     let sky_above = sunlight * vec3<f32>(0.50, 0.62, 0.86) * 0.6;
     let sea_below = sunlight * vec3<f32>(0.16, 0.22, 0.30) * 0.35;
     // (the nearer, the finer: from the far sea it is a few pixels tall)
-    let steps = 40;
+    let steps = 48;
     let dt = (t1 - t0) / f32(steps);
     let sigma = 0.0032;
     let light_step = 650.0;
