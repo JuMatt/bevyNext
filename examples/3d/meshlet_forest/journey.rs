@@ -1097,6 +1097,7 @@ fn story(
                     // behind: the picture is lit from one side, its folds in long shadow; the
                     // summit dark ahead)
                     c.j.clock_to = 16.2;
+                    c.j.sky = Sky { floor: Some(FLOOR_TOP), cover: 1.1, visibility: 150_000.0, ..Sky::fair() };
                     let at = c.p.summit + Vec3::new(450.0, 130.0, -1110.0);
                     c.place = Some(Place::Air(at, (c.p.summit - at).with_y(-160.0)));
                 }
@@ -1130,7 +1131,11 @@ fn story(
                 c.life.spawn.push(Spawn::new(Kind::FlyingFish, at).many(12, 8.0).going(way * 9.0));
             }
         }
+        // (`JOURNEY_VIEW`: the picture's moment is held, its beat never run on: no reveal takes
+        // the camera, no hour or sky is changed under it)
+        let held = std::env::var("JOURNEY_VIEW").is_ok_and(|v| !v.is_empty());
         match c.j.chapter {
+            _ if held => {}
             0 => prologue(&mut c),
             1 => empty_sea(&mut c),
             2 => bird_pile(&mut c),
@@ -2522,7 +2527,7 @@ fn weather(
     origin: Res<MapOrigin>,
     mut config: ResMut<crate::Config>,
     mut lights: Query<(&mut Transform, &mut DirectionalLight), Without<Camera3d>>,
-    mut cameras: Query<(Entity, &Transform, Option<&DistanceFog>, Option<&mut bevy::camera::Exposure>), With<Camera3d>>,
+    mut cameras: Query<(Entity, &Transform, Option<&DistanceFog>, Option<&mut bevy::camera::Exposure>, Option<&mut bevy::pbr::AtmosphereSettings>), With<Camera3d>>,
     mut bake: ResMut<tahiti::SunBake>,
     mut refresh: ResMut<crate::sky_light::SkyLightRefresh>,
     mut clouds: ResMut<Assets<crate::CloudMaterial>>,
@@ -2532,7 +2537,7 @@ fn weather(
     (mut lit_for, mut made, mut shown, mut struck, mut base_ev): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>, Local<Option<f32>>),
 ) {
     let dt = time.delta_secs().min(0.05);
-    let Ok((camera, eye, fog_now, exposure)) = cameras.single_mut() else {
+    let Ok((camera, eye, fog_now, exposure, air)) = cameras.single_mut() else {
         return;
     };
     let eye = *eye;
@@ -2703,6 +2708,17 @@ fn weather(
     let tower_on = ease(&mut shown[0], sky.tower);
     let squall_on = ease(&mut shown[1], sky.wall.is_some());
     let sea_on = ease(&mut shown[2], sky.floor.is_some());
+    // The physical air's haze over the land stops growing past a distance: on the clear days
+    // of the design (chapters 2 and 3: "you can see 40 km", Tahiti green across the channel)
+    // nearer than on the hazy ones, where 14 km of it turned Tahiti into a blue ghost from
+    // Moorea. (Further off, the veil fades the world into the horizon by the sky's visibility)
+    if let Some(mut air) = air {
+        let clear = ((sky.visibility / 110_000.0).ln() / (240_000.0_f32 / 110_000.0).ln()).clamp(0.0, 1.0);
+        let reach = env_or("AERIAL_MAX", 14_000.0) * (1.0 - 0.6 * clear);
+        if (air.aerial_view_lut_max_distance - reach).abs() > 50.0 {
+            air.aerial_view_lut_max_distance = reach;
+        }
+    }
     // The eye stops down over the bright floor of cloud (and the sky above it deepens), as a
     // camera does: the design's "exposure carries each chapter"
     if let Some(mut exposure) = exposure {

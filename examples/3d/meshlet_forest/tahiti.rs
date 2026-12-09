@@ -495,8 +495,11 @@ impl Dem {
             // - passes: deep cuts from the open sea into the channel and the bays.
             // Depths from the lidar survey of the lagoon off Faa'a (Litto3D 2015): the reef
             // flat lies 0.8 to 1.7 m down (1.2 at its middle), its crest 0.3 to 0.8 m under
-            // the surface; the channel is a trough, not a bowl: 18 m deep (to 25), its floor
-            // nearly level, its walls dropping from the flat in some 50 m.
+            // the surface; the channel is a trough, not a bowl, its floor nearly level. (The
+            // survey's channel is 18 m deep with walls of some 50 m; drawn so, with the open
+            // ocean's clear water, it was the deep sea's own navy in hard-edged bands round
+            // every shore and motu. The picture wanted is a turquoise lagoon: the channel is
+            // kept at 9 to 12 m, a blue-teal, its walls sloping over 150 m.)
             let t = d / reef;
             let inside = reef - d;
             let flat = 0.5 + 0.9 * smooth(0.0, 0.12, t) + 0.3 * smooth(0.3, 0.6, t) - 1.1 * smooth(-160.0, -25.0, -inside);
@@ -504,9 +507,9 @@ impl Dem {
             let along = 0.35 + 0.65 * smooth(-0.25, 0.25, fbm(x / 1300.0 + 3.0, z / 1300.0 - 8.0, 2));
             // (its edges wander: bays and spurs of the flat, tens of metres across)
             let across = d + fbm(x / 170.0 - 6.0, z / 170.0 + 2.0, 3) * 70.0 * wide;
-            let wall = 55.0;
+            let wall = 150.0;
             let trough = smooth(0.13 * reef, 0.13 * reef + wall, across) * (1.0 - smooth(0.47 * reef - wall, 0.47 * reef, across));
-            let floor = 19.0 + 4.0 * fbm(x / 420.0 + 1.0, z / 420.0 + 9.0, 2);
+            let floor = 10.5 + 3.0 * fbm(x / 420.0 + 1.0, z / 420.0 + 9.0, 2);
             let channel = trough * wide * along * floor;
             // Coral heads standing off the sand, and holes in it
             let heads = fbm(x / 38.0 + 4.0, z / 38.0, 3) * 0.7 * smooth(0.15, 0.5, t) * (1.0 - trough);
@@ -1533,12 +1536,22 @@ impl SunBake {
     }
 }
 
-pub fn rebake_sun(mut state: ResMut<SunBake>, island: Option<Res<Island>>, bake: Option<Res<TreeBake>>, mut images: ResMut<Assets<Image>>) {
+pub fn rebake_sun(mut state: ResMut<SunBake>, island: Option<Res<Island>>, bake: Option<Res<TreeBake>>, calm: Option<Res<FftCalm>>, mut images: ResMut<Assets<Image>>) {
     let (Some(island), Some(bake)) = (island, bake) else {
         return;
     };
     if let Some(task) = state.task.as_mut() {
         if let Some((sun, ground, bounce)) = block_on(future::poll_once(task)) {
+            // The land's shadow on the water goes with it (the calm map's second channel): made
+            // once for the first sun, it laid the bench's low sun's long mountain shadows
+            // across the sea at every hour of the journey
+            if let Some(mut image) = calm.as_ref().and_then(|calm| images.get_mut(&calm.map)) {
+                if let Some(data) = image.data.as_mut() {
+                    for (texel, baked) in data.chunks_mut(2).zip(ground.chunks(4)) {
+                        texel[1] = baked[2];
+                    }
+                }
+            }
             if let Some(mut image) = images.get_mut(&bake.bake) {
                 image.data = Some(ground);
             }
@@ -1936,7 +1949,8 @@ fn calm_texture(dem: &Dem, sun: &[u8]) -> Image {
         TextureDimension::D2,
         data,
         TextureFormat::Rg8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
+        // (kept on the CPU too: [`rebake_sun`] writes the land's shadow into it again)
+        RenderAssetUsages::default(),
     );
     image.sampler = ImageSampler::linear();
     image
