@@ -354,6 +354,84 @@ pub struct Glint {
     size: Vec3,
 }
 
+/// The canoe's sails as cloth (design sections 5 and 14: "two cloth sails"): the model's sail
+/// with its cloth moved in the vertex shader (`trade_wind_sail.wesl`) by the wind and the gusts,
+/// filling and slackening, waves running back through it, flogging when it is slack. Quantity
+/// of motion over correctness, as the design takes from the Ghost of Tsushima talk; a mesh
+/// rewritten on the CPU each frame never reached the GPU in this fork (see the rain).
+#[derive(Asset, TypePath, bevy::render::render_resource::AsBindGroup, Clone)]
+pub struct SailCloth {
+    /// The sail's shape: width, height, where its foot is (local y), 0 a claw or 1 a triangle.
+    #[uniform(100)]
+    shape: Vec4,
+    /// How full it is, the gust, the time, the wind's strength.
+    #[uniform(101)]
+    wind: Vec4,
+}
+
+impl bevy::pbr::MaterialExtension for SailCloth {
+    fn vertex_shader() -> bevy::shader::ShaderRef {
+        "shaders/trade_wind_sail.wesl".into()
+    }
+    fn prepass_vertex_shader() -> bevy::shader::ShaderRef {
+        "shaders/trade_wind_sail_prepass.wesl".into()
+    }
+    fn prepass_fragment_shader() -> bevy::shader::ShaderRef {
+        "shaders/trade_wind_sail_prepass.wesl".into()
+    }
+}
+
+pub type SailMaterial = bevy::pbr::ExtendedMaterial<StandardMaterial, SailCloth>;
+
+/// The sails' shapes as `docs/trade_wind/journey_assets/canoe.py` builds them: the fore and
+/// aft crab claws (half their span, height; the foot at the tack, the objects' origin) and the
+/// storm's triangle (its foot a metre under the object's origin).
+const SAIL_SHAPES: [Vec4; 3] = [Vec4::new(2.2, 9.0, 0.0, 0.0), Vec4::new(2.0, 8.1, 0.0, 0.0), Vec4::new(1.0, 1.92, -1.0, 1.0)];
+
+/// Puts the sails' cloth on [`SailMaterial`] once the canoe's model is in, and gives it the
+/// wind each frame.
+pub fn sail_cloth(
+    mut commands: Commands,
+    time: Res<Time>,
+    life: Res<Life>,
+    seas: Res<super::journey_air::Swell>,
+    hulls: Query<&CanoeParts>,
+    children: Query<&Children>,
+    cloths_found: Query<(&bevy::gltf::GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
+    standard: Res<Assets<StandardMaterial>>,
+    mut cloths: ResMut<Assets<SailMaterial>>,
+    mut made: Local<[Option<Handle<SailMaterial>>; 3]>,
+) {
+    let Some(Ok(parts)) = life.canoe.entity.map(|e| hulls.get(e)) else {
+        return;
+    };
+    let now = time.elapsed_secs();
+    let c = &life.canoe;
+    // (the swell is the wind's measure here: higher in a fresh wind and the storm)
+    let strength = (seas.amplitude / 1.1).clamp(0.3, 1.6);
+    for (k, sail) in parts.sails.iter().enumerate() {
+        let Some(sail) = *sail else { continue };
+        if made[k].is_none() {
+            for part in children.iter_descendants(sail) {
+                let Ok((name, material)) = cloths_found.get(part) else { continue };
+                if name.0 != "canoe_sail" {
+                    continue;
+                }
+                let base = standard.get(&material.0).cloned().unwrap_or_default();
+                let handle = made[k].get_or_insert_with(|| cloths.add(SailMaterial { base, extension: SailCloth { shape: SAIL_SHAPES[k], wind: Vec4::ZERO } })).clone();
+                commands.entity(part).remove::<MeshMaterial3d<StandardMaterial>>().insert(MeshMaterial3d(handle));
+            }
+        }
+        let Some(handle) = &made[k] else { continue };
+        let Some(mut m) = cloths.get_mut(handle) else { continue };
+        let gust = (now * 0.43 + k as f32 * 1.9).sin() * 0.6 + (now * 1.13 + k as f32 * 0.7).sin() * 0.4;
+        // (drawing when it sails; slack when beached or held; the storm's scrap strains and
+        // shakes)
+        let full = if c.beached.is_some() { 0.0 } else if k == 2 { 0.75 } else if c.speed > 1.0 { 1.0 } else { 0.55 };
+        m.extension.wind = Vec4::new(full, gust, now, if k == 2 { strength * 1.4 } else { strength });
+    }
+}
+
 /// Parts of the canoe's model, found by name once its scene is in.
 #[derive(Component, Default)]
 pub struct CanoeParts {
@@ -597,12 +675,10 @@ pub fn canoe(
         }
         // They breathe: the belly fills and slackens with the gusts (the model's sails are
         // set square to the hull, their belly along it), and each swings a little on its mast
+        // (the cloth itself fills and flogs in its shader, `sail_cloth`)
         if let Ok((mut t, _)) = parts.get_mut(*e) {
-            let gust = (now * 0.43 + k as f32 * 1.9).sin() * 0.6 + (now * 1.13 + k as f32 * 0.7).sin() * 0.4;
             let fill = if c.beached.is_some() { 0.0 } else { 1.0 };
-            let flutter = if k == 2 { 0.1 * (now * 7.0).sin() } else { 0.0 };
-            t.scale = Vec3::new(1.0, 1.0, 1.0 + (0.1 * gust + flutter) * fill);
-            t.rotation = Quat::from_rotation_y((0.035 * (now * 0.31 + k as f32 * 2.3).sin() + 0.5 * flutter * 0.2) * fill);
+            t.rotation = Quat::from_rotation_y(0.035 * (now * 0.31 + k as f32 * 2.3).sin() * fill);
         }
     }
     // Heads turn to the bird when it is close or has called; the navigator's arm goes up

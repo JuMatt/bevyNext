@@ -532,7 +532,7 @@ fn active(flight: Res<Flight>) -> bool {
 
 impl Plugin for JourneyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((MaterialPlugin::<WeatherMaterial>::default(), MaterialPlugin::<RainMaterial>::default(), MaterialPlugin::<WindMaterial>::default()))
+        app.add_plugins((MaterialPlugin::<WeatherMaterial>::default(), MaterialPlugin::<RainMaterial>::default(), MaterialPlugin::<WindMaterial>::default(), MaterialPlugin::<life::SailMaterial>::default()))
             .add_audio_source::<crate::sounds::Storm>()
             .add_audio_source::<crate::sounds::Scene>()
             .add_audio_source::<crate::sounds::Shot>()
@@ -569,6 +569,7 @@ impl Plugin for JourneyPlugin {
                     .run_if(active),
             )
             .add_systems(Update, (weather, rain, interface).chain().after(super::chase_camera).run_if(in_state(Screen::Playing)).run_if(active))
+            .add_systems(Update, life::sail_cloth.after(life::canoe).run_if(in_state(Screen::Playing)).run_if(active))
             .add_systems(OnExit(Screen::Playing), leave)
             .add_systems(Update, restore);
     }
