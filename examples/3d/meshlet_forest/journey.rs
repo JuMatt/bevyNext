@@ -167,11 +167,13 @@ pub struct Sky {
     pub wall: Option<(Vec2, Vec2)>,
     /// A row of small cumulus from one point to another (map x, z), drawn by the cloud layer.
     pub row: Option<(Vec2, Vec2)>,
+    /// A line of foam on the sea from one point to another (map x, z), drawn by the water.
+    pub foam: Option<(Vec2, Vec2)>,
 }
 
 impl Sky {
     fn fair() -> Self {
-        Self { visibility: 110_000.0, fog: Vec3::new(0.62, 0.74, 0.86), cover: 1.0, cloud_base: 1300.0, dark: 0.0, rain: 0.0, tower: false, floor: None, wall: None, row: None }
+        Self { visibility: 110_000.0, fog: Vec3::new(0.62, 0.74, 0.86), cover: 1.0, cloud_base: 1300.0, dark: 0.0, rain: 0.0, tower: false, floor: None, wall: None, row: None, foam: None }
     }
 }
 
@@ -1551,10 +1553,13 @@ fn empty_sea(c: &mut Ctx) {
             }
         }
         3 => {
-            // Ask the wind: the spray thickens and streaks away down the swell
+            // Ask the wind: the spray thickens and streaks away down the swell. A line of foam
+            // leads the same way, to the end of which the haze lifts (design section 7)
             if c.first() {
                 c.j.sky = Sky { visibility: 30_000.0, fog: Vec3::new(0.55, 0.62, 0.7), cover: 0.7, ..Sky::fair() };
                 c.j.clock_to = 10.5;
+                let from = c.here.xz() + c.forward.xz().normalize_or(east.xz()) * 60.0;
+                c.j.sky.foam = Some((from, c.life.canoe.position().xz() + east.xz() * 5200.0));
             }
             c.go(c.life.canoe.position() + east * 4000.0 + Vec3::Y * 4.0, 300.0);
             if c.j.t > 3.0 {
@@ -1572,7 +1577,8 @@ fn empty_sea(c: &mut Ctx) {
             // be weather. The camera rises to hold it; the theme, for the first time
             if c.first() {
                 c.j.clock_to = 13.0;
-                c.j.sky = Sky { tower: true, cover: 0.85, ..Sky::fair() };
+                let foam = c.j.sky.foam;
+                c.j.sky = Sky { tower: true, cover: 0.85, foam, ..Sky::fair() };
             }
             c.go(ahead + Vec3::Y * 40.0, 200.0);
             if c.j.t > 16.0 && c.j.acc[0] == 0.0 {
@@ -2600,6 +2606,7 @@ fn weather(
     now.floor = want.floor;
     now.wall = want.wall;
     now.row = want.row;
+    now.foam = want.foam;
     let sky = *now;
     j.lightning = (j.lightning - dt * 2.2).max(0.0);
     let flash = j.lightning * j.lightning;
@@ -3019,6 +3026,10 @@ fn swell_state(
             let settings = &mut material.extension.settings;
             settings.swell = Vec4::new(swell.to.x, swell.to.y, swell.amplitude, swell.k());
             settings.swell_phase = Vec4::new(swell.phase, origin.offset.x, origin.offset.y, swell.group);
+            let foam = if journey { j.sky_now.foam.map_or(Vec4::ZERO, |(a, b)| Vec4::new(a.x, a.y, b.x, b.y)) } else { Vec4::ZERO };
+            if settings.foam_line != foam {
+                settings.foam_line = foam;
+            }
         }
     }
 }
