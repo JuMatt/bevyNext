@@ -167,6 +167,21 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   buffer composited with a distortion map) is still the next step for them.
 - Checked on the autopilot: chapter 2 chains through every beat into chapter 3, and its
   frigatebird beat ends by a theft or a shake, not its 80 s limit.
+- **The interface, seen in window captures** (the screen was unlocked: `STILL_IMAGE=0`): the
+  picture now fills the window whatever its shape (`metalfx::fit_window`: on a 16:10 screen the
+  16:9 image sat between black bars and the captions fell in the lower one); the title opens on
+  live sea, the low sun's path on the water and Moorea's teeth (it looked at a wall of forest),
+  with a faint shade behind its list; the pause's arc and list stand high, clear of the bird;
+  the chapter's card has a faint shade in its corner (it stood in the sun's path on the sea).
+  Options, buttons and keys, chapters, the aids (stamina arc, ticks, captions) seen and right.
+  Still not exercised by hand: every key and button path.
+- **The flight against the design's numbers** (read from `fly`, the surf run on `SURF_TEST`):
+  level glide 70 km/h low or in lift, easing toward 52 above 20 m with nothing under the wings;
+  a tucked dive 140 to 220 km/h; each clean crest kicks and the chain lifts the top speed from
+  100 to 160 km/h; stamina 4 a second flapping, 1 gliding, 3 in lift or a chain, 10 perched, 40
+  a fish. One was wrong and is fixed: flapping climbed 1.6 m/s net (the glide's sink paid on
+  top), not the design's 3 (75 m a bar of stamina). The wind's streaks in the air are fainter
+  unasked (they read as scratches on the lens).
 
 What remains, most important first (as of 10 December 2026; nothing here has been played by
 hand, and the user judges the look):
