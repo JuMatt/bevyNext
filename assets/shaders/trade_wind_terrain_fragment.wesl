@@ -696,7 +696,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let stone = textureSample(gravel_albedo, mud_albedo_sampler, stone_uv).rgb;
         let stone_n = textureSample(gravel_normal, mud_albedo_sampler, stone_uv).rgb * 2.0 - 1.0;
         // (weathered basalt: a dark grey-brown, paler where lichen and weathering take it)
-        let rock = mix(vec3<f32>(0.07, 0.062, 0.055), stone * vec3<f32>(0.27, 0.25, 0.23), near_o)
+        // (green near red: redder, the faces read mauve in the low sun)
+        let rock = mix(vec3<f32>(0.064, 0.062, 0.057), stone * vec3<f32>(0.26, 0.255, 0.24), near_o)
             * (0.75 + 0.5 * value_noise(pm / 3.3 + 5.0)) * mix(1.0, 1.35, smoothstep(0.6, 0.85, value_noise(pm / 7.0 + 2.0)));
         // The carpet is a mass of small crowns, as the forest is a mass of big ones: lit
         // tops, dark gaps, at two sizes, fading to their mean where they shrink below a
@@ -767,7 +768,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let joints = value_noise(vec2<f32>(along / 1.3, h / 30.0)) * 0.5 + value_noise(vec2<f32>(across / 1.3, h / 30.0)) * 0.5;
         let grain = value_noise(pm / 0.9 + h) * 0.5 + 0.5 * value_noise(vec2<f32>(along, h) / 3.5);
         let layered = near_w * (1.0 - 0.8 * bare_up_l);
-        var rock = vec3<f32>(0.062, 0.055, 0.05)
+        var rock = vec3<f32>(0.06, 0.058, 0.054)
             * mix(0.9, 0.7 + 0.5 * tone, layered)
             * mix(0.9, 0.62 + 0.38 * seam, layered)
             * mix(1.0, 0.75 + 0.5 * joints, near_w)
