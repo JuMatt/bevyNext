@@ -447,7 +447,7 @@ pub struct CanoeParts {
     arm: Option<(Entity, Quat)>,
     steer: Option<(Entity, Quat)>,
     /// Each of the crew, whole: they keep their balance as the hull rolls.
-    people: Vec<(Entity, Quat)>,
+    people: Vec<(Entity, Quat, u32)>,
     /// Seconds towards the next patch of foam in the wake.
     wake: f32,
     seed: u32,
@@ -718,7 +718,7 @@ pub fn canoe(
                 "crew_0_arm" => found.arm = Some((e, rest)),
                 "steer" => found.steer = Some((e, rest)),
                 n if n.starts_with("crew_") && n.ends_with("_head") => found.heads.push((e, rest)),
-                n if n.strip_prefix("crew_").is_some_and(|k| k.parse::<u32>().is_ok()) => found.people.push((e, rest)),
+                n if n.strip_prefix("crew_").is_some_and(|k| k.parse::<u32>().is_ok()) => found.people.push((e, rest, n[5..].parse().unwrap_or(0))),
                 _ => {}
             }
         }
@@ -761,12 +761,27 @@ pub fn canoe(
         }
     }
     // Their bodies lean against the hull's roll and pitch, each a little in their own time
-    for (i, (e, rest)) in found.people.iter().enumerate() {
+    // And each at their work (the model's people are whole: a body moves about its seat, what
+    // it holds with it): the paddler in the water strokes, reaching forward and pulling back
+    // with a twist, while the canoe moves; the sail's handler hauls at the sheet now and
+    // then; the man at the mast shifts his weight; the youth at the bow leans out to look
+    let under_way = c.beached.is_none() && c.speed > 1.0;
+    for (i, (e, rest, who)) in found.people.iter().enumerate() {
         if let Ok((mut t, _)) = parts.get_mut(*e) {
             let i = i as f32;
             let own_roll = 0.014 * (now * 0.8 + i * 2.1).sin() * swell;
             let own_pitch = 0.012 * (now * 0.63 + i * 1.3).sin() * swell;
-            t.rotation = Quat::from_rotation_x(-0.7 * pitch + own_pitch) * Quat::from_rotation_z(-0.7 * roll + own_roll) * *rest;
+            let work = match who {
+                2 if under_way => {
+                    let stroke = now * std::f32::consts::TAU / 1.7;
+                    Quat::from_rotation_x(0.2 * stroke.sin() - 0.04) * Quat::from_rotation_y(0.16 * (stroke - 0.6).sin())
+                }
+                3 => Quat::from_rotation_x(-0.07 * ((now * 0.37).sin().max(0.0)).powi(2) - 0.02 * (now * 1.3).sin()),
+                4 => Quat::from_rotation_z(0.035 * (now * 0.45).sin()) * Quat::from_rotation_x(0.02 * (now * 0.31).sin()),
+                7 => Quat::from_rotation_x(0.05 * (now * 0.23).sin().max(0.0)),
+                _ => Quat::IDENTITY,
+            };
+            t.rotation = Quat::from_rotation_x(-0.7 * pitch + own_pitch) * Quat::from_rotation_z(-0.7 * roll + own_roll) * *rest * work;
         }
     }
     if let Some((e, rest)) = found.arm
