@@ -387,6 +387,22 @@ fn treetop_near(dem: &tahiti::Dem, p: Vec2, reach: f32) -> Vec3 {
     best.1
 }
 
+/// The way to the nearest sea from `at` (map x, z): where a bird on the shore looks out (the
+/// ledge's bird faced a point on the coast that lay inland of it, and the camera behind it
+/// looked into the trees).
+fn seaward_of(dem: &tahiti::Dem, at: Vec2) -> Vec2 {
+    let mut best = (f32::MAX, Vec2::NEG_X);
+    for k in 0..48 {
+        let way = Vec2::from_angle(k as f32 / 48.0 * std::f32::consts::TAU);
+        if let Some(n) = (1..80).find(|&n| dem.model(at.x + way.x * n as f32 * 25.0, at.y + way.y * n as f32 * 25.0) < 0.5) {
+            if (n as f32) < best.0 {
+                best = (n as f32, way);
+            }
+        }
+    }
+    best.1
+}
+
 /// Chapter 3's wind: from the bay towards the high ridge, the way the chapter goes (design
 /// section 4: in every chapter the wind blows towards its goal), across Rotui on the way.
 fn green_wind(bay: Vec2, ridge: Vec3) -> Vec2 {
@@ -416,7 +432,13 @@ impl Places {
                 let q = coast + Vec2::new(i as f32, j as f32) * 25.0;
                 let g = dem.ground(q.x, q.y);
                 let inland = dem.inland_distance(q.x, q.y);
-                if (12.0..90.0).contains(&g) && (15.0..260.0).contains(&inland) {
+                // (a sea cliff, not a river's gorge, which is steeper but has trees and no sea:
+                // clear of rivers, the ground falling away to the sea in front of it)
+                let clear_of_rivers = dem.rivers.clearance(q.x, q.y) > 0.95 && dem.rivers.nearest(q.x, q.y).is_none_or(|(d, _, half, _)| d > half + 60.0);
+                let way = seaward_of(dem, q);
+                let falls_away = dem.model(q.x + way.x * 120.0, q.y + way.y * 120.0) < g - 15.0;
+                if (12.0..90.0).contains(&g) && (15.0..260.0).contains(&inland) && clear_of_rivers && falls_away {
+                    // (the forest is kept off it: `tahiti::BARE`, which must be moved with it)
                     let score = dem.slope(q.x, q.y) - q.distance(coast) / 6000.0;
                     if score > ledge.0 {
                         ledge = (score, Vec3::new(q.x, g, q.y));
@@ -570,6 +592,7 @@ impl Plugin for JourneyPlugin {
             )
             .add_systems(Update, (weather, rain, interface).chain().after(super::chase_camera).run_if(in_state(Screen::Playing)).run_if(active))
             .add_systems(Update, life::sail_cloth.after(life::canoe).run_if(in_state(Screen::Playing)).run_if(active))
+            .add_systems(Update, keep_perches_clear.run_if(in_state(Screen::Playing)).run_if(active))
             .add_systems(OnExit(Screen::Playing), leave)
             .add_systems(Update, restore);
     }
@@ -660,8 +683,8 @@ fn begin(mut commands: Commands, wanted: Option<Res<Begin>>, mut j: ResMut<Journ
         let p = Places::find(&island.dem);
         let d = &island.dem;
         info!(
-            "Journey: landing {} village {} (forest {:.2}, glade {:.2}) nest tree {} summit {} ledge {} falls {}.",
-            p.landing, p.village, d.forest_cover(p.village.x, p.village.z), d.glade(p.village.x, p.village.z), p.nest_tree, p.summit, p.ledge, p.falls
+            "Journey: landing {} village {} (forest {:.2}, glade {:.2}) nest tree {} summit {} ledge {} (forest {:.2}, slope {:.2}, at {:?}) falls {}.",
+            p.landing, p.village, d.forest_cover(p.village.x, p.village.z), d.glade(p.village.x, p.village.z), p.nest_tree, p.summit, p.ledge, d.forest_cover(p.ledge.x, p.ledge.z), d.slope(p.ledge.x, p.ledge.z), d.lat_lon(p.ledge.xz()), p.falls
         );
         j.places = Some(p);
     }
@@ -1281,12 +1304,12 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.j.flock_goal = 12;
         }
         5 => {
-            c.j.clock_to = 6.3;
+            c.j.clock_to = 6.9;
             c.j.sky = Sky { visibility: 7000.0, fog: Vec3::new(0.55, 0.58, 0.6), cover: 0.2, cloud_base: 950.0, ..Sky::fair() };
             // (the valley wind: up the valley from the sea to the summit, design section 11)
             c.j.env = airs::toward(p.summit.xz() - p.ledge.xz(), 6.0);
             c.life.canoe.shown = false;
-            let seaward = (p.tahiti_west - p.ledge.xz()).normalize_or(Vec2::NEG_X);
+            let seaward = seaward_of(c.dem, p.ledge.xz());
             c.perch(PERCH_LEDGE, p.ledge + Vec3::Y * 0.1, Vec3::new(seaward.x, 0.0, seaward.y));
             c.place = Some(Place::Perch(PERCH_LEDGE));
         }
@@ -2011,7 +2034,7 @@ fn crossing(c: &mut Ctx) {
                 c.j.env.rain = 0.6;
                 c.j.env.gusts = 3.0;
                 c.j.env.drift = 0.0;
-                let seaward = (p.tahiti_west - p.ledge.xz()).normalize_or(Vec2::NEG_X);
+                let seaward = seaward_of(c.dem, p.ledge.xz());
                 c.perch(PERCH_LEDGE, p.ledge + Vec3::Y * 0.1, Vec3::new(seaward.x, 0.0, seaward.y));
             }
             c.go(p.ledge, 85.0).act = true;
@@ -2581,6 +2604,23 @@ impl Material for WeatherMaterial {
     }
 }
 
+/// The journey's perches on the ground (ledge, summit, branches, roost: not the canoe's) kept
+/// clear of ferns and stones (`props::KEEP_CLEAR`): the summit's perch was inside a fern.
+fn keep_perches_clear(spots: Res<PerchSpots>, mut last: Local<Vec<Vec3>>) {
+    if !spots.is_changed() {
+        return;
+    }
+    let mut now: Vec<Vec3> = spots.0.iter().filter(|s| s.id >= PERCH_ROOST && s.id != life::PERCH_LOG).map(|s| Vec3::new(s.at.x, s.at.z, 3.5)).collect();
+    now.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    if *last != now {
+        if let Ok(mut clear) = crate::props::KEEP_CLEAR.lock() {
+            *clear = now.clone();
+        }
+        crate::props::KEEP_CLEAR_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+        *last = now;
+    }
+}
+
 /// The hour's sun, the weather's air and the story's clouds, brought to the world.
 fn weather(
     mut commands: Commands,
@@ -2809,7 +2849,11 @@ fn weather(
             let (_, mean) = cloud_floor(top, j.places.as_ref().map_or(Vec2::ZERO, |p| p.tahiti_top.xz()), eye_map.xz());
             ((eye_map.y - mean + 50.0) / 150.0).clamp(0.0, 1.0)
         });
-        let want = base + 0.35 * over * sea_on;
+        // (and opens up as the sun gets low, as an eye does: the grey dawn of chapter 5 on its
+        // ledge, in the mountains' shadow, was black; the night less, for its lightning)
+        let low_sun = 1.0 - ((towards.y - 0.02) / 0.23).clamp(0.0, 1.0);
+        let night = if towards.y < -0.06 { 0.45 } else { 1.0 };
+        let want = base + 0.35 * over * sea_on - 1.6 * low_sun * night;
         exposure.ev100 += (want - exposure.ev100) * (1.0 - (-1.5 * dt).exp());
     }
     // (close weather is the same all the way up; fair-weather haze lies low over the sea)

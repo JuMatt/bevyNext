@@ -2637,7 +2637,7 @@ fn chase_camera(
     origin: Res<MapOrigin>,
     air: Res<Air>,
     swell: Res<journey_air::Swell>,
-    mut framing: Local<(f32, f32)>,
+    mut framing: Local<(f32, f32, f32)>,
     view: interface::ViewOptions,
 ) {
     // (the photo mode has the camera)
@@ -2692,11 +2692,38 @@ fn chase_camera(
     let dive_now = if journey { smoothstep(0.25, 0.7, -forward.y) * smoothstep(20.0, 32.0, bird.speed) } else { 0.0 };
     framing.0 += (skim_now - framing.0) * (1.0 - (-2.5 * dt).exp());
     framing.1 += (dive_now - framing.1) * (1.0 - (-2.5 * dt).exp());
-    let (skim, dive) = *framing;
+    let (skim, dive, _) = *framing;
     let behind = if journey { -forward * (3.9 + 0.7 * fast + 2.4 * dive) + Vec3::Y * (1.3 - 0.6 * skim + 0.3 * dive) } else { -forward * 5.5 + Vec3::Y * 2.6 } * k_cam;
     let level = forward.with_y(0.0).normalize_or(Vec3::NEG_Z);
     let side = level.cross(Vec3::Y);
-    let offset = Quat::from_rotation_y(-orbit.x) * Quat::from_axis_angle(side, -orbit.y) * behind;
+    // A perched bird is seen from the open side, above the grass: behind it if there is air
+    // there, else from the first quarter round it that has (on a cliff ledge facing the sea the
+    // camera stood in the rock and the trees behind, the first frame of chapter 5 black; among
+    // the summit's ferns it saw only stems)
+    let resting = journey && matches!(bird.perch, Perch::Resting { .. });
+    let mut turn_wanted = 0.0f32;
+    let mut rise_wanted = 0.0f32;
+    if resting && let Some(island) = &island {
+        // (how far under the ground, with room to spare, the camera would be turned `a` round
+        // the bird and raised `rise`)
+        let short = |a: f32, rise: f32| {
+            let r = Quat::from_rotation_y(a) * Quat::from_rotation_y(-orbit.x);
+            let p = b.translation + r * behind + Vec3::Y * rise;
+            let mid = b.translation + r * behind * 0.5 + Vec3::Y * rise * 0.5;
+            (island.ground(p.x, p.z) + 1.5 - p.y).max(island.ground(mid.x, mid.z) + 0.9 - mid.y)
+        };
+        // Behind it and higher, looking over it the way it faces (out to sea from a cliff's
+        // ledge), if a few metres up will do; else round it to the first open side
+        let need = short(0.0, 0.0);
+        if need > 0.0 && need < 7.0 {
+            rise_wanted = need + 0.8;
+        } else if need >= 7.0 {
+            let tries = [0.8, -0.8, 1.6, -1.6, 2.4, -2.4, std::f32::consts::PI];
+            turn_wanted = tries.iter().copied().find(|&a| short(a, 0.0) < 0.0).unwrap_or_else(|| tries.iter().copied().min_by(|x, y| short(*x, 0.0).total_cmp(&short(*y, 0.0))).unwrap_or(0.0));
+        }
+    }
+    framing.2 += (turn_wanted - framing.2) * (1.0 - (-2.0 * dt).exp());
+    let offset = Quat::from_rotation_y(framing.2 - orbit.x) * Quat::from_axis_angle(side, -orbit.y) * behind + Vec3::Y * rise_wanted;
     let desired = b.translation + offset;
     // (the journey's camera keeps close at any speed: an easy follow left the bird a speck
     // ten metres ahead at 160 km/h)
@@ -2705,7 +2732,7 @@ fn chase_camera(
     if let Some(island) = island {
         // (over land it may come down near a resting bird; over the sea it stays clear of the swell)
         let g = island.ground(c.translation.x, c.translation.z);
-        let ground = if g > 0.0 { g + 0.35 } else { 0.45 + swell.height_at(dem.as_deref(), origin.map(c.translation).xz()).max(0.0) };
+        let ground = if g > 0.0 { g + if resting { 1.5 } else { 0.35 } } else { 0.45 + swell.height_at(dem.as_deref(), origin.map(c.translation).xz()).max(0.0) };
         c.translation.y = c.translation.y.max(ground);
     }
     // The view leans a little with the bird's bank, but not with a barrel roll: during one (and
@@ -2714,7 +2741,8 @@ fn chase_camera(
     *rolling += (rolling_now - *rolling) * (1.0 - (-8.0 * dt).exp());
     let up = Vec3::Y.lerp(*b.up(), 0.2 * (1.0 - *rolling)).normalize();
     // Behind, it looks ahead of the bird; swung round, at the bird
-    let round = orbit.x.min(std::f32::consts::TAU - orbit.x);
+    let turned = (orbit.x - framing.2).rem_euclid(std::f32::consts::TAU);
+    let round = turned.min(std::f32::consts::TAU - turned);
     let swung = (round / 1.2).max(orbit.y.abs() / 0.6).min(1.0);
     let mut target = (b.translation + (forward * 10.0 - Vec3::Y * (0.6 - 1.3 * skim)) * k_cam).lerp(b.translation, swung);
     // The journey's cues: the look button swings the view to the goal; a reveal lifts the

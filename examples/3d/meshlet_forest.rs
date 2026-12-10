@@ -3732,12 +3732,14 @@ fn stream_grass(
                 if config.meadow && hash(seed + 6) < config.forest_cover(x, z) * 1.2 - 0.3 {
                     continue;
                 }
-                // None at sea, on the beach, in rivers and lakes or on bare mud
+                // None at sea, on the beach, in rivers and lakes, on bare mud or on the story's
+                // bare rock (`tahiti::BARE`)
                 if let Some(dem) = &config.tahiti {
                     if dem.model(x, z) <= 0.5
                         || dem.inland_distance(x, z) < 35.0
                         || dem.mud(x, z) > 0.35
                         || dem.rivers.clearance(x, z) < 0.3
+                        || dem.bare(x, z) < 0.5
                     {
                         continue;
                     }

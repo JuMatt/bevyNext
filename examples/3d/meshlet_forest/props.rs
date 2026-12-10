@@ -336,9 +336,16 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Places kept clear of props (map x, z, and a radius): the journey's perches on the ground,
+/// so the bird is not perched inside a fern and the camera does not look at it through one.
+/// Changing it plants the cells about the changed places again (`KEEP_CLEAR_CHANGED`).
+pub static KEEP_CLEAR: std::sync::Mutex<Vec<Vec3>> = std::sync::Mutex::new(Vec::new());
+pub static KEEP_CLEAR_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Plants cell `key` of tier `tier`: each piece's instances, in map coordinates.
 fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<Vec<Transform>> {
     let t = TIERS[tier];
+    let clear: Vec<Vec3> = KEEP_CLEAR.lock().map(|c| c.clone()).unwrap_or_default();
     let mut out = vec![Vec::new(); pieces.len()];
     let of = |class: Class| -> Vec<usize> { (0..pieces.len()).filter(|&k| pieces[k].class == class).collect() };
     let (boulders, rocks, rubble, logs, branches, shells, ferns, broadleaves) = (
@@ -378,6 +385,9 @@ fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<V
                         + Vec2::new(ci as f32, cj as f32) * COARSE
                         + (Vec2::new(pi as f32, pj as f32) + Vec2::new(h(0), h(1))) * (COARSE / per as f32);
                     let (x, z) = (p.x, p.y);
+                    if clear.iter().any(|c| (x - c.x).powi(2) + (z - c.y).powi(2) < c.z * c.z) {
+                        continue;
+                    }
                     let chance = h(2);
                     // (the cheapest tests first: most points are turned down by them)
                     let river = dem.rivers.nearest(x, z).map(|(d, level, half, _)| (d - half, level, half));
@@ -556,6 +566,26 @@ pub fn stream_props(
     let eye3 = origin.map(camera.translation());
     let eye = eye3.xz();
     let pool = AsyncComputeTaskPool::get();
+    // (places newly kept clear: the cells about them are planted again)
+    if KEEP_CLEAR_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        let clear: Vec<Vec3> = KEEP_CLEAR.lock().map(|c| c.clone()).unwrap_or_default();
+        for (tier, t) in TIERS.iter().enumerate() {
+            let near = |key: &(i32, i32)| {
+                let lo = Vec2::new(key.0 as f32, key.1 as f32) * t.cell;
+                clear.iter().any(|c| c.xy().clamp(lo, lo + Vec2::splat(t.cell)).distance(c.xy()) <= c.z)
+            };
+            kit.cells[tier].retain(|key, entities| {
+                if !near(key) {
+                    return true;
+                }
+                for &entity in entities.iter() {
+                    commands.entity(entity).despawn();
+                }
+                false
+            });
+            kit.pending[tier].retain(|key, _| !near(key));
+        }
+    }
     for (tier, t) in TIERS.iter().enumerate() {
         let distance = |key: (i32, i32)| {
             let lo = Vec2::new(key.0 as f32, key.1 as f32) * t.cell;
