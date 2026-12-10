@@ -1109,6 +1109,10 @@ fn story(
             }
             enter(&mut c, chapter);
             c.j.beat = beat;
+            // (a test start late in the last chapter: the flock that came at its first beat)
+            if chapter == 6 && beat >= 1 {
+                c.flock(c.j.flock_goal);
+            }
             // (a test start late in the last chapter: by the canoe, not on the summit)
             if chapter == 6 && beat >= 2 {
                 c.place = Some(Place::Air(Ctx::sea(c.p.te_pari, 90.0) + Vec3::new(500.0, 0.0, 200.0), Vec3::NEG_X));
