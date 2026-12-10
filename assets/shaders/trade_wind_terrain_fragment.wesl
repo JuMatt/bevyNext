@@ -94,9 +94,10 @@ fn parallax(tex: texture_2d<f32>, samp: sampler, uv: vec2<f32>, view_ts: vec3<f3
     return mix(cur, cur + delta, saturate(w));
 }
 
-/// The sand photograph's mean colour (linear), and the colour of the island's coral sand.
-const SAND_MEAN: vec3<f32> = vec3<f32>(0.150, 0.117, 0.078);
+/// The colour of the island's coral sand (linear).
 const SAND_COLOUR: vec3<f32> = vec3<f32>(0.50, 0.44, 0.35);
+/// The island's colour for the lagoon's white sand (linear; `Dem::sea_floor`'s 0.56, 0.53, 0.44).
+const FLOOR_SAND: vec3<f32> = vec3<f32>(0.274, 0.243, 0.162);
 /// The black sand of Tahiti's own beaches: ground basalt, a warm dark grey.
 const BLACK_SAND: vec3<f32> = vec3<f32>(0.04, 0.037, 0.034);
 
@@ -234,6 +235,17 @@ fn sand_marks(p: vec2<f32>, anchor: vec2<f32>) -> vec3<f32> {
 /// `tahiti::stature_at`, on the bare height (the crests' exposure is in the canopy's height).
 fn stature(h: f32) -> f32 {
     return (1.0 - 0.78 * smoothstep(380.0, 1600.0, h)) * (1.0 - smoothstep(1650.0, 1880.0, h));
+}
+
+/// The sand photograph at `uv` over its mean around it (2 to the `cutoff` texels of the
+/// `texels` a tile across): what is finer than that, and nothing coarser. Seen from further
+/// than the cutoff resolves, one.
+fn sand_tone(uv: vec2<f32>, texels: f32, cutoff: f32) -> vec3<f32> {
+    // (the level the sampler takes, about: the pixel's narrower side, with anisotropy)
+    let side = min(length(dpdx(uv)), length(dpdy(uv))) * texels;
+    let level = max(cutoff, log2(max(side, 1e-6)));
+    let mean = textureSampleLevel(sand_albedo, sand_albedo_sampler, uv, level).rgb;
+    return textureSample(sand_albedo, sand_albedo_sampler, uv).rgb / max(mean, vec3<f32>(1e-4));
 }
 
 fn value_noise(p: vec2<f32>) -> f32 {
@@ -458,6 +470,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let sand_share = max(share, 0.0);
     // (a lake delta's mud is carried as a negative share)
     let mud_share = max(-share, 0.0);
+    // (the sea floor: from just under the water's edge down)
+    let sea_floor = 1.0 - smoothstep(-0.9, -0.15, in.world_position.y);
+    var sand_w = 0.0;
     if sand_share > 0.02 {
         let p = in.world_position.xz;
         // The same position from a point near the camera, exact to a fraction of a grain (see
@@ -476,15 +491,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let uv_a = pf / 2.0;
         let rot = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
         let uv_b = rot * pf / 6.4 + vec2<f32>(0.37, 0.71);
-        // (the photograph's tone about its own mean: its specks and mottling, not its colour)
-        let tone = mix(
-            textureSample(sand_albedo, sand_albedo_sampler, uv_a).rgb,
-            textureSample(sand_albedo, sand_albedo_sampler, uv_b).rgb,
-            0.35,
-        ) / SAND_MEAN;
+        // (the photograph's tone about its own local mean, over 15 cm or so: its grains and
+        // specks, not its colour, and not its tile. The photograph is lighter towards one
+        // corner, by 15 % from corner to corner: from the air every 2 m tile stood out as a
+        // square, a grid on every beach and over the whole lagoon floor)
+        let tone = mix(sand_tone(uv_a, 2048.0, 7.3), sand_tone(uv_b, 2048.0, 5.6), 0.35);
         // Coral sand or the island's basalt sand, by the coast (streaked together where they meet)
         let white = smoothstep(0.3, 0.7, white_sand(p + map_origin.xy) + (value_noise(p / 5.0) - 0.5) * 0.5);
-        var albedo = mix(BLACK_SAND, SAND_COLOUR, white) * mix(vec3<f32>(1.0), tone, 1.25) * (0.94 + 0.12 * value_noise(p / 9.0));
+        var beach = mix(BLACK_SAND, SAND_COLOUR, white);
+        // (under the sea, the island's colour for its floor: paler out in the lagoon where the
+        // reef's sand takes over from a black beach's, in drifts; matched to the beach's at
+        // the white sand, `Dem::sea_floor`)
+@if(VERTEX_COLORS) {
+        beach = mix(beach, in.color.rgb * SAND_COLOUR / FLOOR_SAND, sea_floor);
+}
+        var albedo = beach * mix(vec3<f32>(1.0), tone, 1.25) * (0.94 + 0.12 * value_noise(p / 9.0));
         let arm = textureSample(sand_arm, sand_albedo_sampler, uv_a).rgb;
         let relief_a = textureSample(sand_normal, sand_albedo_sampler, uv_a).rgb * 2.0 - 1.0;
         let relief_b = textureSample(sand_normal, sand_albedo_sampler, uv_b).rgb * 2.0 - 1.0;
@@ -565,6 +586,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
         let sand_n = normalize(T * slope.x + B * slope.y + N0);
         let w = broken;
+        sand_w = w;
         pbr_input.N = normalize(mix(pbr_input.N, sand_n, w));
         let sand_colour = mix(albedo * mix(1.0, 0.48, max(wet, sheet)), vec3<f32>(0.92, 0.94, 0.95), froth);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, sand_colour, w), 1.0);
@@ -575,6 +597,55 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, rough, w);
         pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(mix(0.35, 0.9, facet)), w);
         pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, arm.r * (1.0 - 0.3 * dug), w));
+    }
+
+    // The lagoon's floor, seen from the air through a few metres of clear water: never one
+    // even sand. On the sand, paler and darker drifts tens of metres across, olive patches
+    // of weed and algae, rubble and small coral strewn a metre or two across; the coral
+    // (heads, the reef flat, the fringing reef: the island's colour where it has no sand)
+    // in lumps of light and shade. Not the canopy's texture, which the material lays over
+    // all the ground and which repeats every 32 m.
+    if sea_floor > 0.01 {
+        let pm = in.world_position.xz + map_origin.xy;
+        let size = length(fwidth(in.world_position.xz));
+        let r = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+        let q = pm + (vec2<f32>(value_noise(pm / 13.0 + 2.3), value_noise(r * pm / 13.0 + 7.1)) - 0.5) * 10.0;
+        let drift = value_noise(q / 43.0) * 0.5 + value_noise(r * q / 14.0 + 3.0) * 0.32 + value_noise(r * r * q / 4.6 + 5.0) * 0.18;
+        let weed = smoothstep(0.62, 0.8, value_noise(r * q / 31.0 + 11.0) * 0.7 + value_noise(q / 7.0 + 1.0) * 0.3);
+        // (strewn where the coarser pattern lets them; fading to their share of the colour
+        // where a pixel grows past them)
+        let close = 1.0 - smoothstep(0.2, 0.7, size);
+        // (in clusters, bare sand between them)
+        let strewn = smoothstep(0.55, 0.8, value_noise(q / 21.0 + 9.0) * 0.7 + value_noise(r * q / 6.0 + 2.0) * 0.3);
+        // (one piece at most in each cell of 2.5 m, placed, sized and shaded by the cell's
+        // hash, round but lumpy: never cut by its cell)
+        let cp = (r * pm) / 2.5;
+        let cell = floor(cp);
+        // (hashed from the cell wrapped every 10 km: map coordinates are too large for `sin`)
+        let wrapped = cell - 4096.0 * floor(cell / 4096.0);
+        let h = hash2(wrapped + vec2<f32>(41.0, 7.0));
+        let h2 = hash2(wrapped + vec2<f32>(3.0, 59.0));
+        let centre = cell + 0.3 + 0.4 * h;
+        // (most small, a few a metre across)
+        let radius = 0.04 + 0.2 * h2.x * h2.x * h2.x;
+        let lumpy = length(cp - centre) * (0.65 + 0.7 * value_noise(cp * 4.0 + h * 9.0));
+        let aa = max(size / 2.5, 0.01);
+        let piece = (1.0 - smoothstep(radius - aa, radius + aa, lumpy)) * step(h2.y, 0.6 * strewn);
+        // (where the pieces shrink under a pixel, their share of the floor)
+        let rubble = mix(0.02 * strewn, piece, close) * 0.75;
+        var sand_floor = pbr_input.material.base_color.rgb * (0.8 + 0.4 * drift);
+        sand_floor = mix(sand_floor, sand_floor * vec3<f32>(0.5, 0.55, 0.34), weed * 0.65);
+        // (coral rubble, grey-brown, each piece its own shade; not black)
+        let rubble_colour = vec3<f32>(0.1, 0.09, 0.07) * (0.6 + 0.8 * h.y);
+        sand_floor = mix(sand_floor, rubble_colour, rubble * 0.9);
+        var coral = pbr_input.material.base_color.rgb;
+@if(VERTEX_COLORS) {
+        coral = in.color.rgb;
+}
+        let lumps = value_noise(r * q / 2.3 + 23.0) * 0.6 + mix(0.5, value_noise(q / 0.8 + 29.0), close) * 0.4;
+        coral *= 0.55 + 0.9 * mix(0.5, lumps, mix(0.6, 1.0, close));
+        let floor_colour = mix(coral, sand_floor, sand_w);
+        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, floor_colour, sea_floor), 1.0);
     }
 
     // River sediment (fans at mouths and lake inlets, gravel bars): photographed mud and river

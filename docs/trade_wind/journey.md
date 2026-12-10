@@ -217,6 +217,16 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   model's, so a palm 12 m inland by the model could stand in the water. Every trunk now needs
   the drawn ground 1.2 m up at its foot (0.8 for other trees) and most of that 1.5 m around
   (`dry_foot`). Seen on four beaches (Teahupo'o, Punaauia, Tautira, Moorea).
+- **The lagoon's floor from the air** (the user: "a tiled look from above", in the shallows):
+  a grid of squares 2 m apart over the whole lagoon. The sand photograph is 15 % lighter at
+  one corner than the other, and every 2 m tile showed through the clear water. The shader
+  now keeps only what in the photograph is finer than about 15 cm (`sand_tone`: over its own
+  mip around it), which mends the beaches seen from the air too. And the whole sea floor was
+  that one beach sand: the island's coral heads, reef flat and fringing reef (`Dem::sea_floor`)
+  were painted over. The floor's sand share now goes to the shader as the beach's does, the
+  coral keeps its colour (not the canopy's 32 m texture the material lays over all ground),
+  and the sand under water has drifts tens of metres across, olive weed patches and rubble
+  in clusters. Seen from 45 m over Punaauia's lagoon and on its beach.
 
 What remains, most important first (as of 10 December 2026; nothing here has been played by
 hand, and the user judges the look):
@@ -236,6 +246,14 @@ hand, and the user judges the look):
    silence).
 7. The user must play it: the swell's numbers, the surf chain, the flight's feel, every input
    path of the interface.
+8. The reef's surf (the user, 10 December, with a photograph over Punaauia's lagoon: "a 2D
+   low-res white plane"): small waves rising where the reef shoals and breaking on it, foam
+   with body; the reef flat behind the crest a band of coral, rock and pieces of reef some
+   100 m wide. Where it is drawn now: the overlay's lip and rolling whitewater
+   (`trade_wind_ocean.wesl`, flat, unlit, on the 30 m reef distance), nothing in the FFT
+   water's geometry. The plan: the reef's distance in the calm map's spare channels, a
+   breaker train in `bevy_fft`'s surface (height, slopes, and its foam fed to the water's
+   own foam, lit and with relief), the same height on the CPU (`Swell::height_at`).
 
 ## Handover: what remains, as of 8 December 2026, 17:00 (for whoever takes this on)
 

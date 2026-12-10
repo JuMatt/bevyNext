@@ -832,36 +832,45 @@ impl Dem {
         1.0 - t * t * (3.0 - 2.0 * t)
     }
 
+    /// The sea floor at `x`, `z` (where the model is at or below the sea): its colour (sRGB)
+    /// and how much of it is bare sand, 0 to 1. Pale sand in the lagoon, dark coral and rubble
+    /// on the reef flat and crest, dark rock down the outer slope. The sand share goes to the
+    /// shader (as the beach's does), which draws its grains and drifts where there is sand and
+    /// leaves the coral and rock this colour.
+    pub fn sea_floor(&self, x: f32, z: f32) -> (Vec3, f32) {
+        // (satellite imagery of Moorea: the back reef is the lagoon's brightest band, white
+        // sand under a metre or two of water, speckled with dark coral heads that thicken
+        // into a brown pavement in the last tens of metres before the crest; the fringing
+        // reef against the shore is darker, coral and weed; the channel's floor is sand)
+        let depth = self.sea_depth(x, z);
+        let coast = self.coast_distance(x, z);
+        let width = self.reef_distance(x, z);
+        let reef = coast - width;
+        let t = (coast / width.max(1.0)).clamp(0.0, 1.0);
+        // (off a black beach the floor is the same basalt sand, paler out in the lagoon
+        // where the reef's own sand takes over)
+        let white = self.white_sand(x, z).max(((coast - 60.0) / 240.0).clamp(0.0, 1.0));
+        let sand = Vec3::new(0.2, 0.2, 0.19).lerp(Vec3::new(0.56, 0.53, 0.44), white) * (0.9 + 0.2 * fbm(x / 25.0, z / 25.0, 2));
+        let coral = Vec3::new(0.13, 0.11, 0.07) * (0.7 + 0.6 * fbm(x / 9.0 + 3.0, z / 9.0, 3));
+        let rock = Vec3::new(0.05, 0.055, 0.05);
+        // Coral heads: scattered on the back reef, denser towards the crest
+        let heads = fbm(x / 21.0 + 9.0, z / 21.0, 3) + 0.45 * fbm(x / 70.0 - 3.0, z / 70.0 + 5.0, 2);
+        let scattered = ((heads - 0.38 + 0.3 * t) / 0.08).clamp(0.0, 1.0) * ((t - 0.4) / 0.2).clamp(0.0, 1.0);
+        // The pavement behind the crest, and the fringing reef at the shore
+        let pavement = ((reef + 70.0) / 50.0).clamp(0.0, 1.0);
+        let fringe = (1.0 - (t / 0.1).clamp(0.0, 1.0)) * ((fbm(x / 30.0, z / 30.0 + 7.0, 3) + 0.25) / 0.3).clamp(0.0, 1.0) * 0.7;
+        let living = scattered.max(pavement).max(fringe);
+        let bare = ((reef - 60.0) / 140.0).clamp(0.0, 1.0).max(((depth - 28.0) / 30.0).clamp(0.0, 1.0));
+        let c = sand.lerp(coral, living).lerp(rock, bare);
+        (c, (1.0 - living) * (1.0 - bare))
+    }
+
     /// The ground's colour (sRGB) at `x`, `z`, before the canopy texture.
     fn colour(&self, x: f32, z: f32, normal: Vec3) -> Vec3 {
         let model = self.model(x, z);
         if model <= 0.5 {
-            // Sea floor, seen through the water: pale sand in the lagoon, dark coral and rubble
-            // on the reef flat and crest, dark rock down the outer slope
-            // (satellite imagery of Moorea: the back reef is the lagoon's brightest band, white
-            // sand under a metre or two of water, speckled with dark coral heads that thicken
-            // into a brown pavement in the last tens of metres before the crest; the fringing
-            // reef against the shore is darker, coral and weed; the channel's floor is sand)
-            let depth = self.sea_depth(x, z);
-            let coast = self.coast_distance(x, z);
-            let width = self.reef_distance(x, z);
-            let reef = coast - width;
-            let t = (coast / width.max(1.0)).clamp(0.0, 1.0);
-            // (off a black beach the floor is the same basalt sand, paler out in the lagoon
-            // where the reef's own sand takes over)
-            let white = self.white_sand(x, z).max(((coast - 60.0) / 240.0).clamp(0.0, 1.0));
-            let sand = Vec3::new(0.2, 0.2, 0.19).lerp(Vec3::new(0.56, 0.53, 0.44), white) * (0.9 + 0.2 * fbm(x / 25.0, z / 25.0, 2));
-            let coral = Vec3::new(0.13, 0.11, 0.07) * (0.7 + 0.6 * fbm(x / 9.0 + 3.0, z / 9.0, 3));
-            let rock = Vec3::new(0.05, 0.055, 0.05);
-            // Coral heads: scattered on the back reef, denser towards the crest
-            let heads = fbm(x / 21.0 + 9.0, z / 21.0, 3) + 0.45 * fbm(x / 70.0 - 3.0, z / 70.0 + 5.0, 2);
-            let scattered = ((heads - 0.38 + 0.3 * t) / 0.08).clamp(0.0, 1.0) * ((t - 0.4) / 0.2).clamp(0.0, 1.0);
-            // The pavement behind the crest, and the fringing reef at the shore
-            let pavement = ((reef + 70.0) / 50.0).clamp(0.0, 1.0);
-            let fringe = (1.0 - (t / 0.1).clamp(0.0, 1.0)) * ((fbm(x / 30.0, z / 30.0 + 7.0, 3) + 0.25) / 0.3).clamp(0.0, 1.0) * 0.7;
-            let mut c = sand.lerp(coral, scattered.max(pavement).max(fringe));
-            c = c.lerp(rock, ((reef - 60.0) / 140.0).clamp(0.0, 1.0).max(((depth - 28.0) / 30.0).clamp(0.0, 1.0)));
-            return c;
+            // Sea floor, seen through the water
+            return self.sea_floor(x, z).0;
         }
         let smooth = |a: f32, b: f32, v: f32| {
             let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
@@ -1449,7 +1458,10 @@ fn grid_mesh(
             // How far the canopy stands above the ground, for the shader to sink it near by,
             // and how much of the ground is beach sand, for the shader's sand detail
             // (mud as a negative share: sand and mud never meet)
-            let sand = dem.sand(p.x, p.y);
+            // (on the sea floor, the share of it that is bare sand: coral and rock keep the
+            // colour `Dem::sea_floor` gives them, and the shader leaves them be)
+            let floor = (dem.model(p.x, p.y) <= 0.5).then(|| dem.sea_floor(p.x, p.y));
+            let sand = floor.map_or_else(|| dem.sand(p.x, p.y), |f| f.1);
             let mud = dem.mud(p.x, p.y);
             let share = if mud > sand { -mud } else { sand };
             canopies.push([y - ground, share + mark]);
@@ -1464,7 +1476,7 @@ fn grid_mesh(
             let normal = if normal.y < 0.0 { -normal } else { normal };
             positions.push([p.x + shift_x, y, p.y + shift_z]);
             normals.push(normal.to_array());
-            let mut c = dem.colour(p.x, p.y, normal);
+            let mut c = floor.map_or_else(|| dem.colour(p.x, p.y, normal), |f| f.0);
             // Canopy: crowns lit on top, gaps dark, as much as there is forest (`canopy` is cover
             // times the crowns' bumps: at the forest's edge, where cover thins out and light
             // gets in, the old factor darkened the ground most, a dark band along every edge)
