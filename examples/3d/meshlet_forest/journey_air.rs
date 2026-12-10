@@ -99,7 +99,7 @@ pub fn calm(dem: &Dem, p: Vec2) -> f32 {
     }
     let shallow = ((dem.sea_depth(p.x, p.y) - 0.3) / 6.0).clamp(0.0, 1.0);
     let shallow = shallow * shallow * (3.0 - 2.0 * shallow);
-    shallow * if shore < dem.reef_distance(p.x, p.y) { 0.35 } else { 1.0 }
+    shallow * if dem.reef_offset(p.x, p.y) < 0.0 { 0.35 } else { 1.0 }
 }
 
 /// The air of the chapter under way.

@@ -1238,6 +1238,27 @@ fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Imag
             spots.push((name.to_string(), spot));
         }
     }
+    // On the atoll itself: low over Tetiaroa's lagoon, amid its ring of motus (their middle,
+    // found from the land round it), looking south over them to Tahiti on the horizon
+    {
+        let near = dem.world_at(-17.012, -149.565);
+        let (mut sum, mut count) = (Vec2::ZERO, 0.0f32);
+        for j in -100..=100 {
+            for i in -100..=100 {
+                let p = near + Vec2::new(i as f32, j as f32) * 50.0;
+                if dem.model(p.x, p.y) > 0.5 {
+                    sum += p;
+                    count += 1.0;
+                }
+            }
+        }
+        if count > 0.0 {
+            let lagoon = sum / count;
+            let at = Vec3::new(lagoon.x, 35.0, lagoon.y);
+            let spot = Transform::from_translation(at).looking_at(Vec3::new(middle.x, 35.0, middle.y), Vec3::Y);
+            spots.push(("Tetiaroa, the atoll".to_string(), spot));
+        }
+    }
     // The map: the land's extent and 2 km round it, 520 pixels wide
     let lo = lo - Vec2::splat(2000.0);
     let size = (hi + Vec2::splat(2000.0)) - lo;
@@ -1261,7 +1282,7 @@ fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Imag
                 base * shade
             } else {
                 let coast = dem.coast_distance(p.x, p.y);
-                let lagoon = coast < dem.reef_distance(p.x, p.y);
+                let lagoon = dem.reef_offset(p.x, p.y) < 0.0;
                 if lagoon {
                     Vec3::new(0.25, 0.62, 0.66)
                 } else {
@@ -1663,7 +1684,8 @@ fn start_flight(
     let Ok((mut bird, mut transform, mut visibility)) = birds.single_mut() else {
         return;
     };
-    // `GAME_SPOT=n`: free flight from the n-th starting spot (5 Moorea, 6 Tetiaroa, 7 Maiao)
+    // `GAME_SPOT=n`: free flight from the n-th starting spot (5 Moorea, 6 Tetiaroa, 7 Maiao,
+    // 8 Tetiaroa's lagoon)
     if let Ok(spot) = std::env::var("GAME_SPOT")
         && let Ok(i) = spot.parse::<usize>()
     {

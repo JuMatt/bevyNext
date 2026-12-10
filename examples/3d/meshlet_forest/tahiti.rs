@@ -89,6 +89,8 @@ pub struct Dem {
     /// the shader shades the crests' thickets with it, and the ground near the eye takes the
     /// same thickets as relief (see [`Dem::thickets`]). Empty without it.
     moss: Vec<u8>,
+    /// The atolls' rings ([`KNOWN_ATOLLS`]), found from their motus.
+    atolls: Vec<Atoll>,
     /// Rivers, waterfalls and lakes found in the model.
     pub rivers: rivers::Rivers,
     /// Longitude and latitude of the north-west cell's corner, degrees per cell.
@@ -213,9 +215,27 @@ impl Dem {
             .map(|data| data.chunks_exact(4).map(|p| p[3]).collect())
             .unwrap_or_default();
         eprintln!("Tahiti: the moss's height map for the crests' thickets: {} texels.", moss.len());
-        let dem = Self { width, height, east, south, data, coast, inland, authored, moss, rivers, geo, corner, main };
+        let mut dem = Self { width, height, east, south, data, coast, inland, authored, moss, atolls: Vec::new(), rivers, geo, corner, main };
+        dem.atolls = KNOWN_ATOLLS.iter().filter_map(|&(_, lat, lon)| Atoll::find(&dem, dem.world_at(lat, lon))).collect();
         dem.report_rivers();
         dem
+    }
+
+    /// How far `x`, `z` lies outside an atoll's ring, in metres (negative in its lagoon), if it
+    /// is near one: the ring being the line its motus stand on, carried on through the gaps
+    /// between them, as the reef is.
+    fn atoll_rim(&self, x: f32, z: f32) -> Option<f32> {
+        self.atolls.iter().find_map(|atoll| atoll.rim(Vec2::new(x, z)))
+    }
+
+    /// Metres from the reef crest at `x`, `z` at sea: negative inside it (in a lagoon),
+    /// positive out on the ocean side. The fringing reef's `reef_distance` off the coast, or an
+    /// atoll's ring, whose crest runs a little outside its motus.
+    pub fn reef_offset(&self, x: f32, z: f32) -> f32 {
+        if let Some(rim) = self.atoll_rim(x, z) {
+            return rim - ATOLL_CREST;
+        }
+        self.coast_distance(x, z) - self.reef_distance(x, z)
     }
 
     /// Longitude and latitude of world `x`, `z`.
@@ -724,6 +744,9 @@ impl Dem {
     /// Water depth in metres at sea: a lagoon inside a fringing reef, passes in front of
     /// river mouths, then the outer slope down to deep ocean.
     pub fn sea_depth(&self, x: f32, z: f32) -> f32 {
+        if let Some(rim) = self.atoll_rim(x, z) {
+            return atoll_depth(rim, x, z);
+        }
         let d = self.coast_distance(x, z);
         let reef = self.reef_distance(x, z);
         let smooth = |a: f32, b: f32, v: f32| {
@@ -1000,8 +1023,13 @@ impl Dem {
         let depth = self.sea_depth(x, z);
         let coast = self.coast_distance(x, z);
         let width = self.reef_distance(x, z);
-        let reef = coast - width;
-        let t = (coast / width.max(1.0)).clamp(0.0, 1.0);
+        let reef = self.reef_offset(x, z);
+        // (in an atoll's lagoon, how far across from the motus' line to the middle: its back
+        // reef against the ring, the lagoon's floor further in)
+        let t = match self.atoll_rim(x, z) {
+            Some(rim) => (1.0 - (-rim / 600.0).clamp(0.0, 1.0)).max(0.0),
+            None => (coast / width.max(1.0)).clamp(0.0, 1.0),
+        };
         // (off a black beach the floor is the same basalt sand, paler out in the lagoon
         // where the reef's own sand takes over)
         let white = self.white_sand(x, z).max(((coast - 60.0) / 240.0).clamp(0.0, 1.0));
@@ -1011,10 +1039,17 @@ impl Dem {
         // Coral heads: scattered on the back reef, denser towards the crest
         let heads = fbm(x / 21.0 + 9.0, z / 21.0, 3) + 0.45 * fbm(x / 70.0 - 3.0, z / 70.0 + 5.0, 2);
         let scattered = ((heads - 0.38 + 0.3 * t) / 0.08).clamp(0.0, 1.0) * ((t - 0.4) / 0.2).clamp(0.0, 1.0);
-        // The pavement behind the crest, and the fringing reef at the shore
-        let pavement = ((reef + 70.0) / 50.0).clamp(0.0, 1.0);
-        let fringe = (1.0 - (t / 0.1).clamp(0.0, 1.0)) * ((fbm(x / 30.0, z / 30.0 + 7.0, 3) + 0.25) / 0.3).clamp(0.0, 1.0) * 0.7;
-        let living = scattered.max(pavement).max(fringe);
+        // The reef flat behind the crest: whole for its first tens of metres, then breaking up
+        // into pieces of reef and rock, rubble and sand between, over the next 150 m (the user,
+        // with a photograph over Punaauia's lagoon), and the fringing reef at the shore
+        let band = ((reef + 170.0) / 140.0).clamp(0.0, 1.0);
+        let pieces = fbm(x / 16.0 + 2.0, z / 16.0 - 6.0, 3) + 0.5 * fbm(x / 55.0 - 8.0, z / 55.0 + 1.0, 2);
+        let pavement = (band * 1.6 - 0.55 + pieces * 1.4).clamp(0.0, 1.0) * ((reef + 170.0) / 30.0).clamp(0.0, 1.0);
+        let atoll = self.atoll_rim(x, z).is_some();
+        let fringe = if atoll { 0.0 } else { (1.0 - (t / 0.1).clamp(0.0, 1.0)) * ((fbm(x / 30.0, z / 30.0 + 7.0, 3) + 0.25) / 0.3).clamp(0.0, 1.0) * 0.7 };
+        // (in an atoll's lagoon, its coral heads where its floor comes up near the surface)
+        let heads_up = if atoll && reef < -ATOLL_CREST - 150.0 { ((1.8 - depth) / 0.8).clamp(0.0, 1.0) } else { 0.0 };
+        let living = scattered.max(pavement).max(fringe).max(heads_up);
         let bare = ((reef - 60.0) / 140.0).clamp(0.0, 1.0).max(((depth - 28.0) / 30.0).clamp(0.0, 1.0));
         let c = sand.lerp(coral, living).lerp(rock, bare);
         (c, (1.0 - living) * (1.0 - bare))
@@ -1063,6 +1098,136 @@ impl Dem {
         let c = c.lerp(sand, self.sand(x, z));
         // River sediment, over beach sand too (its average colour; the shader draws it)
         c.lerp(Vec3::new(0.30, 0.26, 0.21), self.mud(x, z))
+    }
+}
+
+/// The atolls on the map: name, latitude, longitude (degrees) of a point in its lagoon.
+const KNOWN_ATOLLS: &[(&str, f64, f64)] = &[("Tetiaroa", -17.015, -149.566)];
+
+/// Metres outside an atoll's motus to its reef crest, where the ocean's swell breaks.
+const ATOLL_CREST: f32 = 120.0;
+
+/// An atoll's ring: its middle, and in each of 72 directions round it how far out the motus
+/// stand (on the reef, which runs on through the gaps between them: carried across a gap
+/// from the motus either side).
+pub struct Atoll {
+    centre: Vec2,
+    radius: [f32; 72],
+    /// How far out to treat the sea round it as the atoll's.
+    reach: f32,
+}
+
+impl Atoll {
+    /// The ring round `near` (a point in the lagoon), from the land within 6 km of it.
+    fn find(dem: &Dem, near: Vec2) -> Option<Self> {
+        let mut land = Vec::new();
+        for j in -120..=120 {
+            for i in -120..=120 {
+                let p = near + Vec2::new(i as f32, j as f32) * 50.0;
+                if dem.model(p.x, p.y) > 0.5 {
+                    land.push(p);
+                }
+            }
+        }
+        if land.len() < 20 {
+            return None;
+        }
+        // (the middle of the ring's extent: its land's centroid leans towards its larger motus)
+        let (lo, hi) = land.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let centre = (lo + hi) * 0.5;
+        // The ring: the outline round all its motus (their convex hull; the reef runs from motu
+        // to motu, and one long motu reaching into the lagoon must not pull it in), its
+        // distance from the middle in each of 72 directions
+        let mut points = land.clone();
+        points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        let cross = |o: Vec2, a: Vec2, b: Vec2| (a - o).perp_dot(b - o);
+        let mut hull: Vec<Vec2> = Vec::new();
+        for pass in 0..2 {
+            let start = hull.len();
+            let ordered: Vec<Vec2> = if pass == 0 { points.clone() } else { points.iter().rev().copied().collect() };
+            for p in ordered {
+                while hull.len() >= start + 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+                    hull.pop();
+                }
+                hull.push(p);
+            }
+            hull.pop();
+        }
+        let radius: [f32; 72] = std::array::from_fn(|k| {
+            let angle = (k as f32 + 0.5) / 72.0 * std::f32::consts::TAU;
+            let dir = Vec2::new(angle.cos(), angle.sin());
+            // (where the ray from the middle leaves the outline)
+            let mut best = 0.0f32;
+            for e in 0..hull.len() {
+                let (a, b) = (hull[e] - centre, hull[(e + 1) % hull.len()] - centre);
+                let edge = b - a;
+                let denom = dir.perp_dot(edge);
+                if denom.abs() < 1e-6 {
+                    continue;
+                }
+                let t = a.perp_dot(edge) / denom;
+                let u = a.perp_dot(dir) / denom;
+                if t > 0.0 && (0.0..=1.0).contains(&u) {
+                    best = best.max(t);
+                }
+            }
+            best
+        });
+        // (rounded: a reef bends from motu to motu, where the outline ran straight)
+        let mut radius = radius;
+        for _ in 0..3 {
+            let r = radius;
+            radius = std::array::from_fn(|k| (r[(k + 71) % 72] + 2.0 * r[k] + r[(k + 1) % 72]) * 0.25);
+        }
+        let reach = radius.iter().copied().fold(0.0, f32::max) + 1500.0;
+        eprintln!("Tahiti: an atoll's ring found round ({:.0}, {:.0}), {:.1} to {:.1} km across.",
+            centre.x, centre.y, 2.0 * radius.iter().copied().fold(f32::MAX, f32::min) / 1000.0, 2.0 * (reach - 1500.0) / 1000.0);
+        Some(Self { centre, radius, reach })
+    }
+
+    /// See [`Dem::atoll_rim`].
+    fn rim(&self, p: Vec2) -> Option<f32> {
+        let d = p - self.centre;
+        let distance = d.length();
+        if distance > self.reach {
+            return None;
+        }
+        // (the radii are measured in the middle of each 5 degree step)
+        let a = ((d.y.atan2(d.x) / std::f32::consts::TAU).rem_euclid(1.0) * 72.0 - 0.5).rem_euclid(72.0);
+        let k = a.floor() as usize % 72;
+        let t = a - a.floor();
+        let r = self.radius[k] + (self.radius[(k + 1) % 72] - self.radius[k]) * t;
+        // (its edge wanders, in lobes and indents, as reefs do on satellite imagery)
+        Some(distance - r + fbm(p.x / 320.0 + 5.0, p.y / 320.0 - 2.0, 3) * 90.0)
+    }
+}
+
+/// Water depth by an atoll's ring, `rim` metres outside it (negative in its lagoon): as on
+/// Tetiaroa, a reef flat under half a metre to a metre of water all along the ring and between
+/// its motus; inside, the back reef shelving over some hundreds of metres to a lagoon floor of
+/// pale sand 4 to 8 m down, studded with coral heads that come up near the surface; outside,
+/// the crest, then the fore reef falling to the ocean as off Tahiti's reef.
+fn atoll_depth(rim: f32, x: f32, z: f32) -> f32 {
+    let smooth = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    if rim < 0.0 {
+        let inside = -rim;
+        let floor = 4.5 + 2.5 * fbm(x / 900.0 + 7.0, z / 900.0 - 2.0, 2) * 2.0;
+        let shelf = 0.6 + (floor - 0.6) * smooth(60.0, 650.0, inside);
+        // (patch reefs: heads of coral rising to a metre under the surface, in clusters)
+        let heads = ((fbm(x / 45.0 + 3.0, z / 45.0 - 9.0, 3) - 0.18) / 0.14).clamp(0.0, 1.0)
+            * ((fbm(x / 400.0 - 4.0, z / 400.0 + 1.0, 2) + 0.15) / 0.3).clamp(0.0, 1.0);
+        (shelf - (shelf - 0.9) * heads * smooth(150.0, 500.0, inside)).max(0.3)
+    } else if rim < ATOLL_CREST {
+        0.5 + 0.3 * smooth(0.0, ATOLL_CREST, rim)
+    } else {
+        let out = rim - ATOLL_CREST;
+        let ramp = 0.8 + 3.2 * (out / 55.0).min(1.0).powf(1.4);
+        let o = (out - 55.0).max(0.0);
+        ramp + 0.05 * o.min(120.0) + (o.min(120.0) / 120.0).powi(2) * 20.0 + (o - 120.0).max(0.0) * 0.25
+            + ((o - 200.0).max(0.0) / 400.0).powi(2) * 60.0
     }
 }
 
@@ -2421,7 +2586,7 @@ fn calm_texture(dem: &Dem, sun: &[u8]) -> Image {
                 let depth = dem.sea_depth(x, z);
                 let shallow = ((depth - 0.3) / 6.0).clamp(0.0, 1.0);
                 let shallow = shallow * shallow * (3.0 - 2.0 * shallow);
-                let lagoon = dem.coast_distance(x, z) < dem.reef_distance(x, z);
+                let lagoon = dem.reef_offset(x, z) < 0.0;
                 shallow * if lagoon { 0.35 } else { 1.0 }
             };
             data.push((calm * 255.0) as u8);
@@ -2965,7 +3130,7 @@ fn sea_texture(dem: &Dem) -> Image {
                         let x = (i as f32 + 0.5) * dem.east - half.x;
                         let z = (j as f32 + 0.5) * dem.south - half.y;
                         let depth = if land { -dem.data[cell] } else { dem.sea_depth(x, z) };
-                        [depth, coast, coast - dem.reef_distance(x, z), if dem.is_pass(x, z) { 1.0f32 } else { 0.0 }]
+                        [depth, coast, dem.reef_offset(x, z), if dem.is_pass(x, z) { 1.0f32 } else { 0.0 }]
                     };
                     for (v, bytes) in values.iter().zip(texel.chunks_mut(4)) {
                         bytes.copy_from_slice(&v.to_le_bytes());
@@ -3081,7 +3246,13 @@ pub fn spawn(
                     // (with the FFT ocean's real transmission the lagoon's and reef's floor must be
                     // there to be seen: out to 2.5 km from the coast)
                     let reach = if fft_ocean() { 2500.0 } else { 40.0 };
-                    if dem.data[j * dem.width + i] > 0.5 || dem.coast[j * dem.width + i] < reach {
+                    // (and an atoll's whole lagoon, kilometres from its motus)
+                    let lagoon = || {
+                        let half = dem.half_extent();
+                        let p = Vec2::new((i as f32 + 0.5) * dem.east - half.x, (j as f32 + 0.5) * dem.south - half.y);
+                        dem.atoll_rim(p.x, p.y).is_some_and(|rim| rim < 200.0)
+                    };
+                    if dem.data[j * dem.width + i] > 0.5 || dem.coast[j * dem.width + i] < reach || (fft_ocean() && lagoon()) {
                         land = true;
                         break 'scan;
                     }

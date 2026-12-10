@@ -3564,7 +3564,7 @@ fn world_sound(
     let low = (-(here.y - 1.0).max(0.0) / 70.0).exp();
     s.sea.set(if at_sea { 0.25 + 0.75 * low } else { near(shore, 120.0) * (-(here.y - ground).max(0.0) / 120.0).exp() * 0.6 });
     // Surf: on the shore and on the reef's crest, by how hard the sea breaks there
-    let reef = if at_sea { (shore - dem.reef_distance(x, z)).abs() } else { 1.0e6 };
+    let reef = if at_sea { dem.reef_offset(x, z).abs() } else { 1.0e6 };
     let breaking = near(shore, 110.0).max(near(reef, 140.0));
     s.surf.set(breaking * (0.35 + 0.65 * dem.surf(x, z)) * (-(here.y - ground).max(0.0) / 260.0).exp());
     let flying = matches!(bird.perch, Perch::Flying);
