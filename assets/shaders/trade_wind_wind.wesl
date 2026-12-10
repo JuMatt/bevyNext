@@ -198,7 +198,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let body = across * across * along;
     let streak = step(0.6, in.uv_b.y);
     // (spray is water: it takes the day's light; a streak is only air made to be seen)
-    let colour = mix(light.rgb, light.rgb * 0.7 + vec3<f32>(0.3), streak);
+    // (a streak a little paler than the light, never brighter than it: a fixed white added to
+    // it shone like rain across a night scene)
+    let grey = min(dot(light.rgb, vec3<f32>(0.333)), 1.0);
+    let colour = mix(light.rgb, light.rgb * 0.75 + vec3<f32>(0.25 * grey), streak);
     // (mist: a soft round puff, white in the day's light)
     if in.uv_b.y >= 0.6 && in.uv_b.y < 0.7 && more.w > 0.25 && more.w < 0.75 {
         // (a gaussian, so that many overlap into a veil and none has an edge)
