@@ -2183,7 +2183,7 @@ pub fn rebake_sun(mut state: ResMut<SunBake>, island: Option<Res<Island>>, bake:
             // across the sea at every hour of the journey
             if let Some(mut image) = calm.as_ref().and_then(|calm| images.get_mut(&calm.map)) {
                 if let Some(data) = image.data.as_mut() {
-                    for (texel, baked) in data.chunks_mut(2).zip(ground.chunks(4)) {
+                    for (texel, baked) in data.chunks_mut(4).zip(ground.chunks(4)) {
                         texel[1] = baked[2];
                     }
                 }
@@ -2570,6 +2570,23 @@ pub struct FftCalm {
     pub rect: Vec4,
 }
 
+/// The reef at `x`, `z` for the waves breaking on it: metres from its crest (negative inside
+/// the lagoon), and how much the ocean's swell breaks there, 0 to 1: on every closed reef and
+/// an atoll's ring, not in a pass, nor on open water far from any reef or in a lagoon's
+/// depths. The water's shader reads both from the calm map (`water_reef_wave` in `bevy_fft`)
+/// and `journey_air::reef_wave` from here: change them together.
+pub fn reef_surf(dem: &Dem, x: f32, z: f32) -> (f32, f32) {
+    if dem.model(x, z) > 0.5 || dem.coast_distance(x, z) > 4000.0 {
+        return (1000.0, 0.0);
+    }
+    let offset = dem.reef_offset(x, z);
+    if !(-160.0..=300.0).contains(&offset) {
+        return (offset, 0.0);
+    }
+    let open = 1.0 - (dem.pass_factor(x, z) - 1.0) / 4.0;
+    (offset, open.clamp(0.0, 1.0))
+}
+
 fn calm_texture(dem: &Dem, sun: &[u8]) -> Image {
     let half = dem.half_extent();
     let mut data = Vec::with_capacity(dem.width * dem.height);
@@ -2592,13 +2609,19 @@ fn calm_texture(dem: &Dem, sun: &[u8]) -> Image {
             data.push((calm * 255.0) as u8);
             // The land's baked shadow on the water (the lighting bake's sun visibility)
             data.push(sun.get(j * dem.width + i).copied().unwrap_or(255));
+            // The reef, for the waves breaking on it (`water_reef_wave`): metres from its crest
+            // (negative inside, 128 m either way, a metre a step), and how much the swell
+            // breaks there (none in a pass, nor far from any reef)
+            let (offset, exposure) = reef_surf(dem, x, z);
+            data.push(((offset + 128.0).clamp(0.0, 255.0)) as u8);
+            data.push((exposure * 255.0) as u8);
         }
     }
     let mut image = Image::new(
         Extent3d { width: dem.width as u32, height: dem.height as u32, depth_or_array_layers: 1 },
         TextureDimension::D2,
         data,
-        TextureFormat::Rg8Unorm,
+        TextureFormat::Rgba8Unorm,
         // (kept on the CPU too: [`rebake_sun`] writes the land's shadow into it again)
         RenderAssetUsages::default(),
     );

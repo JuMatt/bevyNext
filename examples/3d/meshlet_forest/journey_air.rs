@@ -49,17 +49,41 @@ pub struct Swell {
     /// Its phase at the map's origin, and its groups', radians (they run down with time).
     pub phase: f32,
     pub group: f32,
+    /// The waves breaking on the reefs ([`reef_wave`]): their amplitude out on the open water
+    /// (metres), their phase (radians, growing: they run in) and their sets' phase.
+    pub reef_amplitude: f32,
+    pub reef_phase: f32,
+    pub reef_sets: f32,
 }
+
+/// Metres from crest to crest of the waves breaking on the reefs, and metres a second they run
+/// in at (the swell slowed and shortened as the reef shoals under it).
+pub const REEF_WAVE_LENGTH: f32 = 42.0;
+pub const REEF_WAVE_SPEED: f32 = 7.5;
 
 impl Default for Swell {
     fn default() -> Self {
-        Self { to: Vec2::new(-0.94, -0.34).normalize(), amplitude: 0.0, amplitude_to: 1.0, length: 75.0, speed: 10.0, phase: 0.0, group: 0.0 }
+        Self {
+            to: Vec2::new(-0.94, -0.34).normalize(),
+            amplitude: 0.0,
+            amplitude_to: 1.0,
+            length: 75.0,
+            speed: 10.0,
+            phase: 0.0,
+            group: 0.0,
+            reef_amplitude: 0.0,
+            reef_phase: 0.0,
+            reef_sets: 0.0,
+        }
     }
 }
 
 impl Swell {
     pub fn k(&self) -> f32 {
         std::f32::consts::TAU / self.length
+    }
+    pub fn reef_k(&self) -> f32 {
+        std::f32::consts::TAU / REEF_WAVE_LENGTH
     }
     /// Where `p` (map x, z) is in the wave: 0 (and every whole turn) on a crest.
     pub fn theta(&self, p: Vec2) -> f32 {
@@ -84,8 +108,38 @@ impl Swell {
     /// The swell's height where the land may be near: none in the last few metres of depth,
     /// a third in a lagoon (as the water's calm map has the sea's own waves).
     pub fn height_at(&self, dem: Option<&Dem>, p: Vec2) -> f32 {
-        self.height(p) * dem.map_or(1.0, |d| calm(d, p))
+        let Some(dem) = dem else {
+            return self.height(p);
+        };
+        self.height(p) * calm(dem, p) + reef_wave(self, dem, p)
     }
+}
+
+/// The height of the waves breaking on a reef at `p` (map x, z), metres: small waves of the
+/// swell rising as the reef shoals in its last couple of hundred metres, steepening at their
+/// front, breaking just outside the crest and rolling on over the reef flat as a low bore; in
+/// sets. The water's shader draws them (`water_reef_wave` in `bevy_fft`'s `surface.wesl`, the
+/// reef read from the calm map, see `tahiti::reef_surf`): change them together.
+pub fn reef_wave(swell: &Swell, dem: &Dem, p: Vec2) -> f32 {
+    if swell.reef_amplitude <= 0.0 {
+        return 0.0;
+    }
+    let (r, exposure) = super::tahiti::reef_surf(dem, p.x, p.y);
+    if exposure <= 0.0 || !(-150.0..=260.0).contains(&r) {
+        return 0.0;
+    }
+    let smooth = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let sets = 0.55 + 0.45 * (0.0017 * p.x - 0.0013 * p.y + swell.reef_sets).sin();
+    let rise = 1.0 - smooth(20.0, 240.0, r);
+    let broken = 1.0 - smooth(-6.0, 14.0, r);
+    let amplitude = swell.reef_amplitude * exposure * sets * (0.3 + 0.7 * rise)
+        * (1.0 + (0.2 * (r.min(0.0) / 70.0).exp() - 1.0) * broken);
+    let theta = swell.reef_k() * r + swell.reef_phase + 0.9 * (0.0105 * p.x + 0.4).sin() + 0.7 * (0.0153 * p.y - 1.3).sin();
+    let lean = theta - 0.75 * rise * (1.0 - theta.cos());
+    amplitude * (lean.cos() + 0.3 * (2.0 * lean).cos()) / 1.3
 }
 
 /// How much of the open sea's waves the water at `p` keeps (see `tahiti::calm_texture`).

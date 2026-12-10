@@ -3116,11 +3116,16 @@ fn swell_state(
     swell.amplitude += (swell.amplitude_to - swell.amplitude).clamp(-rate * dt, rate * dt);
     swell.phase = (swell.phase - swell.k() * swell.speed * dt).rem_euclid(TAU);
     swell.group = (swell.group - 0.011 * swell.speed * 0.5 * dt).rem_euclid(TAU);
+    // The waves breaking on the reefs: small, with the swell (`REEF_WAVES=amplitude`)
+    swell.reef_amplitude = env_or("REEF_WAVES", 0.35 + 0.55 * swell.amplitude);
+    swell.reef_phase = (swell.reef_phase + swell.reef_k() * airs::REEF_WAVE_SPEED * dt).rem_euclid(TAU);
+    swell.reef_sets = (swell.reef_sets - 0.09 * dt).rem_euclid(TAU);
     for surface in &surfaces {
         if let Some(mut material) = materials.get_mut(&surface.0) {
             let settings = &mut material.extension.settings;
             settings.swell = Vec4::new(swell.to.x, swell.to.y, swell.amplitude, swell.k());
             settings.swell_phase = Vec4::new(swell.phase, origin.offset.x, origin.offset.y, swell.group);
+            settings.reef_wave = Vec4::new(swell.reef_phase, swell.reef_amplitude, swell.reef_k(), swell.reef_sets);
             let foam = if journey { j.sky_now.foam.map_or(Vec4::ZERO, |(a, b)| Vec4::new(a.x, a.y, b.x, b.y)) } else { Vec4::ZERO };
             if settings.foam_line != foam {
                 settings.foam_line = foam;

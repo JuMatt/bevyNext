@@ -592,7 +592,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let strings = 1.0 - smoothstep(0.0, 0.3, walls);
     let lace = mix(1.0, smoothstep(0.3, 0.62, fine * 0.55 + strings * 0.45), 0.8 * lace_near);
     let foam_texture = smoothstep(0.45, 0.65, tear * 0.7 + streaks * 0.3) * lace;
-    var foam = reef_closed * saturate((lip * (0.8 + 0.2 * foam_texture) * mix(1.0, 0.45 + 0.55 * lace, lace_near) + rolling * foam_texture * 0.9) * set_surf);
+    // (over the FFT ocean the reef's waves and their foam are the water's own, lit and in
+    // relief, `water_reef_wave` in `bevy_fft`: this flat foam only far off, where it keeps the
+    // reef a line of white)
+    let flat_reef = select(1.0, smoothstep(2500.0, 4500.0, distance), waves.w > 0.5);
+    var foam = reef_closed * flat_reef * saturate((lip * (0.8 + 0.2 * foam_texture) * mix(1.0, 0.45 + 0.55 * lace, lace_near) + rolling * foam_texture * 0.9) * set_surf);
     // The shore break (`swash`): the bore coming in, a foam front with torn whitewater
     // behind it, growing as it nears the sand; and the foam left afloat off the beach after
     // each run-up, thinning until the next
