@@ -593,6 +593,7 @@ impl Plugin for JourneyPlugin {
             .add_systems(Update, (weather, rain, interface).chain().after(super::chase_camera).run_if(in_state(Screen::Playing)).run_if(active))
             .add_systems(Update, life::sail_cloth.after(life::canoe).run_if(in_state(Screen::Playing)).run_if(active))
             .add_systems(Update, keep_perches_clear.run_if(in_state(Screen::Playing)).run_if(active))
+            .add_systems(Update, canopy_wind.run_if(in_state(Screen::Playing)))
             .add_systems(OnExit(Screen::Playing), leave)
             .add_systems(Update, restore);
     }
@@ -2601,6 +2602,23 @@ impl Material for WeatherMaterial {
             depth.depth_compare = Some(bevy::render::render_resource::CompareFunction::Always);
         }
         Ok(())
+    }
+}
+
+/// The forest, the plants and the grass lean in the chapter's own wind (design section 4: one
+/// wind that everything reads): its gusts travel downwind across the canopy, so up a windward
+/// slope they ripple uphill, over the ridge lift. Changed only when the wind turns or freshens
+/// (a change rewrites every swaying plant); the bench's wind back when the journey is left.
+fn canopy_wind(j: Res<Journey>, flight: Res<Flight>, mut wind: ResMut<bevy::pbr::experimental::meshlet::MeshletWind>, mut base: Local<Option<bevy::pbr::experimental::meshlet::MeshletWind>>) {
+    let bench = *base.get_or_insert(*wind);
+    let want = if flight.active == Some(Mode::Journey) && j.env.wind_to.length_squared() > 0.5 {
+        let strength = bench.strength * (j.env.wind_speed / 9.0).clamp(0.35, 1.8);
+        bevy::pbr::experimental::meshlet::MeshletWind { direction: j.env.wind_to.normalize(), strength }
+    } else {
+        bench
+    };
+    if wind.direction.normalize_or_zero().dot(want.direction.normalize_or_zero()) < 0.995 || (wind.strength - want.strength).abs() > 0.08 * bench.strength.max(0.1) {
+        *wind = want;
     }
 }
 
