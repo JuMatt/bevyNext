@@ -1741,6 +1741,19 @@ fn river_mesh(dem: &Dem, river: &rivers::River) -> Option<(Mesh, Vec3)> {
     // visibility range is measured from the river and not the world's origin
     let centre = p[p.len() / 2].xz.extend(p[p.len() / 2].level).xzy();
     let (mut positions, mut uvs, mut flow) = (Vec::new(), Vec::new(), Vec::new());
+    // Where the river reaches the sea its ribbon ends, narrowing to nothing over its last 25 m
+    // (the water sinks into the sand and spreads into the shore break): run on into the sea,
+    // it ended in a square of river water lying on the waves
+    // (the water's edge as the ground is drawn: the model's own coast lies further out, and
+    // the ribbon ran on under the sea to it, seen through the water as a square)
+    let end = (1..p.len()).find(|&k| dem.ground(p[k].xz.x, p[k].xz.y) < 0.2).unwrap_or(p.len() - 1);
+    // (and where one runs into a lake: the same narrowing there reads as the river losing
+    // itself in still water)
+    let mut to_end = vec![0.0f32; end + 1];
+    for k in (0..end).rev() {
+        to_end[k] = to_end[k + 1] + p[k].xz.distance(p[k + 1].xz);
+    }
+    let p = &p[..=end];
     let mut along = 0.0;
     for k in 0..p.len() {
         let dir = (p[(k + 1).min(p.len() - 1)].xz - p[k.saturating_sub(1)].xz).normalize_or(Vec2::X);
@@ -1749,7 +1762,8 @@ fn river_mesh(dem: &Dem, river: &rivers::River) -> Option<(Mesh, Vec3)> {
             along += p[k].xz.distance(p[k - 1].xz);
         }
         // (no ribbon where a lake swallows the river)
-        let half = if p[k].half_width > 0.0 { p[k].half_width + 0.6 } else { 0.0 };
+        let narrowing = (to_end[k] / 25.0).clamp(0.0, 1.0).sqrt();
+        let half = if p[k].half_width > 0.0 { (p[k].half_width + 0.6) * narrowing } else { 0.0 };
         for s in [-1.0f32, 1.0] {
             let xz = p[k].xz + side * half * s;
             // On the bed as carved: where a fan grades the ground below the course's level, the

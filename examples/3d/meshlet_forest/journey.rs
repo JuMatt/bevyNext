@@ -1856,10 +1856,22 @@ fn green_island(c: &mut Ctx) {
             if c.first() {
                 // (four more white birds come in to the branch: the flock is twelve)
                 c.life.spawn.push(Spawn::new(Kind::Wild, c.p.camp_roost + Vec3::Y * 14.0).many(4, 9.0));
-                // The camp's fires on the sand
-                for k in 0..3 {
+                // The camp's fires on the sand: dry sand, clear of the stream that crosses the
+                // beach (one burned in its water)
+                let dry = |q: Vec2| {
+                    c.dem.ground(q.x, q.y) > 0.7 && c.dem.rivers.nearest(q.x, q.y).is_none_or(|(d, _, half, _)| d > half + 4.0)
+                };
+                let mut lit = 0;
+                for k in 0..24 {
                     let a = k as f32 * 2.1;
-                    c.life.spawn.push(Spawn::new(Kind::Fire, c.p.camp + Vec3::new(a.cos(), 0.0, a.sin()) * (4.0 + 2.0 * k as f32)));
+                    let q = c.p.camp.xz() + Vec2::new(a.cos(), a.sin()) * (4.0 + 1.5 * (k % 5) as f32);
+                    if dry(q) {
+                        c.life.spawn.push(Spawn::new(Kind::Fire, Vec3::new(q.x, c.dem.ground(q.x, q.y), q.y)));
+                        lit += 1;
+                        if lit == 3 {
+                            break;
+                        }
+                    }
                 }
                 c.life.roost = true;
                 c.j.clock_to = 17.5;
