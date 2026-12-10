@@ -1103,7 +1103,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let rock_cc = rock_cover(pm3_c, dp_x, dp_y, pbr_input.world_normal, rock / 0.85,
             smoothstep(800.0, 1400.0, h) * smoothstep(0.45, 0.7, value_noise(pm / 17.0 + 9.0)) * 0.5);
         let bare_c = height_blend(1.0 - green, rock_cc.colour.a, cover_c.colour.a);
-        var face_colour = mix(cover_c.colour.rgb, rock_cc.colour.rgb, bare_c);
+        // (the walls' plants as dark as the forest beside them: lit as an open slope, with no
+        // canopy's shade, they stood out as pale lime panels on every mountain)
+        var face_colour = mix(cover_c.colour.rgb * 0.6, rock_cc.colour.rgb, bare_c);
+        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, 0.75, cliff * (1.0 - bare_c)));
         // Fluting: ribs and chutes down every wall, tens of metres apart, as rain carves the
         // walls of every steep volcanic island; their lit and shaded sides, and the dark of the
         // chutes, where the mesh is too coarse to hold them (without them, from a kilometre or

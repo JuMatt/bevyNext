@@ -157,7 +157,10 @@ impl Dem {
         };
         eprintln!("Tahiti: {filled_voids} cells of interpolated ground given relief.");
         // (`WALLS=0` keeps the model's slopes)
-        if super::env_or("WALLS", 1u8) != 0 {
+        // (off: as mesas with flat walls the mountains looked nothing like the photographs of
+        // Teahupo'o's or Tahiti's valleys, sharp pyramids fluted from crest to floor; `WALLS=1`
+        // for them)
+        if super::env_or("WALLS", 0u8) != 0 {
             let walled = raise_walls(&mut data, width, height, east, south, &authored);
             eprintln!("Tahiti: {walled} cells of the high ground drawn up into walls.");
         }
@@ -484,16 +487,10 @@ impl Dem {
         // Detail: rolling relief everywhere, sharper and stronger on steep ground
         let rough = fbm(x / 140.0, z / 140.0, 5) * (2.0 + 10.0 * slope.min(1.5)) * keep(140.0);
         let fine = if keep(18.0) > 0.0 { fbm(x / 18.0 + 31.0, z / 18.0 - 7.0, 3) * (0.3 + 1.5 * slope.min(1.5)) * keep(18.0) } else { 0.0 };
-        // Gullies cut by runoff down every slope, at three scales; none on flat ground
+        // The slopes carved by their water (`Dem::erosion`): gullies branching down every
+        // slope, spurs and knife ridges between them; none on flat ground
         let steep = ((slope - 0.12) / 0.6).clamp(0.0, 1.0);
-        let mut gullies = 0.0;
-        if steep > 0.0 {
-            let downhill = self.downhill(x, z);
-            gullies = gully(x, z, downhill, 150.0, 11) * 26.0 * keep(150.0)
-                + gully(x, z, downhill, 55.0, 23) * 9.0 * keep(55.0)
-                + gully(x, z, downhill, 19.0, 37) * 2.5 * keep(19.0);
-            gullies *= steep * steep;
-        }
+        let gullies = if steep > 0.0 { self.erosion(x, z, model, &keep) } else { 0.0 };
         // Valley floors are flat where a river runs: the detail fades towards its banks
         let clear = self.rivers.clearance(x, z);
         // Knife-edge crests: the model's 30 m cells round every ridge and summit off. Where the
@@ -559,16 +556,8 @@ impl Dem {
                 t * t * (3.0 - 2.0 * t)
             };
             let knife = smooth(650.0, 1100.0, model) * (model - around).clamp(0.0, 35.0) * keep(150.0);
-            let ravines = if steep > 0.0 {
-                let downhill = self.downhill(x, z);
-                // (up high cut in only, so the peaks between them keep their height)
-                let offset = 0.45 - 0.3 * smooth(1100.0, 1600.0, model);
-                ((gully(x, z, downhill, 360.0, 71) + offset) * 85.0 * keep(360.0) + (gully(x, z, downhill, 130.0, 83) + offset) * 24.0 * keep(130.0))
-                    * smooth(650.0, 1150.0, model)
-                    * steep
-            } else {
-                0.0
-            };
+            // (the ravines of the high slopes are the erosion's, `Dem::erosion`)
+            let ravines = 0.0;
             // On the summits, crags: ridged noise (sharp creases where plain noise is round),
             // fins and teeth of rock tens of metres high, and the notches between them
             let crags = if model > 1350.0 {
@@ -731,6 +720,37 @@ impl Dem {
         let h = top + (bottom - top) * fv;
         // (its mean is about 0.7; the cushions' tops rounder than their gaps)
         (h - 0.7) * 3.0
+    }
+
+    /// The slopes as their water carves them, metres about the model: gullies at five sizes,
+    /// 420 m apart down to 26, each running down the slope as the larger ones have already
+    /// shaped it, so the smaller branch into the larger as tributaries do (an erosion filter,
+    /// after Rune Skovbo Johansen's, 2023, and Clay John's), with spurs and knife ridges between
+    /// them; deeper the steeper the slope. As the photographs of Teahupo'o's and every Tahitian
+    /// valley show, every slope fluted from crest to floor. (Before: gullies at three sizes all
+    /// running straight down the model's 30 m slope, parallel stripes.) `keep` drops the sizes
+    /// a mesh this coarse cannot hold.
+    fn erosion(&self, x: f32, z: f32, model: f32, keep: &dyn Fn(f32) -> f32) -> f32 {
+        // The model's slope, rise over run (from its 30 m cells)
+        let d = 30.0;
+        let mut grad = Vec2::new(self.model(x + d, z) - self.model(x - d, z), self.model(x, z + d) - self.model(x, z - d)) / (2.0 * d);
+        // (less on the coastal flats, more up the mountains)
+        let up = 0.45 + 0.55 * ((model - 60.0) / 500.0).clamp(0.0, 1.0);
+        let mut h = 0.0;
+        for (k, (wavelength, depth)) in [(420.0f32, 75.0f32), (210.0, 38.0), (105.0, 19.0), (52.0, 8.5), (26.0, 3.5)].into_iter().enumerate() {
+            let kept = keep(wavelength);
+            let slope = grad.length();
+            if kept <= 0.0 || slope < 0.05 {
+                break;
+            }
+            let (g, dg) = gully_gradient(x, z, -grad / slope, wavelength, 91 + k as i32 * 7);
+            // (deeper the steeper: a gully is cut as deep as its slope lets the water run)
+            let a = depth * ((slope - 0.1) / 0.9).clamp(0.0, 1.4) * up * kept;
+            // (its mean, about -0.38, taken off: the ground neither raised nor lowered on average)
+            h += a * (g + 0.38);
+            grad += a * dg;
+        }
+        h
     }
 
     /// Direction straight down the elevation model's slope (unit, or zero on flat ground).
@@ -1701,6 +1721,40 @@ fn gully(x: f32, z: f32, downhill: Vec2, spacing: f32, seed: i32) -> f32 {
     -floor.powf(1.6)
 }
 
+/// [`gully`] and its gradient, per metre (the way it rises), for the erosion filter: the
+/// direction `downhill` held fixed, as the filter does.
+fn gully_gradient(x: f32, z: f32, downhill: Vec2, spacing: f32, seed: i32) -> (f32, Vec2) {
+    let p = Vec2::new(x, z) / spacing;
+    let cell = p.floor();
+    let across = Vec2::new(-downhill.y, downhill.x);
+    let (mut sum, mut weight) = (0.0f32, 0.0f32);
+    let (mut dsum, mut dweight) = (Vec2::ZERO, Vec2::ZERO);
+    for dj in -1..=1 {
+        for di in -1..=1 {
+            let c = cell + Vec2::new(di as f32, dj as f32);
+            let (ci, cj) = (c.x as i32, c.y as i32);
+            let centre = c + Vec2::new(hash2(ci + seed, cj), hash2(cj - seed, ci + 7));
+            let d = p - centre;
+            let w = (-d.length_squared() * 1.6).exp();
+            let dw = d * (-3.2 * w);
+            let phase = hash2(ci * 3 + seed, cj * 5 - seed) * std::f32::consts::TAU;
+            let arg = d.dot(across) * std::f32::consts::TAU + phase;
+            let (sin, cos) = arg.sin_cos();
+            sum += w * cos;
+            dsum += dw * cos - across * (std::f32::consts::TAU * sin * w);
+            weight += w;
+            dweight += dw;
+        }
+    }
+    let weight = weight.max(1e-4);
+    let s = sum / weight;
+    let ds = (dsum - dweight * s) / weight;
+    let floor = (0.5 - 0.5 * s).clamp(0.0, 1.0);
+    let value = -floor.powf(1.6);
+    let dvalue = if floor > 0.0 { ds * (0.8 * floor.powf(0.6)) } else { Vec2::ZERO };
+    (value, dvalue / spacing)
+}
+
 pub fn fbm(x: f32, y: f32, octaves: u32) -> f32 {
     let (mut sum, mut amplitude, mut total) = (0.0, 1.0, 0.0);
     let (mut x, mut y) = (x, y);
@@ -1922,6 +1976,18 @@ fn grid_mesh(
                 let bumps = (canopy / cover).min(1.2);
                 c *= 1.0 + (0.45 + 0.8 * bumps * bumps - 1.0) * cover;
             }
+            // The carving's light and shade: crests and spurs paler, gullies darker, from the
+            // ground's curvature here (as every photograph of a Tahitian slope has it: what
+            // draws the slopes' fluting from afar, with the sky's light falling into the gullies
+            // less). At every level of detail, for the carving that level holds
+            if floor.is_none() {
+                let g = |ii: usize, jj: usize| heights[jj * border + ii][2];
+                let (ci, cj) = (i + 1, j + 1);
+                let here = g(ci, cj);
+                let curvature = (g(ci + 1, cj) + g(ci - 1, cj) - 2.0 * here) / (step.x * step.x)
+                    + (g(ci, cj + 1) + g(ci, cj - 1) - 2.0 * here) / (step.y * step.y);
+                c *= (1.0 - curvature * 45.0).clamp(0.68, 1.3);
+            }
             // Alpha (unused by the opaque material): height above the water a fan of sediment
             // runs into, over 1.5 m, for the shader's wet line
             let mut colour = Color::srgb(c.x, c.y, c.z).to_linear().to_f32_array();
@@ -1985,7 +2051,8 @@ fn grid_mesh(
 /// (follows [`tree_radius`]: the canopy is full again just past the last real trees)
 pub fn canopy_fade() -> (f32, f32) {
     let r = tree_radius();
-    (r - 140.0, r + 10.0)
+    // (over the last few hundred metres of the real trees: no line where they end)
+    (r - 350.0_f32.min(r * 0.4), r + 10.0)
 }
 /// Distances over which the lower canopy among the real trees rises from the ground, so the
 /// ground stays open where the camera walks.
@@ -3893,8 +3960,11 @@ const TREE_CELL: f32 = 64.0;
 /// Real trees stand within this many metres of the camera (`TREE_RADIUS`).
 pub fn tree_radius() -> f32 {
     static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    // (the user, 10 December: the vegetation 30 % further, 6 km before)
-    *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 7800.0))
+    // (the trees' models only where they look as they should: past a kilometre their thinned,
+    // broadened trees drew the hills as rubble, dark and light blotches, where the canopy the
+    // terrain draws is the soft forest of a photograph; it carries the forest to the horizon.
+    // 6 km before, then 7.8)
+    *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 900.0))
 }
 /// Planting grid spacing in metres.
 /// (the island trees' crowns are 15 to 25 m across: closer planting only stacks crowns)
