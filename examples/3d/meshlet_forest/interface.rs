@@ -1580,8 +1580,15 @@ fn photo_path() -> std::path::PathBuf {
         .join(format!("trade_wind_{year:04}{month:02}{day:02}_{:02}{:02}{:02}_{millis:03}.png", t / 3600, t / 60 % 60, t % 60))
 }
 
+/// The photo mode's one line: how to take a picture and how to leave, for four seconds after it
+/// is entered, gone the moment a picture is taken (it would be in it).
+#[derive(Component)]
+pub(super) struct PhotoHint;
+
 pub(super) fn photo_mode(
     mut commands: Commands,
+    font: Res<UiFont>,
+    mut hints: Query<(&mut Text, &mut TextColor, &mut TextShadow), With<PhotoHint>>,
     controls: Res<Controls>,
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
@@ -1607,6 +1614,16 @@ pub(super) fn photo_mode(
     let test = env_or("GAME_PHOTO", 0.0f32);
     let test_enter = test > 0.0 && *playing >= test && *playing - dt < test;
     if !photo.on {
+        if hints.is_empty() {
+            commands
+                .spawn((Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), bottom: Val::Percent(6.0), justify_content: JustifyContent::Center, ..default() }, GlobalZIndex(21)))
+                .with_children(|h| {
+                    h.spawn((PhotoHint, Text::new(""), thin(&font, 26.0), TextColor(white(0.0)), Node { margin: UiRect::left(Val::Px(26.0 * TRACK)), ..default() }));
+                });
+        }
+        for (_, mut colour, mut shadow) in &mut hints {
+            fade(&mut colour, &mut shadow, 0.0);
+        }
         if flashes.is_empty() {
             commands.spawn((
                 Hud,
@@ -1629,6 +1646,16 @@ pub(super) fn photo_mode(
             Projection::Perspective(p) => p.fov,
             _ => 1.0,
         };
+        // (the buttons of the pad last used, or the keys)
+        let words = if controls.pad_last {
+            let (shoot, back) = if controls.playstation { ("CROSS", "CIRCLE") } else { ("A", "B") };
+            format!("{shoot}   PICTURE        {back}   BACK")
+        } else {
+            "SPACE   PICTURE        ESC   BACK".to_string()
+        };
+        for (mut text, _, _) in &mut hints {
+            text.0 = words.clone();
+        }
         world_time.pause();
         for mut v in &mut huds {
             *v = Visibility::Hidden;
@@ -1714,6 +1741,11 @@ pub(super) fn photo_mode(
     }
     for mut flash in &mut flashes {
         set_colour(&mut flash.0, white(0.3 * photo.flash));
+    }
+    // (shown for four seconds, never once a picture has been asked for)
+    let shown = if photo.shots > 0 || photo.flash > 0.0 { 0.0 } else { (1.0 - (photo.since - 3.2) / 0.8).clamp(0.0, 1.0) * (photo.since / 0.3).min(1.0) };
+    for (_, mut colour, mut shadow) in &mut hints {
+        fade(&mut colour, &mut shadow, 0.8 * shown);
     }
 }
 
