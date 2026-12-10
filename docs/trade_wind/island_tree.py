@@ -45,17 +45,20 @@ bu = bu.copy(); bu[:, 0] = 0.5 + bu[:, 0] * 0.5
 bark = (np.vstack([tp, bp]), np.vstack([tn, bn]), np.vstack([tu, bu]), np.concatenate([ti, bi + len(tp)]))
 leaves = parts["leaves"]
 
-def find_tex(suffix):
+def find_tex(*suffixes):
+    """The first texture ending in one of `suffixes` (Poly Haven names a trunk's maps
+    `<stem>_<map>`, or `<stem>_trunk_<map>`; its branches' `_branches_` or `_branch_`)."""
     d = os.path.join(base, "textures")
-    for f in os.listdir(d):
-        if f.endswith(suffix):
-            return os.path.join(d, f)
-    raise SystemExit("missing " + suffix)
+    for suffix in suffixes:
+        for f in sorted(os.listdir(d)):
+            if f.endswith(suffix):
+                return os.path.join(d, f)
+    raise SystemExit("missing " + " or ".join(suffixes))
 
 stem = os.path.basename(src).replace("_1k.gltf", "")
 for kind, out_name in [("diff", "diff_1k"), ("nor_gl", "nor_gl_1k"), ("arm", "arm_1k")]:
-    trunk = Image.open(find_tex(f"{stem}_{kind}_1k.jpg")).convert("RGB")
-    branch = Image.open(find_tex(f"{stem}_branches_{kind}_1k.jpg")).convert("RGB")
+    trunk = Image.open(find_tex(f"{stem}_{kind}_1k.jpg", f"{stem}_trunk_{kind}_1k.jpg")).convert("RGB")
+    branch = Image.open(find_tex(f"{stem}_branches_{kind}_1k.jpg", f"{stem}_branch_{kind}_1k.jpg")).convert("RGB")
     atlas = Image.new("RGB", (2048, 1024))
     atlas.paste(trunk.resize((1024, 1024)), (0, 0))
     atlas.paste(branch.resize((1024, 1024)), (1024, 0))

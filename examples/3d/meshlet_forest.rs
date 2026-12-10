@@ -307,12 +307,13 @@ impl Config {
                 .map(|v| format!("{folder}/{stem}_{v}.glb"))
                 .join(",")
         };
-        // The island's canopy: two broad tropical trees (Poly Haven's CC0 island trees,
-        // converted by `docs/trade_wind/island_tree.py`) instead of the valley's oaks
+        // The island's canopy: broad tropical trees (Poly Haven's CC0 island trees and its
+        // jacaranda, whose fern-like leaves stand for the rain tree and the acacias of the
+        // valleys, converted by `docs/trade_wind/island_tree.py`) instead of the valley's oaks
         let mut tree_paths = list(
             "TREE",
             if island {
-                format!("{folder}/Tree_Island_01.glb,{folder}/Tree_Island_02.glb")
+                format!("{folder}/Tree_Island_01.glb,{folder}/Tree_Island_02.glb,{folder}/Tree_Island_03.glb,{folder}/Tree_Jacaranda.glb")
             } else {
                 variants(if valley { "Tree_English_Oak_Forest_01" } else { "Tree_Japanese_Medlar_01" })
             },
@@ -320,7 +321,11 @@ impl Config {
         let canopy_variants = tree_paths.len();
         tree_paths.extend(list(
             "SHRUB",
-            if valley || island {
+            if island {
+                // (the understory of a tropical forest, not European saplings: Poly Haven's
+                // small tree, planted 7 to 13 m tall under the canopy)
+                format!("{folder}/Tree_Small_02.glb")
+            } else if valley {
                 [
                     variants("Tree_European_Beech_Saplings_01"),
                     variants("Tree_Norway_Maple_Sapling_01"),
@@ -2253,6 +2258,9 @@ fn species_textures(species: &str, images: &mut Assets<Image>) -> Option<Species
         ("aspen", "bark_willow", "aspen_leaf"),
         ("island_01", "Tree_Island_01_bark", "Tree_Island_01_leaf"),
         ("island_02", "Tree_Island_02_bark", "Tree_Island_02_leaf"),
+        ("island_03", "Tree_Island_03_bark", "Tree_Island_03_leaf"),
+        ("jacaranda", "Tree_Jacaranda_bark", "Tree_Jacaranda_leaf"),
+        ("small_02", "Tree_Small_02_bark", "Tree_Small_02_leaf"),
     ]
     .into_iter()
     .find(|(word, ..)| species.contains(word) && species.contains("/pbr/"))

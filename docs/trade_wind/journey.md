@@ -340,6 +340,20 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   close there is no jungle to walk through (one layer of trees, a few fern and broadleaf
   props), which is what the user asked next.
 
+- **The Tahitian tree kit, first step**: the canopy is now four broad tropical trees (Poly
+  Haven's CC0 island trees 01 to 03 and its jacaranda, whose fern-like leaves stand for the
+  valleys' rain trees), the understory its small tree (planted 7 to 13 m) instead of beech,
+  maple and aspen saplings (`docs/trade_wind/island_tree.py`, now taking either naming of a
+  trunk's and branches' maps). Still broadleaf woodland, not jungle: the species that make a
+  Tahitian forest read as one (tree ferns, bananas, pandanus, banyans, mape with buttress
+  roots) are in no CC0 library searched (Poly Haven, ambientCG) and are to be built in Blender.
+  Cost, measured: a view 35 m over the west coast's forest at 720p takes 63 ms with the new
+  trees, 56 with the two old ones, 45 with almost no trees (`TREE_RADIUS=50`), the same with
+  or without grass and props; a reference view (the lagoon from 45 m) 22 ms as in the
+  morning. So low views over the forest are far over the 33 ms budget, the new trees adding
+  some 7 ms; whether the 45 ms without trees is new is not known (no earlier measure of such
+  a view). To profile.
+
 What remains, most important first (as of 10 December 2026; nothing here has been played by
 hand, and the user judges the look):
 1. The cumulus: the Sea of Thieves finish (above); grain in their shade (no temporal
