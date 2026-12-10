@@ -33,8 +33,8 @@ Phase 1, the gate: flying is fun for ten minutes with nothing to do
 - [~] Camera: 3 m behind, 1 m above; 62 to 90 degrees with speed; skim framing within 8 m;
       6 m back in a dive
 - [~] The wind made visible: spray off crests (drops, 10 Dec), streaks in the air, sails (cloth,
-      10 Dec); asking the wind (hold look); the gust when off course; taken away in squall and
-      cloud. Not done: the canopy moving with it
+      10 Dec), the canopy leaning in the chapter's wind (10 Dec); asking the wind (hold look);
+      the gust when off course; taken away in squall and cloud
 - [~] Something every few seconds: flying fish ahead of a fast bird (caught by flying through,
       a chime), wild birds joining within 30 m, foam lines and cloud rows with lift (10 Dec),
       lift off the canoe's sails, its bow wave a crest
@@ -148,10 +148,13 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   (`props::KEEP_CLEAR`; the summit's perch was inside a fern); the eye opens up to 1.6 EV at a
   low sun (dawn on the ledge was black); chapter 5 dawns at 6:54. The wind's streaks no longer
   shine like rain at night.
-- **The ledge of chapters 4 and 5** is bare rock now (`tahiti::BARE`, no forest or grass) and its
-  bird faces the sea, but it is still the wrong place: a bare knob 21 m up a forested coastal
-  slope, in fog, the sea not in the chapter's first frame. It wants choosing by hand on a real
-  sea cliff (and `BARE` moving with it).
+- **The ledge of chapters 4 and 5**: the model has no sea cliff on the west coast (a plain:
+  the best drop near the Punaruu's mouth is 15 m over 60 m), and the steepest ground there was a
+  forested knob, black at dawn. It is now a low rock at the water's edge, 4 m up on the black
+  sand, clear of rivers (`tahiti::BARE` keeps forest and grass off it and must move with it),
+  the bird standing on it facing the open sea: "a grey, dripping dawn on an empty shore". Seen
+  from the side. Not yet right: the chase camera's first frame there shows the beach and the sea
+  but not the bird; and chapter 4's "a black cliff" is a beach.
 - **Forest birds** dark and small (the noddy's model), not white specks. **The crew at work**:
   the paddler strokes, the sail's handler hauls, the man at the mast shifts his weight (whole
   bodies about their seats: the model has no limbs to move but the navigator's arm).
@@ -171,7 +174,8 @@ hand, and the user judges the look):
    whitecaps: check the 9x/81x pattern change in play (bevy_fft, uncommitted).
 3. The sea of cloud: a darker blue sky above it; near puffs that read as dimples with the sun
    ahead; wisps round the summits not seen in the judged view.
-4. The ledge (above). The summit's ground up close: a smooth dome with a dotted canopy pattern.
+4. The ledge's first frame (above). The summit's ground up close: a smooth dome with a dotted
+   canopy pattern.
 5. The nest tree up close (flat faceted leaves); the flock settling at the last roost never
    caught in a still; the perches on spar, prow and log and the take-off from each unchecked.
 6. Everything heard: synthesised, measured, never listened to (the score has every layer the

@@ -784,10 +784,11 @@ impl Dem {
 /// Glades kept clear of forest: latitude, longitude, radius in metres (see [`Dem::glade`]).
 const GLADES: &[(f64, f64, f32)] = &[(-17.856137, -149.251059, 175.0)];
 
-/// Bare rock the story needs (latitude, longitude, radius in metres): the ledge on Tahiti's west
-/// coast where chapter 4 ends and chapter 5 dawns (`journey.rs` finds it as the steepest ground
-/// near the coast there; the forest covered it, and the dawn under the trees was black).
-pub const BARE: &[(f64, f64, f32)] = &[(-17.59911, -149.61094, 45.0)];
+/// Bare rock the story needs (latitude, longitude, radius in metres): the black rock at the shore
+/// of Tahiti's west coast where chapter 4 ends and chapter 5 dawns (`journey.rs` finds it as the
+/// steepest ground a few metres up at the water's edge there, clear of rivers; the forest
+/// covered the first spot it found, and the dawn under the trees was black).
+pub const BARE: &[(f64, f64, f32)] = &[(-17.60274, -149.61398, 30.0)];
 
 const KNOWN_PASSES: &[(&str, f64, f64, f32)] = &[
     // Hava'e pass, the Teahupo'o break, off the village (-17.8465, -149.267)

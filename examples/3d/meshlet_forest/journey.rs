@@ -391,13 +391,14 @@ fn treetop_near(dem: &tahiti::Dem, p: Vec2, reach: f32) -> Vec3 {
 /// ledge's bird faced a point on the coast that lay inland of it, and the camera behind it
 /// looked into the trees).
 fn seaward_of(dem: &tahiti::Dem, at: Vec2) -> Vec2 {
-    let mut best = (f32::MAX, Vec2::NEG_X);
-    for k in 0..48 {
-        let way = Vec2::from_angle(k as f32 / 48.0 * std::f32::consts::TAU);
-        if let Some(n) = (1..80).find(|&n| dem.model(at.x + way.x * n as f32 * 25.0, at.y + way.y * n as f32 * 25.0) < 0.5) {
-            if (n as f32) < best.0 {
-                best = (n as f32, way);
-            }
+    // (the way with the most open sea over the next two kilometres, the nearer the more: at the
+    // water's edge many ways reach the sea in a step, and the first of them ran along the beach)
+    let mut best = (f32::MIN, Vec2::NEG_X);
+    for k in 0..72 {
+        let way = Vec2::from_angle(k as f32 / 72.0 * std::f32::consts::TAU);
+        let open: f32 = (1..80).map(|n| if dem.model(at.x + way.x * n as f32 * 25.0, at.y + way.y * n as f32 * 25.0) < 0.5 { 1.0 / (1.0 + n as f32 * 0.05) } else { 0.0 }).sum();
+        if open > best.0 {
+            best = (open, way);
         }
     }
     best.1
@@ -435,9 +436,11 @@ impl Places {
                 // (a sea cliff, not a river's gorge, which is steeper but has trees and no sea:
                 // clear of rivers, the ground falling away to the sea in front of it)
                 let clear_of_rivers = dem.rivers.clearance(q.x, q.y) > 0.95 && dem.rivers.nearest(q.x, q.y).is_none_or(|(d, _, half, _)| d > half + 60.0);
+                // (the west coast is a plain, with no sea cliff in the model: a low black rock at
+                // the shore, the sea in front of it, "a grey, dripping dawn on an empty shore")
                 let way = seaward_of(dem, q);
-                let falls_away = dem.model(q.x + way.x * 120.0, q.y + way.y * 120.0) < g - 15.0;
-                if (12.0..90.0).contains(&g) && (15.0..260.0).contains(&inland) && clear_of_rivers && falls_away {
+                let falls_away = dem.model(q.x + way.x * 50.0, q.y + way.y * 50.0) < g - 2.0;
+                if (3.0..16.0).contains(&g) && (8.0..70.0).contains(&inland) && clear_of_rivers && falls_away {
                     // (the forest is kept off it: `tahiti::BARE`, which must be moved with it)
                     let score = dem.slope(q.x, q.y) - q.distance(coast) / 6000.0;
                     if score > ledge.0 {
@@ -1311,7 +1314,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.j.env = airs::toward(p.summit.xz() - p.ledge.xz(), 6.0);
             c.life.canoe.shown = false;
             let seaward = seaward_of(c.dem, p.ledge.xz());
-            c.perch(PERCH_LEDGE, p.ledge + Vec3::Y * 0.1, Vec3::new(seaward.x, 0.0, seaward.y));
+            c.perch(PERCH_LEDGE, p.ledge.with_y(c.dem.ground(p.ledge.x, p.ledge.z).max(p.ledge.y)) + Vec3::Y * 0.35, Vec3::new(seaward.x, 0.0, seaward.y));
             c.place = Some(Place::Perch(PERCH_LEDGE));
         }
         6 => {
@@ -2036,7 +2039,7 @@ fn crossing(c: &mut Ctx) {
                 c.j.env.gusts = 3.0;
                 c.j.env.drift = 0.0;
                 let seaward = seaward_of(c.dem, p.ledge.xz());
-                c.perch(PERCH_LEDGE, p.ledge + Vec3::Y * 0.1, Vec3::new(seaward.x, 0.0, seaward.y));
+                c.perch(PERCH_LEDGE, p.ledge.with_y(c.dem.ground(p.ledge.x, p.ledge.z).max(p.ledge.y)) + Vec3::Y * 0.35, Vec3::new(seaward.x, 0.0, seaward.y));
             }
             c.go(p.ledge, 85.0).act = true;
             if c.on(PERCH_LEDGE) && c.j.t > 5.0 {
