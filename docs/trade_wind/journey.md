@@ -322,6 +322,13 @@ hand, and the user judges the look):
    reef either side of the pass. Not yet the photograph's broad white band; not yet seen
    close by, in chapter 6's sets, or from the air over Punaauia; the bird's skimming over the
    breakers not tried.
+   QA after all of it (10 December): the whole journey on the autopilot, chapters 0 to 7 and
+   free flight, no error; the summit perch found (2,268 m); Lake Vaihiria at 472 m with its
+   fan; Teahupo'o's beach, palms dry; a river up the Papenoo between walls; the chapter 3 and
+   5 views. The walls give taller falls (the tallest now 610 m from 1,694 m, the next 282 and
+   188 m; 300 falls in all where 497). The bare scars on the sheerest faces were flat pale
+   patches: now the photographed dark rock, rarer. Still: the forest's crowns are read from
+   above, so on slopes of 45 to 65 degrees they streak down the fall line.
    The walls are now fluted in light and shade (ribs 46 and 17 m apart, wavy) where the mesh
    cannot hold them: from a couple of kilometres they were flat planes of green. Still a
    little bright.
