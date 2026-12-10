@@ -737,7 +737,7 @@ impl Dem {
         // (less on the coastal flats, more up the mountains)
         let up = 0.45 + 0.55 * ((model - 60.0) / 500.0).clamp(0.0, 1.0);
         let mut h = 0.0;
-        for (k, (wavelength, depth)) in [(420.0f32, 75.0f32), (210.0, 38.0), (105.0, 19.0), (52.0, 8.5), (26.0, 3.5)].into_iter().enumerate() {
+        for (k, (wavelength, depth)) in [(420.0f32, 95.0f32), (210.0, 46.0), (105.0, 17.0), (52.0, 6.0), (26.0, 2.2)].into_iter().enumerate() {
             let kept = keep(wavelength);
             let slope = grad.length();
             if kept <= 0.0 || slope < 0.05 {
@@ -1094,7 +1094,9 @@ impl Dem {
         // (an olive tropical grass, not lawn green)
         let grass = Vec3::new(0.16, 0.27, 0.07) * (0.9 + 0.2 * fbm(x / 60.0, z / 60.0, 2));
         // Rainforest canopy: a bright, yellowish green in the sun (the shader adds the crowns)
-        let forest = Vec3::new(0.06, 0.2, 0.03) * (0.85 + 0.3 * fbm(x / 300.0 + 3.0, z / 300.0, 3));
+        // (brighter and greener than it was: the photographs' rainforest in the sun is a vivid
+        // green, and the trees' own models, near, are as light)
+        let forest = Vec3::new(0.075, 0.245, 0.035) * (0.85 + 0.3 * fbm(x / 300.0 + 3.0, z / 300.0, 3));
         let cover = self.forest_cover(x, z);
         let mut c = grass.lerp(forest, cover);
         // (the high crests: moss and scrub over dark basalt)
