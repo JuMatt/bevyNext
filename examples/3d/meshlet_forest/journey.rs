@@ -3843,6 +3843,20 @@ struct CreditLine;
 /// stood in the sun's path on the sea and could hardly be read.
 #[derive(Component)]
 struct CardShade;
+/// A faint band of shade across the middle behind the title and the credits, shown with them
+/// (the credits stood on the epilogue's bright grass).
+#[derive(Component)]
+struct BandShade;
+
+fn band_shade(alpha: f32) -> BackgroundGradient {
+    let dark = |a: f32| Color::srgba(0.0, 0.012, 0.035, a * alpha);
+    BackgroundGradient(vec![bevy::ui::LinearGradient::new(bevy::ui::LinearGradient::TO_BOTTOM, vec![
+        bevy::ui::ColorStop::new(dark(0.0), Val::Percent(0.0)),
+        bevy::ui::ColorStop::new(dark(0.4), Val::Percent(50.0)),
+        bevy::ui::ColorStop::new(dark(0.0), Val::Percent(100.0)),
+    ])
+    .into()])
+}
 
 fn card_shade(alpha: f32) -> BackgroundGradient {
     let dark = |a: f32| Color::srgba(0.0, 0.012, 0.035, a * alpha);
@@ -3872,7 +3886,8 @@ fn interface(
     mut prompts: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<Prompt>, Without<Card>, Without<Title>)>,
     mut titles: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<Title>, Without<Card>, Without<Prompt>)>,
     mut credit_lines: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<CreditLine>, Without<Title>, Without<Card>, Without<Prompt>)>,
-    mut shades: Query<&mut BackgroundGradient, With<CardShade>>,
+    mut shades: Query<&mut BackgroundGradient, (With<CardShade>, Without<BandShade>)>,
+    mut bands: Query<&mut BackgroundGradient, (With<BandShade>, Without<CardShade>)>,
 ) {
     use super::interface::{fade, spaced, thin};
     const CARD_SECS: f32 = 4.0;
@@ -3883,6 +3898,7 @@ fn interface(
             .spawn((Hud, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }))
             .with_children(|h| {
                 h.spawn((Fade, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
+                h.spawn((BandShade, Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Percent(31.0), width: Val::Percent(100.0), height: Val::Percent(26.0), ..default() }, band_shade(0.0)));
                 h.spawn((CardShade, Node { position_type: PositionType::Absolute, left: Val::Px(0.0), bottom: Val::Px(0.0), width: Val::Percent(50.0), height: Val::Percent(34.0), ..default() }, card_shade(0.0)));
                 h.spawn((Card, Node { position_type: PositionType::Absolute, left: Val::Percent(5.0), bottom: Val::Percent(8.0), ..default() }, Text::new(""), thin(&font, 38.0), TextColor(Color::WHITE)));
                 h.spawn(Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), bottom: Val::Percent(8.0), justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
@@ -3958,6 +3974,14 @@ fn interface(
     } else {
         *idle = 0.0;
     }
+    // (the band behind the title and the credits goes when neither is shown)
+    if j.credits < 0.0 && j.title <= 0.0 {
+        for mut band in &mut bands {
+            if !band.0.is_empty() {
+                *band = BackgroundGradient(Vec::new());
+            }
+        }
+    }
     for (mut text, mut colour, mut shadow) in &mut credit_lines {
         if j.credits >= 0.0 {
             // One line at a time, each faded in and out
@@ -3966,7 +3990,11 @@ fn interface(
             if text.0 != line {
                 text.0 = line;
             }
-            fade(&mut colour, &mut shadow, ease(j.credits % CREDIT_SECS, CREDIT_SECS, 1.2) * 0.9);
+            let a = ease(j.credits % CREDIT_SECS, CREDIT_SECS, 1.2);
+            fade(&mut colour, &mut shadow, a * 0.9);
+            for mut band in &mut bands {
+                *band = band_shade(a);
+            }
         } else {
             fade(&mut colour, &mut shadow, 0.0);
         }
@@ -3979,7 +4007,11 @@ fn interface(
             if text.0.is_empty() {
                 text.0 = "TRADE WIND".into();
             }
-            fade(&mut colour, &mut shadow, (j.title.min(1.5) / 1.5).min(1.0) * 0.95);
+            let a = (j.title.min(1.5) / 1.5).min(1.0);
+            fade(&mut colour, &mut shadow, a * 0.95);
+            for mut band in &mut bands {
+                *band = band_shade(a);
+            }
             j.title -= dt;
         } else {
             fade(&mut colour, &mut shadow, 0.0);
