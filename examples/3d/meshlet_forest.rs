@@ -961,6 +961,13 @@ fn main() {
         .init_resource::<tahiti::SandMarks>()
         .add_systems(PostUpdate, tahiti::apply_sand_marks.after(tahiti::apply_origin))
         .init_resource::<tahiti::SunBake>()
+        .add_systems(PostStartup, |config: Res<Config>, mut bake: ResMut<tahiti::SunBake>| {
+            // (the bakes made at load were for the configured sun: what free flight's sunset
+            // swaps back to)
+            if config.tahiti.is_some() {
+                bake.made_for(sun_rotation(&config) * Vec3::Z);
+            }
+        })
         .add_systems(Update, tahiti::rebake_sun)
         .init_resource::<bevy::render::globals::WorldOrigin>()
         .add_message::<origin::OriginShifted>()

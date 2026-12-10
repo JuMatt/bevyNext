@@ -14,7 +14,7 @@ use crate::{env_or, tahiti};
 use bevy::audio::AddAudioSource;
 use bevy::prelude::*;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Ids of the story's own perches (the canoe's and the log's are `journey_life`'s).
 const PERCH_ROOST: u32 = 10;
@@ -241,8 +241,8 @@ pub struct Journey {
     gaze: f32,
     gaze_idle: f32,
     gaze_way: f32,
-    /// Free flight after the credits: which of its seven skies (0 to 6; it opens on the sixth,
-    /// sunset), and the sights found
+    /// Free flight after the credits: which of its eight skies (0 to 7; it opens on the
+    /// sunset, 6, or the midday, 7, as the menu chose), and the sights found
     /// (a bit each, as `SIGHTS` lists them).
     free_sky: usize,
     sights: u64,
@@ -619,8 +619,79 @@ impl Plugin for JourneyPlugin {
             .add_systems(Update, keep_perches_clear.run_if(in_state(Screen::Playing)).run_if(active))
             .add_systems(Update, canopy_wind.run_if(in_state(Screen::Playing)))
             .add_systems(OnExit(Screen::Playing), leave)
-            .add_systems(Update, restore);
+            .add_systems(Update, restore)
+            .add_systems(Update, free_hour.after(restore));
     }
+}
+
+/// Free flight's hour, chosen in its menu: the bench's own sunset, or midday.
+static FREE_MIDDAY: AtomicBool = AtomicBool::new(false);
+
+/// Whether free flight is flown at midday (`FREE_TIME=midday` for a test run).
+pub fn free_midday() -> bool {
+    FREE_MIDDAY.load(Ordering::Relaxed) || env_or("FREE_TIME", String::new()) == "midday"
+}
+
+pub fn set_free_midday(midday: bool) {
+    FREE_MIDDAY.store(midday, Ordering::Relaxed);
+}
+
+/// Free flight's midday: the sun at half past noon, the hour's light through the atmosphere,
+/// as the journey's clock has it (`sun_at`).
+const FREE_MIDDAY_CLOCK: f32 = 12.5;
+
+/// Free flight (the menu's, before the journey's end) at its chosen hour: the sun put where
+/// the hour has it, the sky's light, the clouds' and the island's lighting bakes after it (each
+/// hour its own: `SunBake` keeps the other to swap back at once); the bench's sunset kept to
+/// come back to. (The journey's own free flight, after the credits, has its skies for it.)
+fn free_hour(
+    flight: Res<Flight>,
+    mut lights: Query<(&mut Transform, &mut DirectionalLight), Without<Camera3d>>,
+    mut bake: ResMut<tahiti::SunBake>,
+    mut refresh: ResMut<crate::sky_light::SkyLightRefresh>,
+    mut clouds: ResMut<Assets<crate::CloudMaterial>>,
+    mut state: Local<(Option<bool>, Option<(Transform, f32)>)>,
+) {
+    let (applied, bench) = &mut *state;
+    let free = flight.active == Some(Mode::Free);
+    let wanted = free && free_midday();
+    if (free && *applied == Some(wanted)) || (!free && *applied != Some(true)) {
+        if !free {
+            *applied = None;
+        }
+        return;
+    }
+    let towards = if wanted {
+        if bench.is_none() {
+            *bench = lights.iter().next().map(|(t, l)| (*t, l.illuminance));
+        }
+        let (towards, light) = sun_at(FREE_MIDDAY_CLOCK);
+        for (mut t, mut sun) in &mut lights {
+            *t = Transform::default().looking_to(-towards, Vec3::Y);
+            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * light;
+        }
+        towards
+    } else {
+        let Some((t0, lux)) = *bench else {
+            *applied = if free { Some(false) } else { None };
+            return;
+        };
+        for (mut t, mut sun) in &mut lights {
+            *t = t0;
+            sun.illuminance = lux;
+        }
+        t0.rotation * Vec3::Z
+    };
+    let towards_cloud = towards.with_y(towards.y.max(0.03)).normalize();
+    let ids: Vec<_> = clouds.ids().collect();
+    for id in ids {
+        if let Some(mut material) = clouds.get_mut(id) {
+            material.sun = towards_cloud.extend(material.sun.w);
+        }
+    }
+    bake.wanted = Some(towards.with_y(towards.y.max(0.03)).normalize());
+    refresh.0 = true;
+    *applied = if free { Some(wanted) } else { None };
 }
 
 /// Leaving the flight (the menu): the world goes back to how the other modes expect it.
@@ -1354,7 +1425,11 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.j.flock_goal = 12;
         }
         FREE => {
-            // After the credits: the whole map, under any of the seven skies, the flock still there
+            // After the credits: the whole map, under any of its skies, the flock still there
+            // (the hour chosen in the menu: its sunset or its midday sky)
+            if std::env::var("FREE_SKY").is_err() {
+                c.j.free_sky = if free_midday() { FREE_MIDDAY_SKY } else { FREE_SUNSET_SKY };
+            }
             let (sky, env, clock) = free_sky(c.j.free_sky);
             c.j.sky = sky;
             c.j.env = env;
@@ -1463,7 +1538,8 @@ fn free_start() -> Option<Vec3> {
     FREE_START.lock().ok().and_then(|mut s| s.take())
 }
 
-/// The skies of free flight (the six of the chapters and a sunset): the sky, its air, its hour.
+/// The skies of free flight (the six of the chapters, a sunset and a midday): the sky, its air,
+/// its hour.
 fn free_sky(which: usize) -> (Sky, AirEnv, f32) {
     match which {
         0 => (Sky { visibility: 9000.0, fog: Vec3::new(0.5, 0.54, 0.58), cover: 0.35, ..Sky::fair() }, airs::trade(9.0), 7.5),
@@ -1479,12 +1555,16 @@ fn free_sky(which: usize) -> (Sky, AirEnv, f32) {
         5 => (Sky { cover: 0.9, ..Sky::fair() }, airs::trade(9.0), 16.6),
         // Sunset, the first sky free flight opens on (the user: "I still want sunset"), a few
         // clouds catching the light
-        _ => (Sky { cover: 0.3, cloud_base: 1500.0, ..Sky::fair() }, airs::trade(8.0), 17.6),
+        6 => (Sky { cover: 0.3, cloud_base: 1500.0, ..Sky::fair() }, airs::trade(8.0), 17.6),
+        // Midday, the menu's other hour: a fair sky, few clouds, high
+        _ => (Sky { cover: 0.38, cloud_base: 1500.0, ..Sky::fair() }, airs::trade(9.0), FREE_MIDDAY_CLOCK),
     }
 }
 
-/// How many skies free flight goes through ([`free_sky`]).
-const FREE_SKIES: usize = 7;
+/// How many skies free flight goes through ([`free_sky`]), and which are its sunset and midday.
+const FREE_SKIES: usize = 8;
+const FREE_SUNSET_SKY: usize = 6;
+const FREE_MIDDAY_SKY: usize = 7;
 
 /// The sights of free flight (design section 13: "about thirty real sights, such as a whale, a
 /// waterfall, a reef pass and each summit"): a name for the notes, latitude, longitude, and
@@ -2742,7 +2822,10 @@ fn weather(
         }
     }
     // The bakes and the sky's light follow it, a few degrees at a time
-    if light > 0.0 && j.chapter >= 2 && j.chapter <= 6 {
+    // (in every chapter and in free flight: where they kept the bench's sunset, the low sun's
+    // long mountain shadows lay dark over ground the high sun lit, and the grass, lit by the
+    // sun itself, stood out bright green against it)
+    if light > 0.0 {
         bake.wanted = Some(towards.with_y(towards.y.max(0.03)).normalize());
     }
     let moved = lit_for.is_none_or(|l| l.dot(towards) < 0.994) || flash > 0.5;

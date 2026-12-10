@@ -2163,6 +2163,9 @@ pub struct SunBake {
     pub wanted: Option<Vec3>,
     baked: Option<Vec3>,
     task: Option<Task<(Vec3, Vec<u8>, Vec<u8>)>>,
+    /// The bakes last replaced, kept to swap back at once (free flight's sunset and midday,
+    /// each with its own): their sun, the ground's bake and the bounce's.
+    spare: Option<(Vec3, Vec<u8>, Vec<u8>)>,
 }
 
 impl SunBake {
@@ -2170,6 +2173,31 @@ impl SunBake {
     pub fn baked(&self) -> Option<Vec3> {
         self.baked
     }
+    /// The bakes made at load were for `towards` (the sun the island was spawned with).
+    pub fn made_for(&mut self, towards: Vec3) {
+        self.baked.get_or_insert(towards);
+    }
+}
+
+/// Puts bakes for one sun into the images the terrain, the trees, the grass and the water hold,
+/// keeping those they replace (made for `was`) as the spare.
+fn install_bake(state: &mut SunBake, bake: &TreeBake, calm: Option<&FftCalm>, images: &mut Assets<Image>, sun: Vec3, ground: Vec<u8>, bounce: Vec<u8>) {
+    // The land's shadow on the water goes with it (the calm map's second channel): made once
+    // for the first sun, it laid the bench's low sun's long mountain shadows across the sea at
+    // every hour of the journey
+    if let Some(mut image) = calm.and_then(|calm| images.get_mut(&calm.map)) {
+        if let Some(data) = image.data.as_mut() {
+            for (texel, baked) in data.chunks_mut(4).zip(ground.chunks(4)) {
+                texel[1] = baked[2];
+            }
+        }
+    }
+    let old_ground = images.get_mut(&bake.bake).and_then(|mut image| image.data.replace(ground));
+    let old_bounce = images.get_mut(&bake.bounce).and_then(|mut image| image.data.replace(bounce));
+    if let (Some(was), Some(g), Some(b)) = (state.baked, old_ground, old_bounce) {
+        state.spare = Some((was, g, b));
+    }
+    state.baked = Some(sun);
 }
 
 pub fn rebake_sun(mut state: ResMut<SunBake>, island: Option<Res<Island>>, bake: Option<Res<TreeBake>>, calm: Option<Res<FftCalm>>, mut images: ResMut<Assets<Image>>) {
@@ -2178,24 +2206,8 @@ pub fn rebake_sun(mut state: ResMut<SunBake>, island: Option<Res<Island>>, bake:
     };
     if let Some(task) = state.task.as_mut() {
         if let Some((sun, ground, bounce)) = block_on(future::poll_once(task)) {
-            // The land's shadow on the water goes with it (the calm map's second channel): made
-            // once for the first sun, it laid the bench's low sun's long mountain shadows
-            // across the sea at every hour of the journey
-            if let Some(mut image) = calm.as_ref().and_then(|calm| images.get_mut(&calm.map)) {
-                if let Some(data) = image.data.as_mut() {
-                    for (texel, baked) in data.chunks_mut(4).zip(ground.chunks(4)) {
-                        texel[1] = baked[2];
-                    }
-                }
-            }
-            if let Some(mut image) = images.get_mut(&bake.bake) {
-                image.data = Some(ground);
-            }
-            if let Some(mut image) = images.get_mut(&bake.bounce) {
-                image.data = Some(bounce);
-            }
-            state.baked = Some(sun);
             state.task = None;
+            install_bake(&mut state, &bake, calm.as_deref(), &mut images, sun, ground, bounce);
         }
         return;
     }
@@ -2204,6 +2216,12 @@ pub fn rebake_sun(mut state: ResMut<SunBake>, island: Option<Res<Island>>, bake:
     };
     // (not for a sun under the horizon, nor for one that has moved less than 5 degrees)
     if wanted.y < 0.02 || state.baked.is_some_and(|b| b.dot(wanted) > 0.9962) {
+        return;
+    }
+    // The spare, if it was made for this sun: swapped back in at once
+    if state.spare.as_ref().is_some_and(|(sun, _, _)| sun.dot(wanted) > 0.99996) {
+        let (sun, ground, bounce) = state.spare.take().unwrap();
+        install_bake(&mut state, &bake, calm.as_deref(), &mut images, sun, ground, bounce);
         return;
     }
     let dem = island.dem.clone();

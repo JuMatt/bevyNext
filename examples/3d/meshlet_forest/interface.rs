@@ -622,6 +622,8 @@ fn menu_items(screen: Screen, c: &Ctx) -> Vec<Item> {
         }
         Screen::Spots => {
             let mut items: Vec<Item> = c.course.map(|c| c.spots.iter().map(|s| item(&s.0.to_uppercase())).collect()).unwrap_or_default();
+            // (the hour free flight is flown at, each with its own light: picked here, it stays)
+            items.push(item(if journey::free_midday() { "TIME OF DAY   MIDDAY" } else { "TIME OF DAY   SUNSET" }));
             items.push(item("BACK"));
             items
         }
@@ -1273,6 +1275,8 @@ pub(super) fn menu_input(
                     flight.pending = Some(Mode::Free);
                     go(&mut nav, Screen::Takeoff);
                 }
+            } else if at == spots {
+                journey::set_free_midday(!journey::free_midday());
             } else {
                 go(&mut nav, Screen::Menu);
             }

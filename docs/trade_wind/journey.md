@@ -294,6 +294,27 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   pieces of reef and rock with sand between (the user's request with the Punaauia photograph;
   the floor's colour and sand share only: the surf is still the overlay's).
 
+- **The user's free flight in daylight, and "black to green" grass** (10 December, after the
+  above): an autopilot test run to the credits had written the player's own save
+  (`assets/trade_wind/cache/journey.save`, "finished"), so the title's free flight became the
+  journey's, in its 10 o'clock sky with cumulus based at 900 m over the forest. Test runs
+  (`JOURNEY`, `JOURNEY_AUTO`, `SCREENSHOT`, `STILL_IMAGE`, `GAME_CHAPTER`) no longer write it;
+  the save was put back to `0 0 0`. And the journey rebaked the island's lighting for its sun
+  only in chapters 2 to 6: in free flight after the credits the ground kept the bench
+  sunset's long mountain shadows under a high sun, dark, while the grass (a plain material,
+  lit by the sun alone) stood bright green against it. Now every chapter rebakes, and the
+  grass is drawn in the trees' material, through the bake (and kept off walls and the crests'
+  scrub). The daylight skies of free flight have fewer clouds, based higher.
+- **Free flight's hour** (the user: sunset or midday, each with its own light and bake): the
+  free-flight menu has "TIME OF DAY" (sunset, the bench's own sun, or midday, 12:30 by the
+  journey's clock; `FREE_TIME=midday` for a test). `journey::free_hour` puts the sun there,
+  with the sky's light and the clouds after it; `SunBake` keeps the bake it replaces as a
+  spare and swaps it back at once when that sun is wanted again (each bake some 3 s on a
+  worker thread). Free flight after the credits opens on its sunset or midday sky by the same
+  choice.
+- **The shore's little waves only near**: the overlay's shore break and the swash on the
+  sand fade out from 250 to 650 m (from afar they were a white rim round every beach).
+
 What remains, most important first (as of 10 December 2026; nothing here has been played by
 hand, and the user judges the look):
 1. The cumulus: the Sea of Thieves finish (above); grain in their shade (no temporal

@@ -612,7 +612,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let afloat = exp(-max(off, 0.0) / 3.5) * (1.0 - smoothstep(0.05, 0.6, sw.z)) * 0.8;
     // (a lap behind the reef, surf where a pass lets the swell in: `Dem::surf`)
     let surf = 0.22 + 0.78 * reef_open;
-    let density = saturate((max(coming, afloat) * (0.75 + 0.5 * streaks) + crest) * surf * exp(-max(off, 0.0) * (1.0 - surf) / 2.0));
+    // (the shore's little waves are for close by: from afar they drew a white line round every
+    // beach, as if a surf broke on each)
+    let near_shore = 1.0 - smoothstep(250.0, 650.0, distance);
+    let density = saturate((max(coming, afloat) * (0.75 + 0.5 * streaks) + crest) * surf * exp(-max(off, 0.0) * (1.0 - surf) / 2.0)) * near_shore;
     // (thin foam in the small cells only: in the large ones it was a net of long veins)
     let shore = mix(density, foam_lace(density, mix(walls_fine * 1.7, min(walls, walls_fine * 1.7), smoothstep(0.3, 0.7, density))) * (0.8 + 0.2 * tear) * mix(scraps, 1.0, smoothstep(0.25, 0.6, density)), lace_near);
     foam = saturate(foam + shore);

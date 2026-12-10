@@ -808,6 +808,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let left = exp(-behind * behind / 0.02) * smoothstep(0.2, 0.3, sw.z) * (1.0 - smoothstep(0.3, 0.6, sw.z));
             froth = saturate(froth + foam_lace(left * 0.45, walls) * running);
         }
+        // (the swash is for close by: from afar it was a white rim round every beach)
+        let near_swash = 1.0 - smoothstep(250.0, 650.0, distance);
+        sheet *= near_swash;
+        froth *= near_swash;
         slope *= 1.0 - 0.85 * max(sheet, froth);
         albedo = mix(albedo, albedo * 0.85, sheet);
 
