@@ -90,6 +90,13 @@ fn save(chapter: usize) {
     let furthest = reached().max(chapter);
     SAVED.store(chapter, Ordering::Relaxed);
     REACHED.store(furthest, Ordering::Relaxed);
+    // (not from a test run: a journey started from the command line, flown on the autopilot or
+    // taken as stills wrote the player's own save, and once it had flown to the credits the
+    // title's free flight became the journey's, in its daylight skies)
+    let testing = ["JOURNEY", "JOURNEY_AUTO", "SCREENSHOT", "STILL_IMAGE", "GAME_CHAPTER"].iter().any(|v| std::env::var(v).is_ok());
+    if testing {
+        return;
+    }
     let _ = std::fs::write(save_path(), format!("{chapter} {furthest} {}", FINISHED.load(Ordering::Relaxed)));
 }
 
@@ -234,7 +241,8 @@ pub struct Journey {
     gaze: f32,
     gaze_idle: f32,
     gaze_way: f32,
-    /// Free flight after the credits: which of the six skies (0 to 5), and the sights found
+    /// Free flight after the credits: which of its seven skies (0 to 6; it opens on the sixth,
+    /// sunset), and the sights found
     /// (a bit each, as `SIGHTS` lists them).
     free_sky: usize,
     sights: u64,
@@ -290,7 +298,7 @@ impl Default for Journey {
             gaze: 0.0,
             gaze_idle: 10.0,
             gaze_way: 1.0,
-            free_sky: env_or("FREE_SKY", 1usize) % 6,
+            free_sky: env_or("FREE_SKY", 6usize) % FREE_SKIES,
             sights: sights_saved(),
         }
     }
@@ -1346,7 +1354,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.j.flock_goal = 12;
         }
         FREE => {
-            // After the credits: the whole map, under any of the six skies, the flock still there
+            // After the credits: the whole map, under any of the seven skies, the flock still there
             let (sky, env, clock) = free_sky(c.j.free_sky);
             c.j.sky = sky;
             c.j.env = env;
@@ -1455,21 +1463,28 @@ fn free_start() -> Option<Vec3> {
     FREE_START.lock().ok().and_then(|mut s| s.take())
 }
 
-/// The six skies of the chapters, for free flight: the sky, its air, its hour.
+/// The skies of free flight (the six of the chapters and a sunset): the sky, its air, its hour.
 fn free_sky(which: usize) -> (Sky, AirEnv, f32) {
     match which {
         0 => (Sky { visibility: 9000.0, fog: Vec3::new(0.5, 0.54, 0.58), cover: 0.35, ..Sky::fair() }, airs::trade(9.0), 7.5),
-        1 => (Sky { cover: 0.62, cloud_base: 900.0, tower: true, ..Sky::fair() }, airs::trade(9.5), 10.0),
-        2 => (Sky { cover: 0.72, cloud_base: 1450.0, tower: true, ..Sky::fair() }, airs::trade(9.0), 11.5),
+        // (fewer clouds, their base higher: at 900 m they lay on the forest of every hill)
+        1 => (Sky { cover: 0.42, cloud_base: 1200.0, tower: true, ..Sky::fair() }, airs::trade(9.5), 10.0),
+        2 => (Sky { cover: 0.5, cloud_base: 1600.0, tower: true, ..Sky::fair() }, airs::trade(9.0), 11.5),
         3 => (
             Sky { visibility: 330.0, fog: Vec3::new(0.2, 0.24, 0.24), cover: 0.2, dark: 0.55, rain: 1.0, ..Sky::fair() },
             AirEnv { rain: 1.0, gusts: 6.0, ..airs::trade(13.0) },
             16.0,
         ),
         4 => (Sky { floor: Some(FLOOR_TOP), cover: 1.1, ..Sky::fair() }, airs::trade(8.0), 13.0),
-        _ => (Sky { cover: 0.9, ..Sky::fair() }, airs::trade(9.0), 16.6),
+        5 => (Sky { cover: 0.9, ..Sky::fair() }, airs::trade(9.0), 16.6),
+        // Sunset, the first sky free flight opens on (the user: "I still want sunset"), a few
+        // clouds catching the light
+        _ => (Sky { cover: 0.3, cloud_base: 1500.0, ..Sky::fair() }, airs::trade(8.0), 17.6),
     }
 }
+
+/// How many skies free flight goes through ([`free_sky`]).
+const FREE_SKIES: usize = 7;
 
 /// The sights of free flight (design section 13: "about thirty real sights, such as a whale, a
 /// waterfall, a reef pass and each summit"): a name for the notes, latitude, longitude, and
@@ -1532,7 +1547,7 @@ fn free_flight(c: &mut Ctx) {
     }
     c.j.objective = Objective { at: c.here + c.forward.with_y(0.0) * 2000.0, radius: 10.0, ..default() };
     if c.sky_step != 0 {
-        c.j.free_sky = (c.j.free_sky as i32 + c.sky_step).rem_euclid(6) as usize;
+        c.j.free_sky = (c.j.free_sky as i32 + c.sky_step).rem_euclid(FREE_SKIES as i32) as usize;
         let (sky, env, clock) = free_sky(c.j.free_sky);
         c.j.sky = sky;
         c.j.env = env;

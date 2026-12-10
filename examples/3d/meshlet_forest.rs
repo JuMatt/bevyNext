@@ -3689,10 +3689,44 @@ fn stream_grass(
     mut cells: ResMut<GrassCells>,
     camera: Query<&GlobalTransform, With<Camera3d>>,
     map_origin: Res<origin::MapOrigin>,
+    tree_bake: Option<Res<tahiti::TreeBake>>,
+    standard: Res<Assets<StandardMaterial>>,
+    mut tree_materials: ResMut<Assets<tahiti::TreeMaterial>>,
+    mut baked: Local<Option<(Vec<Handle<tahiti::TreeMaterial>>, Handle<tahiti::TreeMaterial>, Vec<Handle<tahiti::TreeMaterial>>)>>,
 ) {
     let (Some(grass), Ok(camera)) = (grass, camera.single()) else {
         return;
     };
+    // The grass in the trees' material once the island's lighting bake exists: the mountains'
+    // baked shadows and the canopy's shade fall on it as on the ground it grows from. (In a
+    // plain material it stood sunlit in the mountains' shadow: within its reach the ground was
+    // bright green, past it nearly black.) Cells planted before then keep the plain one.
+    if baked.is_none()
+        && let Some(tree_bake) = &tree_bake
+    {
+        let mut bake = |material: &Handle<StandardMaterial>| {
+            tree_materials.add(tahiti::TreeMaterial {
+                base: standard.get(material).cloned().unwrap_or_default(),
+                extension: tahiti::TreeBakeExtension {
+                    bake: tree_bake.bake.clone(),
+                    bake_grid: tree_bake.grid,
+                    bounce: tree_bake.bounce.clone(),
+                    crown: Vec4::ZERO,
+                    flags: Vec4::new(0.0, 0.0, 1.0, 0.0),
+                },
+            })
+        };
+        let patches = grass.materials.iter().map(&mut bake).collect();
+        let stem = bake(&grass.stem_material);
+        let heads = grass.head_materials.iter().map(&mut bake).collect();
+        *baked = Some((patches, stem, heads));
+        // (the cells already planted again, in it)
+        for (_, (_, entities)) in cells.0.drain() {
+            for entity in entities {
+                commands.entity(entity).despawn();
+            }
+        }
+    }
     // (grass is fixed to the map: planted in map coordinates, under the map's root)
     let eye = map_origin.map(camera.translation());
     let eye2 = Vec2::new(eye.x, eye.z);
@@ -3781,6 +3815,11 @@ fn stream_grass(
                     config.ground_height(x, z - step) - config.ground_height(x, z + step),
                 )
                 .normalize();
+                // Not on walls (past some 45 degrees), nor on the open scrub of the crests and
+                // walls, which the terrain draws in moss, fern and rock (`Dem::scrub`)
+                if normal.y < 0.72 || config.tahiti.as_ref().is_some_and(|dem| dem.scrub(x, z) > 0.2) {
+                    continue;
+                }
                 // Taller grass in hollows and open meadow
                 let lush = if config.valley {
                     1.0 - config.valley_slope(x, z) / 60.0
@@ -3808,33 +3847,36 @@ fn stream_grass(
             }
         }
         let mut entities = Vec::new();
+        let sway = MeshletWindSway(if config.wind > 0.0 { GRASS_SWAY } else { 0.0 });
         let mut spawn = |mesh: &Handle<MeshletMesh>,
                          material: &Handle<StandardMaterial>,
+                         lit: Option<&Handle<tahiti::TreeMaterial>>,
                          transforms: Vec<Transform>| {
             if transforms.is_empty() {
                 return;
             }
-            entities.push(
-                commands
-                    .spawn((
-                        ChildOf(map_origin.root),
-                        MeshletMesh3d(mesh.clone()),
-                        MeshMaterial3d(material.clone()),
-                        MeshletCell::new(transforms),
-                        MeshletTwoSided,
-                        NotShadowCaster,
-                        MeshletWindSway(if config.wind > 0.0 { GRASS_SWAY } else { 0.0 }),
-                    ))
-                    .id(),
-            );
+            let mut entity = commands.spawn((
+                ChildOf(map_origin.root),
+                MeshletMesh3d(mesh.clone()),
+                MeshletCell::new(transforms),
+                MeshletTwoSided,
+                NotShadowCaster,
+                sway,
+            ));
+            match lit {
+                Some(lit) => entity.insert(MeshMaterial3d(lit.clone())),
+                None => entity.insert(MeshMaterial3d(material.clone())),
+            };
+            entities.push(entity.id());
         };
-        for (transforms, material) in patches.into_iter().zip(&grass.materials) {
-            spawn(&grass.patch, material, transforms);
+        let lit = baked.as_ref();
+        for (k, (transforms, material)) in patches.into_iter().zip(&grass.materials).enumerate() {
+            spawn(&grass.patch, material, lit.map(|b| &b.0[k]), transforms);
         }
         let all_flowers: Vec<Transform> = flowers.iter().flatten().copied().collect();
-        spawn(&grass.flower_stems, &grass.stem_material, all_flowers);
-        for (transforms, material) in flowers.into_iter().zip(&grass.head_materials) {
-            spawn(&grass.flower_heads, material, transforms);
+        spawn(&grass.flower_stems, &grass.stem_material, lit.map(|b| &b.1), all_flowers);
+        for (k, (transforms, material)) in flowers.into_iter().zip(&grass.head_materials).enumerate() {
+            spawn(&grass.flower_heads, material, lit.map(|b| &b.2[k]), transforms);
         }
         cells.0.insert(key, (band(key), entities));
     }
