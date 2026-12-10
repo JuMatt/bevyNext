@@ -1096,7 +1096,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let rock_cc = rock_cover(pm3_c, dp_x, dp_y, pbr_input.world_normal, rock / 0.85,
             smoothstep(800.0, 1400.0, h) * smoothstep(0.45, 0.7, value_noise(pm / 17.0 + 9.0)) * 0.5);
         let bare_c = height_blend(1.0 - green, rock_cc.colour.a, cover_c.colour.a);
-        let face_colour = mix(cover_c.colour.rgb, rock_cc.colour.rgb, bare_c);
+        var face_colour = mix(cover_c.colour.rgb, rock_cc.colour.rgb, bare_c);
+        // Fluting: ribs and chutes down every wall, tens of metres apart, as rain carves the
+        // walls of every steep volcanic island; their lit and shaded sides, and the dark of the
+        // chutes, where the mesh is too coarse to hold them (without them, from a kilometre or
+        // two, a wall was a flat plane of green). Wavy, never ruled; each size fading where it
+        // shrinks under four pixels
+        let n_w = pbr_input.world_normal;
+        let across_w = normalize(vec2<f32>(-n_w.z, n_w.x) + vec2<f32>(1e-4, 0.0));
+        let u_w = dot(pm, across_w);
+        let wall_w = smoothstep(0.42, 0.68, face);
+        let wobble = value_noise(vec2<f32>(u_w / 90.0, h / 300.0)) * 5.0 + value_noise(vec2<f32>(u_w / 31.0 + 4.0, h / 120.0)) * 1.6;
+        let ribs_a = 6.2832 * u_w / 46.0 + wobble;
+        let ribs_b = 6.2832 * u_w / 17.0 + wobble * 1.7 + 1.3;
+        let w_a = (1.0 - smoothstep(6.0, 14.0, size)) * wall_w;
+        let w_b = (1.0 - smoothstep(2.5, 5.0, size)) * wall_w;
+        // (the sides' slope across the wall, and the chutes' darkness at the troughs)
+        let tilt_f = cos(ribs_a) * 0.45 * w_a + cos(ribs_b) * 0.3 * w_b;
+        let chutes = mix(1.0, 0.62 + 0.38 * smoothstep(-0.9, 0.3, sin(ribs_a)), w_a) * mix(1.0, 0.78 + 0.22 * smoothstep(-0.9, 0.3, sin(ribs_b)), w_b);
+        face_colour *= chutes;
+        pbr_input.N = normalize(pbr_input.N + vec3<f32>(across_w.x, 0.0, across_w.y) * tilt_f * cliff);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, face_colour, cliff), 1.0);
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(0.86, 0.95, green), cliff);
         pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.2), cliff);
