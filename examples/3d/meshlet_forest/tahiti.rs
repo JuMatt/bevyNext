@@ -85,6 +85,10 @@ pub struct Dem {
     inland: Vec<f32>,
     /// Per cell, 0 to 1: how much the terrain was authored to match a photograph.
     authored: Vec<f32>,
+    /// The photographed moss's height map (`mountain_moss_diffh_2k.png`'s alpha), 2048 x 2048:
+    /// the shader shades the crests' thickets with it, and the ground near the eye takes the
+    /// same thickets as relief (see [`Dem::thickets`]). Empty without it.
+    moss: Vec<u8>,
     /// Rivers, waterfalls and lakes found in the model.
     pub rivers: rivers::Rivers,
     /// Longitude and latitude of the north-west cell's corner, degrees per cell.
@@ -150,6 +154,11 @@ impl Dem {
             0
         };
         eprintln!("Tahiti: {filled_voids} cells of interpolated ground given relief.");
+        // (`WALLS=0` keeps the model's slopes)
+        if super::env_or("WALLS", 1u8) != 0 {
+            let walled = raise_walls(&mut data, width, height, east, south, &authored);
+            eprintln!("Tahiti: {walled} cells of the high ground drawn up into walls.");
+        }
         let filled_pockets = fill_inland_sea(&mut data, width, height);
         if filled_pockets > 0 {
             info!("Tahiti: {filled_pockets} inland cells below sea level made land.");
@@ -183,7 +192,28 @@ impl Dem {
             )
         };
         rivers.add_lake(world(-17.6759, -149.4166), Vec2::new(-0.43, -0.90), Vec2::new(210.0, 100.0), 472.0);
-        let dem = Self { width, height, east, south, data, coast, inland, authored, rivers, geo, corner, main };
+        let moss: Vec<u8> = std::fs::read(PathBuf::from(&root).join("assets/trade_wind/pbr/textures/mountain_moss_diffh_2k.png"))
+            .ok()
+            .and_then(|bytes| {
+                Image::from_buffer(
+                    &bytes,
+                    bevy::image::ImageType::Extension("png"),
+                    bevy::image::CompressedImageFormats::NONE,
+                    false,
+                    ImageSampler::Default,
+                    RenderAssetUsages::RENDER_WORLD,
+                )
+                .ok()
+            })
+            .and_then(|image| match image.texture_descriptor.format {
+                TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => Some(image),
+                _ => image.convert(TextureFormat::Rgba8Unorm),
+            })
+            .and_then(|image| image.data)
+            .map(|data| data.chunks_exact(4).map(|p| p[3]).collect())
+            .unwrap_or_default();
+        eprintln!("Tahiti: the moss's height map for the crests' thickets: {} texels.", moss.len());
+        let dem = Self { width, height, east, south, data, coast, inland, authored, moss, rivers, geo, corner, main };
         dem.report_rivers();
         dem
     }
@@ -554,6 +584,15 @@ impl Dem {
             0.0
         };
         let massif = massif - self.arete(x, z, spacing) * free * clear;
+        // Near the eye, on the scrub of the open crests and the walls (no tall canopy), the
+        // thickets as relief (the shader's shading of them, made solid)
+        let massif = if keep(6.0) > 0.0 && model > 400.0 && free > 0.0 {
+            let open = 1.0 - (self.canopy_height(x, z) / 2.0).clamp(0.0, 1.0);
+            let high = ((model - 400.0) / 250.0).clamp(0.0, 1.0);
+            massif + self.thickets(x, z) * open * high * keep(6.0) * free * clear
+        } else {
+            massif
+        };
         let detail = (rough + fine + gullies + crest + strata) * beach * (0.25 + 0.75 * clear) + massif;
         // What 30 m cells cannot hold, down to a metre: hummocks, hollows and roots on land;
         // on the beach a berm where the waves stop, scalloped into cusps, and low dunes behind
@@ -651,6 +690,27 @@ impl Dem {
         let soft = -l1 * reach * reach / (2.0 * BELOW);
         let edge = (t + soft).sqrt() - soft.sqrt();
         STRENGTH * BELOW * edge * (1.0 - t) * (1.0 - t) * up
+    }
+
+    /// The thickets of the crests' scrub as relief, metres about their mean: the photographed
+    /// moss's cushions read 130 m a tile, as the terrain shader reads them for its thickets'
+    /// light and shade (`plant_cover`: its read from above), each some 5 m across and up to
+    /// a metre and a half high, so that near the eye a crest's line is lumpy with them.
+    fn thickets(&self, x: f32, z: f32) -> f32 {
+        const SIZE: usize = 2048;
+        if self.moss.len() != SIZE * SIZE {
+            return 0.0;
+        }
+        let u = ((0.97 * x - 13.0) / 130.0).rem_euclid(1.0) * SIZE as f32 - 0.5;
+        let v = ((0.97 * z + 21.0) / 130.0).rem_euclid(1.0) * SIZE as f32 - 0.5;
+        let (i, j) = (u.floor() as i64, v.floor() as i64);
+        let (fu, fv) = (u - i as f32, v - j as f32);
+        let at = |i: i64, j: i64| self.moss[(j.rem_euclid(SIZE as i64) as usize) * SIZE + i.rem_euclid(SIZE as i64) as usize] as f32 / 255.0;
+        let top = at(i, j) + (at(i + 1, j) - at(i, j)) * fu;
+        let bottom = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * fu;
+        let h = top + (bottom - top) * fv;
+        // (its mean is about 0.7; the cushions' tops rounder than their gaps)
+        (h - 0.7) * 3.0
     }
 
     /// Direction straight down the elevation model's slope (unit, or zero on flat ground).
@@ -796,7 +856,29 @@ impl Dem {
         // No forest in river beds or lakes; none above the tree line (see `zone_height`); none
         // on the story's bare rock
         let tree_line = if model > 900.0 { 1.0 - self.summit(x, z) } else { 1.0 };
-        (inland * cliffs * clearings * self.rivers.clearance(x, z) * tree_line * self.glade(x, z) * self.bare(x, z)).clamp(0.0, 1.0)
+        // The narrow crests from 500 m up: scrub, not forest (wind, cloud, a soil a hand deep:
+        // on photographs Moorea's crests, Mouaputa's at 830 m, are a mat of shrubs, ferns and
+        // rosettes over rock, the forest below them on the flanks)
+        let exposed = if model > 450.0 {
+            let ring = 60.0;
+            let around = (self.model(x + ring, z) + self.model(x - ring, z) + self.model(x, z + ring) + self.model(x, z - ring)) * 0.25;
+            smooth(8.0, 30.0, model - around) * smooth(450.0, 750.0, model)
+        } else {
+            0.0
+        };
+        (inland * cliffs * clearings * self.rivers.clearance(x, z) * tree_line * (1.0 - 0.9 * exposed) * self.glade(x, z) * self.bare(x, z)).clamp(0.0, 1.0)
+    }
+
+    /// How much the ground at `x`, `z` is the open scrub of the crests and the walls, 0 to 1:
+    /// high, with no tall canopy (the terrain shader's open ground). Ferns and rocks of the
+    /// props layer are strewn on it.
+    pub fn scrub(&self, x: f32, z: f32) -> f32 {
+        let model = self.model(x, z);
+        if model < 450.0 {
+            return 0.0;
+        }
+        let open = 1.0 - (self.canopy_height(x, z) / 1.5).clamp(0.0, 1.0);
+        open * ((model - 450.0) / 250.0).clamp(0.0, 1.0)
     }
 
     /// The forest's height here, in metres: the canopy's (24 m) times its cover times its
@@ -1178,6 +1260,116 @@ fn fill_voids(data: &mut [f32], raw: &[f32], w: usize, h: usize, east: f32, sout
     changed
 }
 
+/// The largest (or, with `min`, smallest) value within `radius` cells along each row, then
+/// each column: a square neighbourhood's maximum or minimum, in time independent of the
+/// radius (van Herk's running blocks).
+fn neighbourhood(data: &[f32], w: usize, h: usize, radius: usize, min: bool) -> Vec<f32> {
+    let pick = |a: f32, b: f32| if min { a.min(b) } else { a.max(b) };
+    let pass = |src: &[f32], n: usize, count: usize, at: &dyn Fn(usize, usize) -> usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; src.len()];
+        let k = 2 * radius + 1;
+        let mut forward = vec![0.0f32; n];
+        let mut backward = vec![0.0f32; n];
+        for line in 0..count {
+            for i in 0..n {
+                let v = src[at(line, i)];
+                forward[i] = if i % k == 0 { v } else { pick(forward[i - 1], v) };
+            }
+            for i in (0..n).rev() {
+                let v = src[at(line, i)];
+                backward[i] = if i % k == k - 1 || i == n - 1 { v } else { pick(backward[i + 1], v) };
+            }
+            for i in 0..n {
+                let lo = i.saturating_sub(radius);
+                let hi = (i + radius).min(n - 1);
+                out[at(line, i)] = pick(backward[lo], forward[hi]);
+            }
+        }
+        out
+    };
+    let rows = pass(data, w, h, &|line, i| line * w + i);
+    pass(&rows, h, w, &|line, i| i * w + line)
+}
+
+/// A box blur `radius` cells wide, rows then columns.
+fn box_blur(data: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
+    let pass = |src: &[f32], n: usize, count: usize, at: &dyn Fn(usize, usize) -> usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; src.len()];
+        for line in 0..count {
+            let mut sum = 0.0f64;
+            let mut seen = 0usize;
+            for i in 0..=radius.min(n - 1) {
+                sum += src[at(line, i)] as f64;
+                seen += 1;
+            }
+            for i in 0..n {
+                out[at(line, i)] = (sum / seen as f64) as f32;
+                if i + radius + 1 < n {
+                    sum += src[at(line, i + radius + 1)] as f64;
+                    seen += 1;
+                }
+                if i >= radius {
+                    sum -= src[at(line, i - radius)] as f64;
+                    seen -= 1;
+                }
+            }
+        }
+        out
+    };
+    let rows = pass(data, w, h, &|line, i| line * w + i);
+    pass(&rows, h, w, &|line, i| i * w + line)
+}
+
+/// The high ground's walls, as these islands have them: Tohivea, Mouaroa, the Diadème, the
+/// heads of Tahiti's valleys rise out of their forest in walls of rock some hundreds of metres
+/// high, 70 and 80 degrees, under a crown of scrub (photographs). The 30 m model draws them all
+/// as slopes of 40 to 55 degrees from foot to top. So where the ground rises far above its
+/// surroundings, each point's height between the low ground around it (within about a
+/// kilometre) and the top above it (within some 450 m) is remapped: the lower slopes and the
+/// crown gentler, the rise between them pressed into a wall in the upper part. Valley floors
+/// and summits keep their heights. Not on the cells fitted to photographs. Returns how many
+/// cells changed.
+fn raise_walls(data: &mut [f32], w: usize, h: usize, east: f32, south: f32, authored: &[f32]) -> usize {
+    let cell = 0.5 * (east + south);
+    let land: Vec<f32> = data.iter().map(|&v| v.max(0.0)).collect();
+    let base = box_blur(&neighbourhood(&land, w, h, (1000.0 / cell) as usize, true), w, h, (250.0 / cell) as usize);
+    let top = box_blur(&neighbourhood(&land, w, h, (450.0 / cell) as usize, false), w, h, (150.0 / cell) as usize);
+    let smooth = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    // The wall: a steep sigmoid in the remapped height, centred in the upper part
+    const CENTRE: f32 = 0.62;
+    const STEEP: f32 = 7.0;
+    let sigmoid = |t: f32| {
+        let a = ((0.0 - CENTRE) * STEEP).tanh();
+        let b = ((1.0 - CENTRE) * STEEP).tanh();
+        (((t - CENTRE) * STEEP).tanh() - a) / (b - a)
+    };
+    let mut changed = 0;
+    for i in 0..data.len() {
+        let v = data[i];
+        if v < 100.0 {
+            continue;
+        }
+        let relief = top[i] - base[i];
+        let strength = smooth(280.0, 600.0, relief) * (1.0 - authored[i]);
+        if strength <= 0.0 {
+            continue;
+        }
+        let t = ((v - base[i]) / relief.max(1.0)).clamp(0.0, 1.0);
+        // (most of the rise in the wall, some left on the lower slopes; above the wall the
+        // crown keeps the model's own shape, so it comes to its peak, not a mesa's flat top)
+        let crown = 1.0 - smooth(CENTRE + 0.04, 1.0, t);
+        let remapped = t + (sigmoid(t) - t) * 0.8 * strength * crown;
+        let new = base[i] + remapped * relief;
+        // (never above the top it was measured against, nor below the low ground)
+        data[i] = new.clamp(base[i].min(v), top[i].max(v));
+        changed += 1;
+    }
+    changed
+}
+
 fn authored_mask(folder: &std::path::Path, data: &[f32], w: usize, h: usize) -> Vec<f32> {
     let Ok(bytes) = std::fs::read(folder.join("height_orig.r32")) else {
         return vec![0.0; w * h];
@@ -1391,10 +1583,9 @@ type Surface = [f32; 5];
 /// Only where nothing is planted (the trees stand on the height field), and fading to nothing
 /// at a chunk's edges, where neighbours at other levels of detail must meet.
 fn flutes(dem: &Dem, x: f32, z: f32, spacing: f32) -> Vec2 {
-    // (`FLUTES=1` turns them on. Off until they have been looked at in the game: the screen
-    // was locked when they were written, and every still came out black)
+    // (`FLUTES=0` turns them off)
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| super::env_or("FLUTES", 0u8) != 0) {
+    if !*ON.get_or_init(|| super::env_or("FLUTES", 1u8) != 0) {
         return Vec2::ZERO;
     }
     let slope = dem.slope(x, z);

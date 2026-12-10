@@ -369,7 +369,8 @@ fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<V
             let c = origin + (Vec2::new(ci as f32, cj as f32) + 0.5) * COARSE;
             let by_river = dem.rivers.nearest(c.x, c.y).is_some_and(|(d, _, half, _)| d - half < 60.0);
             let shore = dem.model(c.x, c.y) > -4.0 && dem.sand(c.x, c.y) > 0.02 && dem.inland_distance(c.x, c.y) < 70.0;
-            let on_summit = dem.summit(c.x, c.y) > 0.05;
+            // (the summits, and the open scrub of every crest and wall)
+            let on_summit = dem.summit(c.x, c.y) > 0.05 || dem.scrub(c.x, c.y) > 0.05;
             if !by_river && !shore && !on_summit {
                 continue;
             }
@@ -393,7 +394,7 @@ fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<V
                     let river = dem.rivers.nearest(x, z).map(|(d, level, half, _)| (d - half, level, half));
                     let edge = river.map_or(f32::MAX, |r| r.0);
                     let sand = if shore { dem.sand(x, z) } else { 0.0 };
-                    let summit = if on_summit { dem.summit(x, z) } else { 0.0 };
+                    let summit = if on_summit { dem.summit(x, z).max(dem.scrub(x, z)) } else { 0.0 };
                     if edge > 52.0 && sand < 0.05 && summit < 0.05 {
                         continue;
                     }
@@ -502,6 +503,18 @@ fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<V
                         continue;
                     }
                     let size = pieces[piece].size;
+                    // (the slope of the ground as drawn, not the model's: the crests' walls are
+                    // steeper than the model has them. A rock on a slope is sunk by it, or its
+                    // downhill side stood out from the face like a shelf; none on the steepest)
+                    let mut sunk = sunk;
+                    if matches!(class, Class::Boulder | Class::Rock) {
+                        let d = 1.5;
+                        let drawn = Vec2::new(dem.ground(x + d, z) - dem.ground(x - d, z), dem.ground(x, z + d) - dem.ground(x, z - d)).length() / (2.0 * d);
+                        if drawn > 1.2 {
+                            continue;
+                        }
+                        sunk += 0.45 * drawn;
+                    }
                     let scale = if height > 0.0 { height / size.y.max(0.01) } else { 0.8 + 0.5 * h(6) };
                     // Rocks lie as they fell: any heading, a little tilted, wider or flatter
                     let (tilt, squash) = match class {
