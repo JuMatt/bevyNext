@@ -383,6 +383,12 @@ fn treetop_near(dem: &tahiti::Dem, p: Vec2, reach: f32) -> Vec3 {
     best.1
 }
 
+/// Chapter 3's wind: from the bay towards the high ridge, the way the chapter goes (design
+/// section 4: in every chapter the wind blows towards its goal), across Rotui on the way.
+fn green_wind(bay: Vec2, ridge: Vec3) -> Vec2 {
+    (ridge.xz() - bay).normalize_or(Vec2::Y)
+}
+
 impl Places {
     fn find(dem: &tahiti::Dem) -> Self {
         let at = |lat: f64, lon: f64| dem.world_at(lat, lon);
@@ -392,9 +398,11 @@ impl Places {
         let pass_in = at(-17.4900, -149.8525);
         let bay = at(-17.5040, -149.8520);
         let rotui_top = peak_near(dem, at(-17.5075, -149.838), 900.0);
-        let wind_to = Vec2::new(-0.94, -0.34);
-        let face = rotui_top.xz() - wind_to * 650.0;
         let ridge = peak_near(dem, at(-17.553, -149.822), 1500.0);
+        // (chapter 3's wind blows from the bay to the high ridge, the chapter's way, and
+        // Rotui's windward face is the one it strikes)
+        let wind_to = green_wind(bay, ridge);
+        let face = rotui_top.xz() - wind_to * 650.0;
         let camp = beach_near(dem, at(-17.5165, -149.851), 1500.0);
         // Tahiti: a ledge on the west coast, steep and near the sea
         let coast = at(-17.605, -149.622);
@@ -1249,6 +1257,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
             // (the clear morning of the target picture: Tahiti green across the channel, not a
             // blue ghost; 110 km of haze hid nearly half of it at 35 km)
             c.j.sky = Sky { cover: 0.95, tower: true, visibility: 240_000.0, ..Sky::fair() };
+            c.j.env = airs::toward(green_wind(p.bay, p.ridge), 9.0);
             c.life.canoe.place(p.moorea_off, (p.pass_out - p.moorea_off).normalize());
             c.life.canoe.mode = CanoeMode::Hold;
             c.place = Some(Place::Perch(life::PERCH_MAST));
@@ -2135,6 +2144,11 @@ fn the_pass(c: &mut Ctx) {
             if c.first() {
                 c.flock(c.j.flock_goal);
                 c.j.dive = 1.0;
+                // (the wind down the long ridge to Tahiti Iti, a little across it from the
+                // north so that its northern flank gives lift: design section 4, the wind
+                // blows towards the chapter's goal)
+                let down = (p.iti_ridge[1].xz() - p.summit.xz()).normalize_or(Vec2::Y);
+                c.j.env = airs::toward(down * 0.75 + Vec2::Y * 0.5, 9.0);
             }
             c.go(p.iti_ridge[0], 900.0);
             if c.over(p.iti_ridge[0].xz(), 2500.0) {
@@ -2175,6 +2189,8 @@ fn the_pass(c: &mut Ctx) {
                 c.j.clock_to = 16.9;
                 c.life.canoe.sails = Sails::Full;
                 c.life.canoe.mode = CanoeMode::Follow;
+                // (now west along the cliffs to the pass: the wind turns with the way)
+                c.j.env = airs::toward(p.havae[0] - p.te_pari, 9.0);
             }
             // (a call from near them: they close up behind her and follow her line closely)
             if c.happened(LifeEvent::Called) && c.near(c.life.canoe.position(), 350.0) {
