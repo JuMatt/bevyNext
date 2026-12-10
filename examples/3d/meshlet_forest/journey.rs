@@ -3839,6 +3839,20 @@ struct Prompt;
 struct Title;
 #[derive(Component)]
 struct CreditLine;
+/// A faint shade in the bottom left corner behind the chapter's card, shown with it: the card
+/// stood in the sun's path on the sea and could hardly be read.
+#[derive(Component)]
+struct CardShade;
+
+fn card_shade(alpha: f32) -> BackgroundGradient {
+    let dark = |a: f32| Color::srgba(0.0, 0.012, 0.035, a * alpha);
+    BackgroundGradient(vec![bevy::ui::LinearGradient::new(bevy::ui::LinearGradient::TO_TOP_RIGHT, vec![
+        bevy::ui::ColorStop::new(dark(0.55), Val::Percent(0.0)),
+        bevy::ui::ColorStop::new(dark(0.3), Val::Percent(35.0)),
+        bevy::ui::ColorStop::new(dark(0.0), Val::Percent(75.0)),
+    ])
+    .into()])
+}
 
 /// The fade between chapters, the chapter's card (bottom left, four seconds), first-use prompts
 /// (bottom centre, three seconds) and the title. Nothing else is ever on the screen, unless an
@@ -3858,6 +3872,7 @@ fn interface(
     mut prompts: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<Prompt>, Without<Card>, Without<Title>)>,
     mut titles: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<Title>, Without<Card>, Without<Prompt>)>,
     mut credit_lines: Query<(&mut Text, &mut TextColor, &mut TextShadow), (With<CreditLine>, Without<Title>, Without<Card>, Without<Prompt>)>,
+    mut shades: Query<&mut BackgroundGradient, With<CardShade>>,
 ) {
     use super::interface::{fade, spaced, thin};
     const CARD_SECS: f32 = 4.0;
@@ -3868,6 +3883,7 @@ fn interface(
             .spawn((Hud, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }))
             .with_children(|h| {
                 h.spawn((Fade, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
+                h.spawn((CardShade, Node { position_type: PositionType::Absolute, left: Val::Px(0.0), bottom: Val::Px(0.0), width: Val::Percent(50.0), height: Val::Percent(34.0), ..default() }, card_shade(0.0)));
                 h.spawn((Card, Node { position_type: PositionType::Absolute, left: Val::Percent(5.0), bottom: Val::Percent(8.0), ..default() }, Text::new(""), thin(&font, 38.0), TextColor(Color::WHITE)));
                 h.spawn(Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), bottom: Val::Percent(8.0), justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
                     p.spawn((Prompt, Node { margin: UiRect::left(Val::Px(28.0 * 0.2)), ..default() }, Text::new(""), thin(&font, 28.0), TextColor(Color::WHITE)));
@@ -3893,10 +3909,21 @@ fn interface(
                     text.0 = words.clone();
                 }
                 *left = left.min(CARD_SECS);
-                fade(&mut colour, &mut shadow, ease(*left, CARD_SECS, 0.8) * 0.95);
+                let a = ease(*left, CARD_SECS, 0.8);
+                fade(&mut colour, &mut shadow, a * 0.95);
+                for mut shade in &mut shades {
+                    *shade = card_shade(a);
+                }
                 *left -= dt;
             }
-            None => fade(&mut colour, &mut shadow, 0.0),
+            None => {
+                fade(&mut colour, &mut shadow, 0.0);
+                for mut shade in &mut shades {
+                    if !shade.0.is_empty() {
+                        *shade = BackgroundGradient(Vec::new());
+                    }
+                }
+            }
         }
     }
     if j.card.as_ref().is_some_and(|c| c.1 <= 0.0) {
