@@ -477,13 +477,18 @@ impl Dem {
         // few metres high, risers between them, the same levels along the whole face
         let strata = if steep > 0.3 && free > 0.0 && keep(12.0) > 0.0 {
             let level = model / 13.0 + fbm(x / 400.0 - 2.0, z / 400.0 + 6.0, 2) * 1.5 + fbm(x / 130.0 + 5.0, z / 130.0 - 1.0, 2) * 1.2;
+            // (on the summits' cones level layers made rings, a stack of stone round each one:
+            // there they break off and fade, a few ledges here and there)
+            let summits = ((model - 1500.0) / 400.0).clamp(0.0, 1.0);
+            let kept = ((fbm(x / 60.0 - 9.0, z / 60.0 + 4.0, 2) - 0.1) / 0.15).clamp(0.0, 1.0);
+            let broken = 1.0 - summits * (1.0 - 0.5 * kept);
             let f = level - level.floor();
             // (a riser over the first third of each layer, a bench over the rest)
             let step = (f / 0.35).min(1.0);
             let step = step * step * (3.0 - 2.0 * step);
             // (only where the face is steep enough to show them: on a vegetated slope of 40
             // degrees they read as a contour map's lines)
-            (step - f) * 13.0 * 0.32 * ((slope - 0.9) / 0.7).clamp(0.0, 1.0) * free * keep(12.0)
+            (step - f) * 13.0 * 0.32 * ((slope - 0.9) / 0.7).clamp(0.0, 1.0) * free * keep(12.0) * broken
         } else {
             0.0
         };
@@ -527,7 +532,19 @@ impl Dem {
             // (on the highest summits only cut into, never raised: the summits keep their height)
             let shape = knife + ravines;
             let shape = if shape > 0.0 { shape * (1.0 - 0.85 * smooth(1750.0, 2150.0, model)) } else { shape };
-            (shape + crags) * free * clear
+            // Up close on the summits, rough rock: knobs, cracks and steps a few metres high
+            let rubble = if model > 1550.0 && keep(26.0) > 0.0 {
+                let ridged = |px: f32, pz: f32| {
+                    let r = 1.0 - (fbm(px, pz, 3) * 2.0).abs().min(1.0);
+                    r * r
+                };
+                ((ridged(x / 26.0 + 3.0, z / 26.0 - 5.0) - 0.45) * 7.0 * keep(26.0) + (ridged(x / 9.0 - 1.0, z / 9.0 + 2.0) - 0.45) * 2.2 * keep(9.0))
+                    * smooth(1550.0, 1900.0, model)
+                    * slope.min(1.0)
+            } else {
+                0.0
+            };
+            (shape + crags + rubble) * free * clear
         } else {
             0.0
         };

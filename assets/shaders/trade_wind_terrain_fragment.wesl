@@ -696,7 +696,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let stone = textureSample(gravel_albedo, mud_albedo_sampler, stone_uv).rgb;
         let stone_n = textureSample(gravel_normal, mud_albedo_sampler, stone_uv).rgb * 2.0 - 1.0;
         // (weathered basalt: a dark grey-brown, paler where lichen and weathering take it)
-        let rock = mix(vec3<f32>(0.075, 0.068, 0.06), stone * vec3<f32>(0.38, 0.38, 0.4), near_o)
+        let rock = mix(vec3<f32>(0.07, 0.062, 0.055), stone * vec3<f32>(0.27, 0.25, 0.23), near_o)
             * (0.75 + 0.5 * value_noise(pm / 3.3 + 5.0)) * mix(1.0, 1.35, smoothstep(0.6, 0.85, value_noise(pm / 7.0 + 2.0)));
         // The carpet is a mass of small crowns, as the forest is a mass of big ones: lit
         // tops, dark gaps, at two sizes, fading to their mean where they shrink below a
@@ -752,20 +752,24 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // as a contour map's lines)
         let near_w = 1.0 - smoothstep(0.5, 2.2, size);
         let mid_w = 1.0 - smoothstep(6.0, 20.0, size);
+        let bare_up_l = smoothstep(1500.0, 1900.0, h);
         let along = dot(pm, vec2<f32>(0.71, 0.71));
         let across = dot(pm, vec2<f32>(-0.71, 0.71));
         // (flows that thicken, thin and dip: no level line across a whole face)
         let waver = value_noise(pm / 55.0) * 7.0 + value_noise(pm / 140.0 + 3.0) * 16.0 + value_noise(pm / 8.0) * 1.1;
         // (flows of uneven thickness: no two layers alike)
-        let layer = (h + waver) / 6.5 + value_noise(vec2<f32>(h / 21.0, 1.7)) * 1.8;
+        let layer = (h + waver) / 6.5 + value_noise(vec2<f32>(h / 21.0, 1.7)) * 1.8
+            // (on the summits' cones, broken and slanting: level all round, they made rings)
+            + bare_up_l * (value_noise(pm / 23.0 + 8.0) * 2.5 + dot(pm, vec2<f32>(0.03, 0.017)));
         let tone = hash2(vec2<f32>(floor(layer), 3.0)).x;
         let f = fract(layer);
         let seam = smoothstep(0.0, 0.14, f) * (1.0 - smoothstep(0.86, 1.0, f));
         let joints = value_noise(vec2<f32>(along / 1.3, h / 30.0)) * 0.5 + value_noise(vec2<f32>(across / 1.3, h / 30.0)) * 0.5;
         let grain = value_noise(pm / 0.9 + h) * 0.5 + 0.5 * value_noise(vec2<f32>(along, h) / 3.5);
+        let layered = near_w * (1.0 - 0.8 * bare_up_l);
         var rock = vec3<f32>(0.062, 0.055, 0.05)
-            * mix(0.9, 0.7 + 0.5 * tone, near_w)
-            * mix(0.9, 0.62 + 0.38 * seam, near_w)
+            * mix(0.9, 0.7 + 0.5 * tone, layered)
+            * mix(0.9, 0.62 + 0.38 * seam, layered)
             * mix(1.0, 0.75 + 0.5 * joints, near_w)
             * mix(1.0, 0.8 + 0.4 * grain, near_w);
         // Wet streaks down the fall line, dark, where water seeps
@@ -778,7 +782,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // (high up, on the summits, more of it bare: thin soil, wind, frost-free but cloud-
         // soaked rock that sheds its moss in falls)
         let bare_up = smoothstep(1500.0, 2100.0, h);
-        let green = saturate(smoothstep(0.38, 0.6, patches + (0.8 - face) * 1.4 - 0.6 * bare_up) + ledge * mix(0.7, 0.35, bare_up) + seep * 0.3);
+        let green = saturate(smoothstep(0.38, 0.6, patches + (0.8 - face) * 1.4 - 0.45 * bare_up) + ledge * mix(0.7, 0.35, bare_up) + seep * 0.3);
         let fern = vec3<f32>(0.03, 0.062, 0.018) * (0.7 + 0.6 * value_noise(pm / 2.3)) * mix(1.0, 0.75 + 0.5 * grain, near_w);
         let face_colour = mix(rock, fern, green);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, face_colour, cliff), 1.0);
@@ -786,7 +790,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.2), cliff);
         // Each layer's face leans out a little under its ledge: a tilt in the normal (on the
         // bare rock only: over the ferns the layers' seams drew a net over every green slope)
-        let bare = near_w * cliff * (1.0 - green);
+        // (and not on the summits' cones, where level layers ringed each one like a beehive)
+        let bare = near_w * cliff * (1.0 - green) * (1.0 - 0.85 * bare_up_l);
         pbr_input.N = normalize(pbr_input.N + vec3<f32>(0.0, (0.5 - f) * 0.25 * bare, 0.0));
         pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, 0.6 + 0.4 * seam, bare));
     }
