@@ -397,49 +397,120 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   (each model's coarse voxel levels taken sooner, or fewer, larger leaves in the models), the
   shadow views' casters cut to the near trees, and the base's 12 ms found.
 
-What remains, most important first (as of 10 December 2026; nothing here has been played by
-hand, and the user judges the look):
-1. The cumulus: the Sea of Thieves finish (above); grain in their shade (no temporal
-   accumulation in this pipeline: MetalFX is spatial).
-2. The sea near the eye: big steep chop in fresh wind; foam that disperses softly. Far
-   whitecaps: check the 9x/81x pattern change in play (bevy_fft).
-3. The sea of cloud: a darker blue sky above it; near puffs that read as dimples with the sun
-   ahead; wisps round the summits not seen in the judged view.
-4. The ledge's first frame (above). The mountains: the silhouettes are still the 30 m model's
-   broad cones under the made-up crags (Tahiti's real walls are sheerer and its ridges
-   thinner); the scrub's thickets still read as dark dots from a few hundred metres.
-5. The nest tree up close (flat faceted leaves); the flock settling at the last roost never
-   caught in a still; the perches on spar, prow and log and the take-off from each unchecked.
-6. Everything heard: synthesised, measured, never listened to (the score has every layer the
-   design names: surf, theme, lift tone, cloud, drum pulse, strings, call, flock voices,
-   silence).
-7. The user must play it: the swell's numbers, the surf chain, the flight's feel, every input
-   path of the interface.
-8. The reef's surf, begun (the user, 10 December, with a photograph over Punaauia's lagoon: "a
+What remains, most important first (as of 10 December 2026, evening, when the user paused the
+work; nothing here has been played by hand, and the user judges the look against photographs:
+"it has to look as a photo, from afar as from up close"; build it good up close first, and
+carry that out to the distance):
+
+1. **The forest's frame time** (budget: 720p under about 33 ms on an M2 Pro). A view 35 m over
+   the west coast's forest (`GAME=0 VIEW_X=-20500 VIEW_Z=-19000 VIEW_HEIGHT=35 VIEW_YAW=110
+   FLY_PITCH=-12 SUN_PITCH=50 SUN_YAW=200`) takes about 62 ms; the GPU trace (above, "The
+   forest view's frame, from the GPU itself") shows the meshlets' rasterisation is the frame.
+   What to do, in order:
+   - Find what rasterises some 12 ms a frame with no tree and no shadow drawn: trace the base
+     (`TREE_RADIUS=50 SHADOWS=0`) with the grass and props off (`GRASS=0 PROPS=0`), then with
+     `TERRAIN=mesh`. The last attempt recorded almost nothing (211 GPU rows: the game had not
+     drawn); redo it, 20 s, and delete the trace and its export at once (the disk was full).
+   - The trees' leaves: 1.4 to 2.4 million leaf triangles a model, cut into geometry, which
+     simplify no further (`PIXEL_ERROR` 3 costs as much as 4). Take each model's coarse voxel
+     levels sooner (the meshlet bake's `VOXEL_*` constants in
+     `crates/bevy_pbr/src/meshlet/from_mesh.rs`), or remake the models with fewer, larger
+     leaves (decimate in Blender, `docs/trade_wind/props_kit.py` has a `max_tris`).
+   - The shadows: about 12 ms whatever casts them (cascades, map size, distance, update rate
+     change little; 512 maps save 4 ms). Find whether it is the meshlet shadow views' fixed
+     passes or the shading's sampling (trace with shadows on and off); cast from the near
+     trees only, the HLOD canopies and the bake for the rest.
+   - Then re-measure every judged view on a rested machine (the same view measured 31.7 and
+     39 ms twenty minutes apart after a long run of tests).
+2. **The forest near to far, pristine** (the user: "use the voxel tech we developed for far
+   away, make sure it's all pristine transition from up close to far away"). The island now
+   draws trees' models within `HLOD_FROM` (450 m), one voxel canopy per 64 m cell from there
+   to `TREE_RADIUS` (2.2 km), the terrain's canopy beyond. Still to do:
+   - the line where trees hand over to canopies (darker models, lighter lumps; match colour and
+     height, and break the line: hand over cell by cell at a distance jittered per cell);
+   - the canopies' lumps stand in rows (the planting grid): jitter the crowns' centres, vary
+     their radii, mix two voxel sizes;
+   - "green bulbs fading into trees" as the bird nears the canopy: the terrain's lower canopy
+     (`UNDER`, `UNDER_CANOPY_FADE` 60 to 150 m in `trade_wind_terrain.wesl`) sinking under the
+     real trees; hide it behind the trees or sink it where no crown shows it;
+   - the canopies cast no shadow and take no wind; the far canopy's colours and crown pattern
+     should come from the tree kit itself (one source of truth for near and far).
+3. **The tree kit: five species, three variants each** (the user's figure, "for a start").
+   Now: four canopy models (Poly Haven's island trees 01 to 03, its jacaranda standing for
+   the valleys' feathery Albizia "falcata") and its small tree as the understory, plus the
+   procedural coconut palms (`docs/trade_wind/island_tree.py` converts Poly Haven trees). To
+   reach 5 x 3: three variants of each (in Blender: lattice or bend deformations, crown
+   pruning, different heights, so each reads as its own tree, not a rescale), and the
+   species that make a Tahitian forest read as one, in no CC0 library searched (Poly Haven,
+   ambientCG): tree ferns first, then bananas, pandanus, banyans, mape (Tahitian chestnut)
+   with buttress roots, breadfruit, purau. Built in Blender (`blender --python`, as
+   `props_kit.py` runs), with photographed bark and leaf maps (`leaf_atlas.py`,
+   `photo_leaf_atlas.py`). Keep each model's triangle count down (item 1). Then the planting:
+   species by habitat (palms and purau on the coast, mape and banyans in the valleys, tree
+   ferns and the cloud forest up high, bananas in wet gullies).
+4. **A jungle to walk through, up close**: layers under the canopy (understory shrubs,
+   ferns, monstera and broadleaf plants, vines and lianas, fallen trunks, mossy rocks, root
+   clusters: Poly Haven has `shrub_01` to `04`, `fern_02`, `anthurium`, `calathea`,
+   `weed_plant_02`, `root_cluster_01/02`, `dead_tree_trunk`), varied by place (wet gullies,
+   dry ridges, valley floors); the ground in photographed PBR with relief (parallax on the
+   leaf litter exists; add it to the moss and rock layers, `mountain_colour`'s height).
+5. **The mountains** (against the user's photographs of Teahupo'o, Mouaputa and Mouaroa):
+   - within 20 m the high ground is moss and a few thin fern props: a shrub and rosette kit
+     (Freycinetia, Metrosideros, uluhe fern) is wanted;
+   - the finest of the erosion's gullies still read a little as scales (`Dem::erosion`,
+     depths 95, 46, 17, 6, 2.2 m); the forest's crowns are read from above, so on slopes of 45
+     to 65 degrees they streak down the fall line (read them biplanar, as the moss is);
+   - the walls (`raise_walls`) are off by default (`WALLS=1`): mesas looked "horrendous" at
+     Teahupo'o; Tohivea and Mouaroa do have walls, so they may want them back locally, with
+     a crown that comes to a point;
+   - the walls' and crests' plant mat is still a little bright from afar; compare with the
+     photographs at midday and at sunset.
+6. **The water**:
+   - the reef's surf (item 8 of the earlier list, kept below as it was written): lines of
+     small breaking waves along the reef, not yet the photograph's broad white band; not seen
+     up close, in chapter 6's sets, or over Punaauia; the bird skimming the breakers untried;
+   - from 9 km up a regular grid of faint white dots lies on the open sea (a repeating
+     whitecap texture); not traced;
+   - Tetiaroa's lagoon carries the lagoons' 35 % of the ocean's waves and whitecaps: maybe too
+     rough for an atoll;
+   - the sea near the eye: big steep chop in fresh wind, foam that disperses softly; the far
+     whitecaps' 9x/81x pattern checked in play.
+7. **The sky**: the cumulus' Sea of Thieves finish and the grain in their shade; the sea of
+   cloud's sky (darker blue above), its near puffs reading as dimples with the sun ahead, its
+   wisps; a thin bright line crosses the mountains exactly at the eye's height (the cloud
+   layer seen edge on).
+8. **Light**: a path-traced bake for free flight's two fixed hours (sunset, midday) was
+   proposed and put on hold by the user (the fast bake is a 30 m sun and sky visibility with
+   one bounce, 3 s; an offline multi-bounce bake with the sky's colour, at 10 m on the high
+   ground, cached per hour on disk, keyed on the terrain). The menu's TIME OF DAY and the
+   swap of bakes were seen in stills only; check the light at sunset everywhere ("if you
+   use baking light in some place it has to be accurate").
+9. **From before**: the ledge's first frame; the nest tree up close (flat faceted leaves); the
+   flock settling at the last roost; the perches on spar, prow and log and the take-off from
+   each; everything heard (synthesised, never listened to); the user must play it (the swell,
+   the surf chain, the flight's feel, every input path of the interface).
+10. **Housekeeping**: the disk was full on 10 December (2 GB of the scratchpad's traces and
+   downloads and Xcode's DerivedData were deleted; the rest of the volume is the user's own,
+   the user to choose what goes). Kept on purpose: `target` (a full rebuild otherwise),
+   `assets/trade_wind/islands_before_north_sea` (the map before its 2 km of northern sea,
+   427 MB: delete once the new map is judged good). Test runs no longer write the player's
+   save (`journey::save`); `assets/trade_wind/cache/journey.save` was reset to `0 0 0`.
+   `../bevy_fft` is committed (0b52e3e, branch `trade-wind`, not pushed); ask before any
+   later commit there. Nothing is pushed anywhere.
+
+The earlier list's item on the reef, as it was written:
+- The reef's surf, begun (the user, 10 December, with a photograph over Punaauia's lagoon: "a
    2D low-res white plane"): small waves of the swell now rise over the reef's last 200 m,
    steepen at their front, spill at the crest in sections and roll in as whitewater that
    fades, in the FFT water's own geometry and foam (`water_reef_wave`, `water_reef_foam` in
    `bevy_fft`'s `surface.wesl`; the reef's offset and exposure in the calm
    map's blue and alpha, `tahiti::reef_surf`; the same height on the CPU,
    `journey_air::reef_wave`; `REEF_WAVES=amplitude`; the overlay's flat foam only past
-   2.5 km). Seen at Teahupo'o from the free-flight start: lines of surf breaking along the
-   reef either side of the pass. Not yet the photograph's broad white band; not yet seen
-   close by, in chapter 6's sets, or from the air over Punaauia; the bird's skimming over the
-   breakers not tried.
-   QA after all of it (10 December): the whole journey on the autopilot, chapters 0 to 7 and
-   free flight, no error; the summit perch found (2,268 m); Lake Vaihiria at 472 m with its
-   fan; Teahupo'o's beach, palms dry; a river up the Papenoo between walls; the chapter 3 and
-   5 views. The walls give taller falls (the tallest now 610 m from 1,694 m, the next 282 and
-   188 m; 300 falls in all where 497). The bare scars on the sheerest faces were flat pale
-   patches: now the photographed dark rock, rarer. Still: the forest's crowns are read from
-   above, so on slopes of 45 to 65 degrees they streak down the fall line.
-   The walls are now fluted in light and shade (ribs 46 and 17 m apart, wavy) where the mesh
-   cannot hold them: from a couple of kilometres they were flat planes of green. Still a
-   little bright.
-9. From very high over open sea (9 km) a regular grid of faint white dots lies on the water:
-   a texture repeating (the FFT foam's or the overlay's whitecaps); not traced yet.
-10. Tetiaroa's lagoon carries the lagoons' 35 % of the ocean's waves and whitecaps: maybe too
-   rough for an atoll's lagoon.
+   2.5 km). Seen at Teahupo'o from the free-flight start.
+   QA after the mountains' work (10 December): the whole journey on the autopilot, chapters 0
+   to 7 and free flight, no error; the summit perch found (2,268 m); Lake Vaihiria at 472 m
+   with its fan; Teahupo'o's beach, palms dry; a river up the Papenoo; the chapter 3 and 5
+   views (with the walls then on: 300 falls where 497, the tallest 610 m).
 
 ## Handover: what remains, as of 8 December 2026, 17:00 (for whoever takes this on)
 
