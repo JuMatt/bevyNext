@@ -187,6 +187,31 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   a fish. One was wrong and is fixed: flapping climbed 1.6 m/s net (the glide's sink paid on
   top), not the design's 3 (75 m a bar of stamina). The wind's streaks in the air are fainter
   unasked (they read as scratches on the lens).
+- **The mountains by height, steepness and exposure** (the user's ask: no full-grown trees on
+  the tops, rock and cliffs where they belong, the real Tahiti look). In `tahiti.rs`:
+  `stature_at` (the forest's height by zone height: full below 380 m, about three quarters at
+  800, a third at 1,250, a few metres of dwarf cloud forest near the tree line, none above
+  it), `Dem::zone_height` (the height plus up to 260 m on exposed crests, less in hollows,
+  ragged), `TREE_LINE` 1,800 m, `Dem::summit` (the share above it), `Dem::canopy_height`
+  (cover times stature times 24 m: the drawn canopy, the shadow bake and the bird's collision
+  all use it). No trees on the sheerest faces: from 66 degrees in the lowlands, 52 high up.
+  The streamed trees shrink with stature; above the tree line the saplings stand as knee- to
+  head-high thickets near the eye; summit boulders fewer and none on steep faces. The terrain
+  shader has the same `stature` (a full canopy up high is a lower one), smaller and mossier
+  crowns in the cloud forest, a carpet above the trees (dark shrub, uluhe fern in sweeps,
+  olive sedge on the highest tops, small crowns and their gaps), basalt outcrops by
+  steepness and height, and on the high faces the lava layers bare from 45 degrees (their
+  seams only on bare rock: over ferns they drew a net). The relief: knife-edge crests (ground
+  above its surroundings raised up to 35 m), ravines fluting the slopes above 650 m (360 and
+  130 m apart, up to 85 and 24 m), saw-toothed crags on the summits, cut in only on the
+  highest so they keep their height (the model's radar holes at the summits were filled as
+  smooth domes). The chapter 5 summit is found on the model first (`peak_near`), so a made-up
+  tooth on Aorai cannot take it. Seen: Orohena and Aorai from 250 m to 2.5 km, the sea of
+  cloud's view, Moorea's Tohivea and the chapter 3 ridge; frame times unchanged.
+- **Palms with their roots in the sea**: the drawn shoreline wanders some 20 m about the
+  model's, so a palm 12 m inland by the model could stand in the water. Every trunk now needs
+  the drawn ground 1.2 m up at its foot (0.8 for other trees) and most of that 1.5 m around
+  (`dry_foot`). Seen on four beaches (Teahupo'o, Punaauia, Tautira, Moorea).
 
 What remains, most important first (as of 10 December 2026; nothing here has been played by
 hand, and the user judges the look):
@@ -196,8 +221,9 @@ hand, and the user judges the look):
    whitecaps: check the 9x/81x pattern change in play (bevy_fft, uncommitted).
 3. The sea of cloud: a darker blue sky above it; near puffs that read as dimples with the sun
    ahead; wisps round the summits not seen in the judged view.
-4. The ledge's first frame (above). The summit's ground up close: a smooth dome with a dotted
-   canopy pattern.
+4. The ledge's first frame (above). The mountains: the silhouettes are still the 30 m model's
+   broad cones under the made-up crags (Tahiti's real walls are sheerer and its ridges
+   thinner); the scrub's thickets still read as dark dots from a few hundred metres.
 5. The nest tree up close (flat faceted leaves); the flock settling at the last roost never
    caught in a still; the perches on spar, prow and log and the take-off from each unchecked.
 6. Everything heard: synthesised, measured, never listened to (the score has every layer the
