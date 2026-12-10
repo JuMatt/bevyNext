@@ -311,14 +311,20 @@ hand, and the user judges the look):
    silence).
 7. The user must play it: the swell's numbers, the surf chain, the flight's feel, every input
    path of the interface.
-8. The reef's surf (the user, 10 December, with a photograph over Punaauia's lagoon: "a 2D
-   low-res white plane"): small waves rising where the reef shoals and breaking on it, foam
-   with body; the reef flat behind the crest a band of coral, rock and pieces of reef some
-   100 m wide. Where it is drawn now: the overlay's lip and rolling whitewater
-   (`trade_wind_ocean.wesl`, flat, unlit, on the 30 m reef distance), nothing in the FFT
-   water's geometry. The plan: the reef's distance in the calm map's spare channels, a
-   breaker train in `bevy_fft`'s surface (height, slopes, and its foam fed to the water's
-   own foam, lit and with relief), the same height on the CPU (`Swell::height_at`).
+8. The reef's surf, begun (the user, 10 December, with a photograph over Punaauia's lagoon: "a
+   2D low-res white plane"): small waves of the swell now rise over the reef's last 200 m,
+   steepen at their front, spill at the crest in sections and roll in as whitewater that
+   fades, in the FFT water's own geometry and foam (`water_reef_wave`, `water_reef_foam` in
+   `bevy_fft`'s `surface.wesl`, uncommitted there; the reef's offset and exposure in the calm
+   map's blue and alpha, `tahiti::reef_surf`; the same height on the CPU,
+   `journey_air::reef_wave`; `REEF_WAVES=amplitude`; the overlay's flat foam only past
+   2.5 km). Seen at Teahupo'o from the free-flight start: lines of surf breaking along the
+   reef either side of the pass. Not yet the photograph's broad white band; not yet seen
+   close by, in chapter 6's sets, or from the air over Punaauia; the bird's skimming over the
+   breakers not tried.
+   The walls are now fluted in light and shade (ribs 46 and 17 m apart, wavy) where the mesh
+   cannot hold them: from a couple of kilometres they were flat planes of green. Still a
+   little bright.
 9. From very high over open sea (9 km) a regular grid of faint white dots lies on the water:
    a texture repeating (the FFT foam's or the overlay's whitecaps); not traced yet.
 10. Tetiaroa's lagoon carries the lagoons' 35 % of the ocean's waves and whitecaps: maybe too
