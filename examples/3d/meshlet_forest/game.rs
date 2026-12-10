@@ -376,6 +376,9 @@ impl<'a> Land<'a> {
     fn forest_cover(&self, x: f32, z: f32) -> f32 {
         self.dem.forest_cover(x + self.o.x, z + self.o.y)
     }
+    fn canopy_height(&self, x: f32, z: f32) -> f32 {
+        self.dem.canopy_height(x + self.o.x, z + self.o.y)
+    }
 }
 
 /// Moves what the game holds in render coordinates when the origin moves.
@@ -1035,7 +1038,7 @@ fn track_along(dem: &tahiti::Dem, name: &str, path: &[Vec2], clearance: f32, kee
             (along[lo] + along[i] * 2.0 + along[hi]) / 4.0
         })
         .collect();
-    let surface = |p: Vec2| dem.ground(p.x, p.y).max(0.0) + 24.0 * dem.forest_cover(p.x, p.y) * 0.85;
+    let surface = |p: Vec2| dem.ground(p.x, p.y).max(0.0) + dem.canopy_height(p.x, p.y) * 0.85;
     let mut heights: Vec<f32> = smooth.iter().map(|p| surface(*p) + clearance).collect();
     for _ in 0..3 {
         for i in 0..smooth.len().saturating_sub(1) {
@@ -2157,7 +2160,7 @@ fn fly(
         // (over the sea, the swell under the bird is the surface)
         let here = origin.map(t.translation).xz();
         let sea = if ground < 0.0 { swell.height_at(dem.as_deref(), here) } else { 0.0 };
-        let surface = ground.max(0.0) + sea + 24.0 * island.forest_cover(x, z) * 0.85 + margin;
+        let surface = ground.max(0.0) + sea + island.canopy_height(x, z) * 0.85 + margin;
         air.above = t.translation.y - (surface - margin);
         air.at_sea = ground < -1.0;
         if journey {
@@ -2584,7 +2587,7 @@ fn autopilot(
     let level = t.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
     // (`fly` has moved the bird already: only the height and the speed are taken over)
     let ahead = t.translation + level * speed * 0.5;
-    let over = |p: Vec3| land.ground(p.x, p.z).max(0.0) + 24.0 * land.forest_cover(p.x, p.z);
+    let over = |p: Vec3| land.ground(p.x, p.z).max(0.0) + land.canopy_height(p.x, p.z);
     let wanted = over(t.translation).max(over(ahead)) + height;
     t.translation.y += (wanted - t.translation.y) * (1.0 - (-3.0 * dt).exp());
     t.look_to(level, Vec3::Y);

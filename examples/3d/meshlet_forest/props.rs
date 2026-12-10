@@ -464,7 +464,9 @@ fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<V
                         let clump = 0.4 + 1.2 * smoothstep(0.35, 0.7, noise(x, z, 9.0, 5));
                         match tier {
                             0 => {
-                                if chance < 0.05 * summit * clump * area {
+                                // (fewer than at first: over the carpet, each a dark dot)
+                                // (and none on the steep faces, where nothing would lie)
+                                if chance < 0.02 * summit * clump * clump * area && dem.slope(x, z) < 0.8 {
                                     choice = Some((pick(&boulders, h(4)), 0.5 + 2.6 * h(5) * h(5) * h(5), 0.3));
                                 }
                             }

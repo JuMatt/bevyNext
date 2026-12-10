@@ -52,6 +52,22 @@ const SHADOW_LOD: usize = 1;
 const SHADOW_LOD_ENABLED: bool = false;
 /// Height of the forest canopy drawn as terrain bumps, in metres.
 const CANOPY_HEIGHT: f32 = 24.0;
+/// Below this height (m) the forest grows to its full stature everywhere.
+const STATURE_FROM: f32 = 380.0;
+/// The tree line, as a zone height (see [`Dem::zone_height`]), in metres.
+const TREE_LINE: f32 = 1800.0;
+
+/// How tall the forest grows at zone height `h` metres, 0 to 1 of the lowland canopy's 24 m:
+/// full in the lowlands, some three quarters at 800 m (montane forest), a third at 1,250 m
+/// (cloud forest), a few metres of dwarf trees near the tree line, none above it. The terrain
+/// shader has the same (`stature`).
+pub fn stature_at(h: f32) -> f32 {
+    let smooth = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    (1.0 - 0.78 * smooth(STATURE_FROM, 1600.0, h)) * (1.0 - smooth(TREE_LINE - 150.0, TREE_LINE + 80.0, h))
+}
 /// Coarsest level whose canopy bumps follow single crowns.
 const CROWN_DETAIL_LOD: usize = 2;
 
@@ -460,16 +476,62 @@ impl Dem {
         // Cliffs are stacks of lava flows: on steep ground the layers stand out as benches a
         // few metres high, risers between them, the same levels along the whole face
         let strata = if steep > 0.3 && free > 0.0 && keep(12.0) > 0.0 {
-            let level = model / 13.0 + fbm(x / 400.0 - 2.0, z / 400.0 + 6.0, 2) * 1.5;
+            let level = model / 13.0 + fbm(x / 400.0 - 2.0, z / 400.0 + 6.0, 2) * 1.5 + fbm(x / 130.0 + 5.0, z / 130.0 - 1.0, 2) * 1.2;
             let f = level - level.floor();
             // (a riser over the first third of each layer, a bench over the rest)
             let step = (f / 0.35).min(1.0);
             let step = step * step * (3.0 - 2.0 * step);
-            (step - f) * 13.0 * 0.32 * ((steep - 0.3) / 0.5).clamp(0.0, 1.0) * free * keep(12.0)
+            // (only where the face is steep enough to show them: on a vegetated slope of 40
+            // degrees they read as a contour map's lines)
+            (step - f) * 13.0 * 0.32 * ((slope - 0.9) / 0.7).clamp(0.0, 1.0) * free * keep(12.0)
         } else {
             0.0
         };
-        let detail = (rough + fine + gullies + crest + strata) * beach * (0.25 + 0.75 * clear);
+        // The high massif as the 30 m model cannot hold it, nor the radar it came from (its
+        // steepest summits were holes in the survey, filled smooth: domes): every crest drawn
+        // up into a knife edge (the ground standing above its surroundings raised, up to 35 m,
+        // so its flanks steepen into it), and the slopes fluted by ravines a few hundred
+        // metres apart and tens deep, spurs between them, as Tahiti's and Moorea's high
+        // cones are on photographs
+        let massif = if model > 650.0 && free > 0.0 {
+            let smooth = |a: f32, b: f32, v: f32| {
+                let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            };
+            let knife = smooth(650.0, 1100.0, model) * (model - around).clamp(0.0, 35.0) * keep(150.0);
+            let ravines = if steep > 0.0 {
+                let downhill = self.downhill(x, z);
+                // (up high cut in only, so the peaks between them keep their height)
+                let offset = 0.45 - 0.3 * smooth(1100.0, 1600.0, model);
+                ((gully(x, z, downhill, 360.0, 71) + offset) * 85.0 * keep(360.0) + (gully(x, z, downhill, 130.0, 83) + offset) * 24.0 * keep(130.0))
+                    * smooth(650.0, 1150.0, model)
+                    * steep
+            } else {
+                0.0
+            };
+            // On the summits, crags: ridged noise (sharp creases where plain noise is round),
+            // fins and teeth of rock tens of metres high, and the notches between them
+            let crags = if model > 1350.0 {
+                let ridged = |px: f32, pz: f32| {
+                    let r = 1.0 - (fbm(px, pz, 3) * 2.4).abs().min(1.0);
+                    r * r * r
+                };
+                // (on the highest summits the same creases as teeth with notches cut between
+                // them, so the summits keep their height and come to a saw-toothed crest)
+                let level = 0.3 + 0.7 * smooth(1450.0, 2000.0, model);
+                ((ridged(x / 230.0 - 4.0, z / 230.0 + 11.0) - level) * 60.0 * keep(230.0) + (ridged(x / 85.0 + 7.0, z / 85.0 - 2.0) - level) * 22.0 * keep(85.0))
+                    * smooth(1350.0, 1750.0, model)
+            } else {
+                0.0
+            };
+            // (on the highest summits only cut into, never raised: the summits keep their height)
+            let shape = knife + ravines;
+            let shape = if shape > 0.0 { shape * (1.0 - 0.85 * smooth(1750.0, 2150.0, model)) } else { shape };
+            (shape + crags) * free * clear
+        } else {
+            0.0
+        };
+        let detail = (rough + fine + gullies + crest + strata) * beach * (0.25 + 0.75 * clear) + massif;
         // What 30 m cells cannot hold, down to a metre: hummocks, hollows and roots on land;
         // on the beach a berm where the waves stop, scalloped into cusps, and low dunes behind
         let hummocks = (fbm(x / 6.5 + 5.0, z / 6.5 - 3.0, 3) * 0.28 + fbm(x / 2.1, z / 2.1, 2) * 0.07)
@@ -631,14 +693,60 @@ impl Dem {
         // (Tahiti's coastal plain is wooded, gardens and palms, to within a few tens of metres of
         // the beach: a 400 m ramp left it open grass, which the low sun lit tan, a pale glow
         // along every distant coast)
+        let model = self.model(x, z);
         let inland = smooth(30.0, 160.0, self.inland_distance(x, z));
         let slope = self.slope(x, z);
-        // Tahiti's cliffs are green nearly to the top: only the sheerest faces go bare
-        let cliffs = 1.0 - smooth(2.2, 3.6, slope);
+        // Trees hold on steep ground, Tahiti's valley walls are forest to the crest, but not
+        // on the sheerest faces, and less the higher they stand (thin soil, wind, cloud): from
+        // about 66 degrees in the lowlands, from 52 on the high walls, where ferns and moss
+        // over the basalt's layers take over (the terrain shader's cliffs)
+        let sheer = 2.2 - 0.9 * smooth(300.0, 1300.0, model);
+        let cliffs = 1.0 - smooth(sheer, sheer + 1.1, slope);
         let clearings = smooth(-0.3, -0.1, fbm(x / 700.0 + 2.0, z / 700.0 + 9.0, 3) + 0.25 - 0.35 * (1.0 - inland));
-        // No forest in river beds or lakes; none on the high crests (see `summit`); none on the
-        // story's bare rock
-        (inland * cliffs * clearings * self.rivers.clearance(x, z) * (1.0 - self.summit(x, z)) * self.glade(x, z) * self.bare(x, z)).clamp(0.0, 1.0)
+        // No forest in river beds or lakes; none above the tree line (see `zone_height`); none
+        // on the story's bare rock
+        let tree_line = if model > 900.0 { 1.0 - self.summit(x, z) } else { 1.0 };
+        (inland * cliffs * clearings * self.rivers.clearance(x, z) * tree_line * self.glade(x, z) * self.bare(x, z)).clamp(0.0, 1.0)
+    }
+
+    /// The forest's height here, in metres: the canopy's (24 m) times its cover times its
+    /// stature (lower and lower up the mountain, see [`stature_at`]). What the terrain draws
+    /// over the ground, and what the bird meets flying over the trees.
+    pub fn canopy_height(&self, x: f32, z: f32) -> f32 {
+        let cover = self.forest_cover(x, z);
+        if cover <= 0.0 {
+            return 0.0;
+        }
+        CANOPY_HEIGHT * cover * self.stature(x, z)
+    }
+
+    /// How tall the forest grows here, 0 to 1 of the lowland canopy (see [`stature_at`]).
+    pub fn stature(&self, x: f32, z: f32) -> f32 {
+        let model = self.model(x, z);
+        if model < STATURE_FROM {
+            return 1.0;
+        }
+        stature_at(self.zone_height(x, z))
+    }
+
+    /// The height the vegetation's zones follow at `x`, `z`, in metres: the ground's own, made
+    /// higher on exposed crests and spurs (wind and cloud: on Tahiti and Moorea the ridges are
+    /// scrub and moss hundreds of metres below the forest in the ravines beside them) and
+    /// lower in sheltered hollows, with a ragged edge (tongues of forest up the gullies).
+    pub fn zone_height(&self, x: f32, z: f32) -> f32 {
+        let model = self.model(x, z);
+        if model < STATURE_FROM {
+            return model;
+        }
+        let smooth = |a: f32, b: f32, v: f32| {
+            let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let ring = 75.0;
+        let around = (self.model(x + ring, z) + self.model(x - ring, z) + self.model(x, z + ring) + self.model(x, z - ring)) * 0.25;
+        let relief = ((model - around) / 35.0).clamp(-1.0, 1.0);
+        let ragged = fbm(x / 110.0 + 8.0, z / 110.0 - 3.0, 3) + 0.5 * fbm(x / 31.0 - 2.0, z / 31.0 + 6.0, 2);
+        model + relief.max(0.0) * 260.0 * smooth(450.0, 950.0, model) + relief.min(0.0) * 160.0 + ragged * 220.0
     }
 
     /// 0 on the story's bare rock ([`BARE`]), 1 elsewhere, ragged at its edge.
@@ -668,25 +776,23 @@ impl Dem {
         open
     }
 
-    /// How much `x`, `z` is a high crest above the tree line, 0 to 1: the knife ridges and
-    /// summits, where the forest gives way to moss, ferns and bare basalt in the wind and the
-    /// cloud (on Tahiti and Moorea the peaks' teeth are rock, their flanks scrub). Ground that
-    /// stands above its surroundings, from some 600 m up; all of it above 1900 m.
+    /// How much `x`, `z` lies above the tree line, 0 to 1: the knife ridges and summits,
+    /// where the cloud forest's last dwarf trees give way to scrub, ferns, moss and bare
+    /// basalt in the wind and the cloud. Tahiti's tree line by height: tall lowland forest
+    /// to some 500 m, montane forest lower and lower above, then the cloud forest of dwarf
+    /// mossy trees (Metrosideros, Weinmannia, tree ferns) from about 1,000 m, and on the
+    /// summits from about 1,800 m (Aorai, Orohena) a subalpine scrub over rock. The crests
+    /// reach it lower (see [`Dem::zone_height`]).
     pub fn summit(&self, x: f32, z: f32) -> f32 {
         let model = self.model(x, z);
-        if model < 550.0 {
+        if model < 900.0 {
             return 0.0;
         }
         let smooth = |a: f32, b: f32, v: f32| {
             let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         };
-        let ring = 75.0;
-        let around = (self.model(x + ring, z) + self.model(x - ring, z) + self.model(x, z + ring) + self.model(x, z - ring)) * 0.25;
-        // (ragged: tongues of scrub run up the crest, bare rock down the spurs)
-        let ragged = 0.2 * fbm(x / 45.0 + 8.0, z / 45.0 - 3.0, 3);
-        let crest = smooth(0.12, 0.5, (model - around) / 35.0 + ragged);
-        (crest * smooth(550.0, 950.0, model)).max(smooth(1750.0, 2050.0, model + ragged * 400.0))
+        smooth(TREE_LINE - 150.0, TREE_LINE + 80.0, self.zone_height(x, z))
     }
 
     /// Share of bare river sediment (fans at mouths and inlets, gravel bars) on the ground.
@@ -1219,7 +1325,8 @@ fn surface(dem: &Dem, x: f32, z: f32, lod: usize, spacing: f32) -> Surface {
     } else {
         0.78
     };
-    [ground + CANOPY_HEIGHT * cover * bumps, cover * bumps, ground, shift.x, shift.y]
+    // (lower up the mountain: see `stature_at`)
+    [ground + CANOPY_HEIGHT * cover * bumps * dem.stature(x, z), cover * bumps, ground, shift.x, shift.y]
 }
 
 /// Metres between the vertices of a chunk at level `lod`.
@@ -2467,7 +2574,7 @@ fn canopy_sun(dem: &Dem, towards_sun: Vec3, terrain_sun: &[u8]) -> Vec<u8> {
                     let x = (i as f32 + 0.5) * dem.east - half.x;
                     let z = (j as f32 + 0.5) * dem.south - half.y;
                     *g = dem.ground(x, z).max(0.0);
-                    *c = CANOPY_HEIGHT * 0.78 * dem.forest_cover(x, z);
+                    *c = 0.78 * dem.canopy_height(x, z);
                 }
             });
         }
@@ -3271,13 +3378,22 @@ const TREE_SPACING: f32 = 8.0;
 /// Coconut palms per planting point: along the shore and over the coastal plain.
 fn palm_density(dem: &Dem, x: f32, z: f32) -> f32 {
     let inland = dem.inland_distance(x, z);
-    if dem.model(x, z) <= 0.5 || inland < 12.0 {
+    if dem.model(x, z) <= 0.5 || inland < 12.0 || !dry_foot(dem, x, z, 1.2) {
         return 0.0;
     }
     let shore = (1.0 - ((inland - 40.0) / 250.0).clamp(0.0, 1.0)) * 0.16;
     let plain = (1.0 - dem.forest_cover(x, z)) * (1.0 - (dem.slope(x, z) * 3.0).min(1.0)) * 0.03;
     // In groves: dense here, none there
     shore.max(plain) * (2.2 * (fbm(x / 120.0 + 40.0, z / 120.0, 2) + 0.1)).clamp(0.0, 2.0)
+}
+
+/// Whether a trunk can stand at `x`, `z` with its roots out of the sea: the drawn ground (whose
+/// shoreline wanders some 20 m about the model's, see [`Dem::ground_at`]) at least `above`
+/// metres up at the foot and a metre and a half around it, above the swash. (Palms 12 m
+/// inland by the model stood in the sea where the drawn shore had wandered inland.)
+fn dry_foot(dem: &Dem, x: f32, z: f32, above: f32) -> bool {
+    dem.ground(x, z) >= above
+        && [(1.5, 0.0), (-1.5, 0.0), (0.0, 1.5), (0.0, -1.5)].iter().all(|&(dx, dz)| dem.ground(x + dx, z + dz) >= above * 0.6)
 }
 
 /// The trees of one cell, by kind: positions from a jittered grid, kept by forest cover (for
@@ -3294,6 +3410,7 @@ fn band_for(distance: f32) -> u8 {
 fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<Vec<Transform>> {
     let broadleaf: Vec<usize> = (0..kinds.len()).filter(|&k| !kinds[k].palm).collect();
     let palms: Vec<usize> = (0..kinds.len()).filter(|&k| kinds[k].palm).collect();
+    let saplings: Vec<usize> = broadleaf.iter().copied().filter(|&k| kinds[k].weight < 1.0).collect();
     let mut out = vec![Vec::new(); kinds.len()];
     let per_side = (TREE_CELL / TREE_SPACING) as i32;
     // A kind of the group, by weight, from `u` in 0..1
@@ -3326,9 +3443,18 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
             }
             let cover = dem.forest_cover(x, z);
             let near_shore = dem.inland_distance(x, z) < 45.0;
+            // How tall trees grow here (lower up the mountain, dwarf in the cloud forest)
+            let stature = dem.stature(x, z);
+            // Above the tree line, scrub: the understory's saplings, kept low, in clumps, only
+            // near (band 0)
+            let scrub = if band == 0 && cover < 0.05 && dem.model(x, z) > 900.0 { dem.summit(x, z) } else { 0.0 };
             let (kind, chance) = if h(3) < palm_density(dem, x, z) && !palms.is_empty() {
                 // (the hard leaners, the odd seeds, only at the water's edge)
                 (if near_shore { pick(&palms, h(4)) } else { palms[((h(4) * 3.0) as usize).min(2) * 2 % palms.len()] }, 1.0)
+            } else if scrub > 0.0 && !saplings.is_empty() {
+                // (in thickets, none between them: scattered single bushes read as dots)
+                let clump = ((fbm(x / 30.0 + 3.0, z / 30.0 - 1.0, 2) - 0.12) / 0.12).clamp(0.0, 1.0);
+                (saplings[((h(4) * saplings.len() as f32) as usize).min(saplings.len() - 1)], 0.6 * scrub * clump * (1.0 - dem.slope(x, z) / 1.6).clamp(0.0, 1.0))
             } else if !broadleaf.is_empty() {
                 // Closed forest: every point with real cover gets a tree
                 (pick(&broadleaf, h(4)), cover.sqrt())
@@ -3336,6 +3462,10 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
                 continue;
             };
             if h(5) >= chance {
+                continue;
+            }
+            // No trunk in the sea
+            if !dry_foot(dem, x, z, 0.8) {
                 continue;
             }
             // Far bands: keep one point in 2, 5, then 12, saplings dropped, the rest broader so
@@ -3347,7 +3477,18 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
             }
             let grow = [1.0, 1.25, 1.65, 2.4][band as usize];
             let (lo, hi) = kinds[kind].scale;
-            let scale = (lo + (hi - lo) * h(6)) * grow;
+            // (up the mountain the same trees, smaller: the saplings less, they are small
+            // already; above the tree line the saplings as knee- to head-high scrub)
+            let stunted = if kinds[kind].palm {
+                1.0
+            } else if scrub > 0.0 {
+                0.22 + 0.2 * h(10)
+            } else if sapling {
+                stature.sqrt().max(0.4)
+            } else {
+                stature.max(0.18)
+            };
+            let scale = (lo + (hi - lo) * h(6)) * grow * stunted;
             let (wlo, whi) = kinds[kind].widen;
             let wide = scale * (wlo + (whi - wlo) * h(8)) * [1.0, 1.1, 1.3, 1.5][band as usize];
             out[kind].push(

@@ -337,13 +337,26 @@ struct Places {
 
 /// The highest ground within `reach` of `p`.
 fn peak_near(dem: &tahiti::Dem, p: Vec2, reach: f32) -> Vec3 {
-    let mut top = Vec3::new(p.x, dem.ground(p.x, p.y), p.y);
+    // The elevation model's highest point (the drawn ground's crags and teeth, tens of metres
+    // of made-up relief, could put a lesser summit's tooth above it), then the drawn ground's
+    // top within 60 m of it
+    let mut best = (dem.model(p.x, p.y), p);
     let n = (reach / 25.0) as i32;
     for j in -n..=n {
         for i in -n..=n {
             let q = p + Vec2::new(i as f32, j as f32) * 25.0;
+            let h = dem.model(q.x, q.y);
+            if h > best.0 {
+                best = (h, q);
+            }
+        }
+    }
+    let mut top = Vec3::new(best.1.x, dem.ground(best.1.x, best.1.y), best.1.y);
+    for j in -12..=12 {
+        for i in -12..=12 {
+            let q = best.1 + Vec2::new(i as f32, j as f32) * 5.0;
             let h = dem.ground(q.x, q.y);
-            if h > top.y {
+            if q.distance(best.1) <= 60.0 && h > top.y {
                 top = Vec3::new(q.x, h, q.y);
             }
         }
@@ -380,7 +393,7 @@ fn treetop_near(dem: &tahiti::Dem, p: Vec2, reach: f32) -> Vec3 {
             let cover = dem.forest_cover(q.x, q.y);
             let score = cover - q.distance(p) / reach * 0.5;
             if dem.ground(q.x, q.y) > 1.0 && score > best.0 {
-                best = (score, Vec3::new(q.x, dem.ground(q.x, q.y) + 24.0 * cover * 0.85 + 1.6, q.y));
+                best = (score, Vec3::new(q.x, dem.ground(q.x, q.y) + dem.canopy_height(q.x, q.y) * 0.85 + 1.6, q.y));
             }
         }
     }
