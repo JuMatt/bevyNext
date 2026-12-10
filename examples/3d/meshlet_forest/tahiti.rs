@@ -3938,17 +3938,71 @@ pub struct Forest {
     baked: Vec<(Handle<TreeMaterial>, Handle<TreeMaterial>)>,
     /// Entities of each cell, and the distance band it was planted for.
     cells: HashMap<(i32, i32), (Vec<Entity>, u8)>,
-    /// Cells being planted on background threads, and the band each is planted for.
-    pending: HashMap<(i32, i32), (u8, Task<Vec<Vec<Transform>>>)>,
+    /// Cells being planted on background threads, and the band each is planted for: its trees,
+    /// or (in [`PROXY_BAND`]) its voxel canopy.
+    pending: HashMap<(i32, i32), (u8, Task<Planted>)>,
     /// The kinds again, for those threads.
     shared: Arc<Vec<TreeKind>>,
+    /// The voxel canopies' material: their vertex colours lit through the island's bake.
+    proxy_material: Option<Handle<TreeMaterial>>,
+}
+
+/// A cell planted: its trees by kind, or its voxel canopy.
+enum Planted {
+    Trees(Vec<Vec<Transform>>),
+    Proxy(Option<Mesh>),
 }
 
 impl Forest {
     pub fn new(kinds: Vec<TreeKind>) -> Self {
         let shared = Arc::new(kinds.clone());
-        Self { kinds, baked: Vec::new(), cells: HashMap::default(), pending: HashMap::default(), shared }
+        Self { kinds, baked: Vec::new(), cells: HashMap::default(), pending: HashMap::default(), shared, proxy_material: None }
     }
+}
+
+/// From this far (metres to a cell's nearest point) a cell of trees is drawn as one voxel
+/// canopy (the HLOD of the bench: surface nets over the crowns of the very trees the cell
+/// would plant, `forest_patch_proxy`), not as its trees: past it a tree is a few dozen pixels,
+/// and every tree sent to the GPU one by one was most of a low view's cost over the forest.
+/// (`HLOD_FROM`)
+fn hlod_from() -> f32 {
+    static FROM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *FROM.get_or_init(|| super::env_or("HLOD_FROM", 450.0))
+}
+
+/// The band of cells drawn as voxel canopies.
+const PROXY_BAND: u8 = 9;
+
+/// The leaves' colour of each kind for its voxel canopy (sRGB, as `forest_patch_proxy` takes
+/// it): the trees' own greens seen from some hundreds of metres, the palms a little yellower,
+/// each kind its own shade.
+fn proxy_colour(kind: &TreeKind, index: usize) -> Vec3 {
+    // (matched to the trees' models where they hand over: a deep olive, not a bright green)
+    let base = if kind.palm { Vec3::new(0.21, 0.27, 0.1) } else { Vec3::new(0.15, 0.23, 0.075) };
+    base * (0.88 + 0.24 * hash2(index as i32 * 7 + 3, 11))
+}
+
+/// The voxel canopy of cell `key`: its trees and its neighbours' (so the canopies of
+/// neighbouring cells meet), their crowns as ellipsoids.
+fn plant_proxy(dem: &Dem, kinds: &[TreeKind], key: (i32, i32)) -> Option<Mesh> {
+    let mut trees: Vec<(Transform, usize)> = Vec::new();
+    for dj in -1..=1 {
+        for di in -1..=1 {
+            for (kind, transforms) in plant_cell(dem, kinds, (key.0 + di, key.1 + dj), 0).into_iter().enumerate() {
+                trees.extend(transforms.into_iter().map(|t| (t, kind)));
+            }
+        }
+    }
+    let crowns: Vec<bevy::pbr::experimental::meshlet::MeshletAabb> = kinds
+        .iter()
+        .map(|k| bevy::pbr::experimental::meshlet::MeshletAabb {
+            center: k.crown.truncate(),
+            half_extent: Vec3::new(k.crown.w, k.crown.w * 0.6, k.crown.w),
+        })
+        .collect();
+    let colours: Vec<Vec3> = kinds.iter().enumerate().map(|(i, k)| proxy_colour(k, i)).collect();
+    let min = Vec2::new(key.0 as f32, key.1 as f32) * TREE_CELL;
+    super::forest_patch_proxy(&crowns, &colours, &trees, min, TREE_CELL, 4.0)
 }
 
 /// Cells planted at once on background threads. Planting a cell takes about half a
@@ -3966,7 +4020,7 @@ pub fn tree_radius() -> f32 {
     // broadened trees drew the hills as rubble, dark and light blotches, where the canopy the
     // terrain draws is the soft forest of a photograph; it carries the forest to the horizon.
     // 6 km before, then 7.8)
-    *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 900.0))
+    *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 2200.0))
 }
 /// Planting grid spacing in metres.
 /// (the island trees' crowns are 15 to 25 m across: closer planting only stacks crowns)
@@ -4001,6 +4055,9 @@ fn dry_foot(dem: &Dem, x: f32, z: f32, above: f32) -> bool {
 const THIN_BANDS: [f32; 3] = [800.0, 2000.0, 4000.0];
 
 fn band_for(distance: f32) -> u8 {
+    if distance > hlod_from() {
+        return PROXY_BAND;
+    }
     THIN_BANDS.iter().filter(|&&edge| distance > edge).count() as u8
 }
 
@@ -4116,6 +4173,8 @@ pub fn stream_trees(
     standard: Res<Assets<StandardMaterial>>,
     mut tree_materials: ResMut<Assets<TreeMaterial>>,
     origin: Res<MapOrigin>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     use bevy::pbr::experimental::meshlet::{MeshletCell, MeshletMesh3d, MeshletTwoSided, MeshletWindSway};
     let (Some(mut forest), Some(island), Some(camera), Some(tree_bake)) =
@@ -4143,6 +4202,25 @@ pub fn stream_trees(
             .map(|k| (make(&k.bark_material, k.crown, false), make(&k.leaf_material, k.crown, true)))
             .collect();
         forest.baked = baked;
+        // (the voxel canopies: vertex colours, the bake's light and shade)
+        forest.proxy_material = Some(tree_materials.add(TreeMaterial {
+            // (the crowns' light and shade over each lump: the canopy texture the bench's
+            // proxies always had)
+            base: StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(super::images_canopy(&mut images)),
+                perceptual_roughness: 0.9,
+                reflectance: 0.2,
+                ..default()
+            },
+            extension: TreeBakeExtension {
+                bake: tree_bake.bake.clone(),
+                bake_grid: tree_bake.grid,
+                bounce: tree_bake.bounce.clone(),
+                crown: Vec4::ZERO,
+                flags: Vec4::new(0.0, 0.0, 1.0, 0.0),
+            },
+        }));
     }
     let eye = origin.map(camera.translation()).xz();
     let reach = (tree_radius() / TREE_CELL).ceil() as i32 + 1;
@@ -4187,6 +4265,21 @@ pub fn stream_trees(
             }
         }
         let mut entities = Vec::new();
+        let planted = match planted {
+            Planted::Trees(planted) => planted,
+            Planted::Proxy(mesh) => {
+                // (no shadows: past the shadows' reach anyway, and the bake has the hills')
+                if let (Some(mesh), Some(material)) = (mesh, forest.proxy_material.clone()) {
+                    entities.push(
+                        commands
+                            .spawn((ChildOf(origin.root), Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), bevy::light::NotShadowCaster))
+                            .id(),
+                    );
+                }
+                forest.cells.insert(key, (entities, band));
+                continue;
+            }
+        };
         for (kind, transforms) in planted.into_iter().enumerate() {
             if transforms.is_empty() {
                 continue;
@@ -4238,7 +4331,19 @@ pub fn stream_trees(
     for (key, d) in wanted {
         let band = band_for(d);
         let (dem, kinds) = (island.dem.clone(), forest.shared.clone());
-        forest.pending.insert(key, (band, pool.spawn(async move { plant_cell(&dem, &kinds, key, band) })));
+        forest.pending.insert(
+            key,
+            (
+                band,
+                pool.spawn(async move {
+                    if band == PROXY_BAND {
+                        Planted::Proxy(plant_proxy(&dem, &kinds, key))
+                    } else {
+                        Planted::Trees(plant_cell(&dem, &kinds, key, band))
+                    }
+                }),
+            ),
+        );
     }
 }
 

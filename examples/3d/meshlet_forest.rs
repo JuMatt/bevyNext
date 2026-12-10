@@ -1966,7 +1966,7 @@ fn update_hlod(
 }
 
 /// The canopy texture, as an image asset.
-fn images_canopy(images: &mut Assets<Image>) -> Handle<Image> {
+pub fn images_canopy(images: &mut Assets<Image>) -> Handle<Image> {
     images.add(canopy_texture())
 }
 
@@ -2059,7 +2059,7 @@ fn crowns_tiled(x: f32, z: f32, size: f32) -> f32 {
 /// density to a grid of `voxel_size`, and the faces between filled and empty voxels make the mesh. Normals
 /// follow the density gradient, so each crown shades as a round lump; colours are the
 /// species' foliage colour, darker low in the canopy where it is shaded.
-fn forest_patch_proxy(
+pub fn forest_patch_proxy(
     crowns: &[MeshletAabb],
     colours: &[Vec3],
     trees: &[(Transform, usize)],

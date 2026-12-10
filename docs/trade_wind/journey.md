@@ -354,6 +354,29 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   some 7 ms; whether the 45 ms without trees is new is not known (no earlier measure of such
   a view). To profile.
 
+- **Why low views over the forest cost 60 ms, and the HLOD on the island** (10 December,
+  measured on a view 35 m over the west coast's forest, 720p, one change at a time, noise
+  about 3 ms): full 62 ms; shadows off 48.6 (and 33.4 with almost no trees: the shadows cost
+  some 12 ms whatever casts them, CASCADES=1, CASCADE_EVERY=6, SHADOW_DIST=150 change nothing,
+  SHADOW_MAP=512 saves 4: the cost is the shading's sampling, or the meshlet shadow views'
+  fixed passes); the trees within 250 m 14 ms, those from 250 to 900 m 3; leaves, bloom,
+  shafts, grass, props, clouds, the atmosphere, the upscale, TAA against SMAA: a millisecond
+  or two each at most. With no trees and no shadows the view still takes 33 ms (the lagoon
+  from 45 m: 22): the terrain under the forest (the canopy's crowns in the shader, the
+  under-canopy, the meshlet terrain) is the base cost. To be profiled further (Metal gives no
+  GPU timestamps: `GPU_TIMES` shows only CPU passes).
+  The bench's voxel HLOD now serves the island (`hlod_from`, `HLOD_FROM`, 450 m;
+  `plant_proxy`, `Planted::Proxy`, `PROXY_BAND`): past 450 m a cell of trees is one voxel
+  canopy (surface nets over the crowns of the very trees the cell would plant, its
+  neighbours' too so canopies meet; vertex colours, the canopy texture, the trees' material
+  with the bake; no shadows), the trees' models only nearer; the real trees' reach
+  (`TREE_RADIUS`) 2.2 km, the terrain's canopy past it. Teahupo'o's view from the lagoon
+  (154 m up): 19.5 ms, all canopy, meeting the terrain's at 2.2 km without a seam. Not
+  pristine yet: where trees hand over to canopies the line shows a little, and the canopies'
+  lumps stand in rows (the planting's grid). The low forest view is unchanged (its cost is
+  near). Next: the near cost (the trees within 250 m, the shadows, the terrain under the
+  canopy), the kit of 5 species of 3 variants each (asked by the user), then the handover.
+
 What remains, most important first (as of 10 December 2026; nothing here has been played by
 hand, and the user judges the look):
 1. The cumulus: the Sea of Thieves finish (above); grain in their shade (no temporal
