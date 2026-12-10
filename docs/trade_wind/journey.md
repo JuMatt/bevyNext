@@ -84,8 +84,9 @@ Open in the design itself: the summit (the model topped out at 1,836 m; raised t
 ## Since the handover: 8 December evening and 9 to 10 December 2026
 
 Read this with the handover below, which it brings up to date. Committed on `trade-wind-0.20`
-(not pushed); `../bevy_fft` still has uncommitted changes the game needs (now also the foam
-line and the far whitecaps, see the end of this list).
+(not pushed). `../bevy_fft`'s changes the game needs (the swell, the foam line, the far
+whitecaps, the reef's waves) were committed there with the user's word on 10 December
+(branch `trade-wind`, 0b52e3e, not pushed).
 
 Done on 8 December after the handover (commits 3d5c5c926, e9aa23104): the credits and
 `mark_finished`; hold height (`assist_level`), calm reef passes (sets at the pass), lift streaks
@@ -127,7 +128,7 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   windrow running downwind to where the tower is revealed. Seen from 45 m up.
 - **The canoe's sails as cloth** (`SailCloth`, `trade_wind_sail.wesl`): the cloth moved in the
   vertex shader by wind and gusts, filling, rippling, flogging when slack. Seen still only.
-- bevy_fft (uncommitted, to ask the user): `foam_line`; whitecaps past a few metres drawn from
+- bevy_fft (committed since, 0b52e3e): `foam_line`; whitecaps past a few metres drawn from
   the foam pattern at 9 and 81 times the scale instead of the mean coverage (soft blobs). The
   white patches in the chapter 1 still from 45 m are probably cumulus reflected in the sea.
 - **The summit at its real 2,241 m** (`docs/trade_wind/raise_summit.py`: the model's summit
@@ -298,7 +299,7 @@ hand, and the user judges the look):
 1. The cumulus: the Sea of Thieves finish (above); grain in their shade (no temporal
    accumulation in this pipeline: MetalFX is spatial).
 2. The sea near the eye: big steep chop in fresh wind; foam that disperses softly. Far
-   whitecaps: check the 9x/81x pattern change in play (bevy_fft, uncommitted).
+   whitecaps: check the 9x/81x pattern change in play (bevy_fft).
 3. The sea of cloud: a darker blue sky above it; near puffs that read as dimples with the sun
    ahead; wisps round the summits not seen in the judged view.
 4. The ledge's first frame (above). The mountains: the silhouettes are still the 30 m model's
@@ -315,7 +316,7 @@ hand, and the user judges the look):
    2D low-res white plane"): small waves of the swell now rise over the reef's last 200 m,
    steepen at their front, spill at the crest in sections and roll in as whitewater that
    fades, in the FFT water's own geometry and foam (`water_reef_wave`, `water_reef_foam` in
-   `bevy_fft`'s `surface.wesl`, uncommitted there; the reef's offset and exposure in the calm
+   `bevy_fft`'s `surface.wesl`; the reef's offset and exposure in the calm
    map's blue and alpha, `tahiti::reef_surf`; the same height on the CPU,
    `journey_air::reef_wave`; `REEF_WAVES=amplitude`; the overlay's flat foam only past
    2.5 km). Seen at Teahupo'o from the free-flight start: lines of surf breaking along the
@@ -348,11 +349,13 @@ paused by the user at this point, in the middle of several things: see "Work in 
 (the commit that carries this text); nothing is pushed. The tree compiles
 (`cargo build --release --example meshlet_forest --features "meshlet meshlet_processor
 free_camera"`). `../bevy_fft` (the water library, its own repo; never committed by us without
-the user's word; the user has said it may be reworked freely) has UNCOMMITTED changes the game
-needs to build and to look as described: `src/water/surface.rs` (the swell's two uniforms),
-`src/water/surface.wesl` (the swell and its crest foam, the ripple layers, the reflection lobe
-near the eye), `src/water/optics.wesl` (light through the crests; an older fix to the
-refraction path). Ask the user before committing there.
+the user's word; the user has said it may be reworked freely) carries the patches the game
+needs to build and to look as described: `src/water/surface.rs` (the swell's two uniforms,
+the foam line's, the reef waves'), `src/water/surface.wesl` (the swell and its crest foam,
+the ripple layers, the reflection lobe near the eye, the reef's breaking waves),
+`src/water/optics.wesl` (light through the crests; an older fix to the refraction path).
+Committed with the user's word on 10 December (branch `trade-wind`, 0b52e3e, not pushed);
+ask again before any later commit there.
 
 **The two side jobs ended at the pause (their work is committed, reviewed in stills only).**
 - Clouds (`trade_wind_clouds.wesl`, `CloudMaterial`, `cloud_field()`, `cloud_detail()` in
