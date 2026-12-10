@@ -3108,21 +3108,28 @@ pub struct WindMaterial {
     #[uniform(3)]
     light: Vec4,
     /// The sea's height as drawn, the swell's speed, how much the streaks show unasked; w: 1
-    /// when the lift streaks are asked for (`GameSettings::aid_lift`).
+    /// when the lift streaks are asked for (`GameSettings::aid_lift`), 0.5 for the mist drawn
+    /// up the slopes where the air rises (what shows the lift unaided), 0 neither.
     #[uniform(4)]
     more: Vec4,
-    /// The air's rise about the bird, m/s, on an 8 by 8 grid (row by row, four to a vector),
-    /// for the lift streaks.
+    /// The air's rise about the bird, m/s, on an 8 by 8 grid (row by row, four to a vector):
+    /// at the bird's height for the lift streaks, a little above the ground for the mist.
     #[uniform(5)]
     lift: [Vec4; 16],
     /// The grid's middle (render x, the bird's height, render z) and the size of a cell.
     #[uniform(6)]
     lift_grid: Vec4,
+    /// The ground's height (render y) in each of the grid's cells, the sea's where there is no
+    /// land.
+    #[uniform(7)]
+    ground: [Vec4; 16],
 }
 
-/// The lift streaks' grid: cells a side, metres a cell.
+/// The lift streaks' grid: cells a side, metres a cell (and a cell of the mist's, which is
+/// read from further off).
 const LIFT_CELLS: usize = 8;
 const LIFT_CELL: f32 = 22.0;
+const MIST_CELL: f32 = 55.0;
 
 impl Material for WindMaterial {
     fn vertex_shader() -> bevy::shader::ShaderRef {
@@ -3207,7 +3214,7 @@ fn wind_shown(
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, kinds);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, corners);
         mesh.insert_indices(bevy::mesh::Indices::U32(indices));
-        let material = winds.add(WindMaterial { wind: Vec4::ZERO, swell: Vec4::ZERO, swell_phase: Vec4::ZERO, light: Vec4::ONE, more: Vec4::ZERO, lift: [Vec4::ZERO; 16], lift_grid: Vec4::ZERO });
+        let material = winds.add(WindMaterial { wind: Vec4::ZERO, swell: Vec4::ZERO, swell_phase: Vec4::ZERO, light: Vec4::ONE, more: Vec4::ZERO, lift: [Vec4::ZERO; 16], lift_grid: Vec4::ZERO, ground: [Vec4::ZERO; 16] });
         commands.spawn((WindShown, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
     }
     let dt = time.delta_secs().min(0.05);
@@ -3255,22 +3262,33 @@ fn wind_shown(
             // the air's rise sampled about the bird, on a grid fixed to the map so it does not
             // swim as she flies
             let lift_on = journey && settings.aid_lift && !blind;
-            if lift_on {
-                let dem = island.as_ref().map(|i| &*i.dem);
+            // Unaided, the lift is read from real things (design sections 4 and 15): mist drawn
+            // up the slopes where the air rises over them, spray blown up the falls; seen when
+            // the bird is within a couple of hundred metres of the ground
+            let dem = island.as_ref().map(|i| &*i.dem);
+            let ground_below = dem.map_or(-1.0, |d| d.ground(here.x, here.z));
+            // (`MIST=0`: none, to compare)
+            let mist_on = journey && !lift_on && !blind && ground_below > 2.0 && here.y - ground_below < 450.0 && env_or("MIST", 1u8) != 0;
+            if lift_on || mist_on {
+                let dem = dem.unwrap();
                 let half = LIFT_CELLS as f32 * 0.5;
-                let snap = (here.xz() / LIFT_CELL).round() * LIFT_CELL;
+                let cell = if lift_on { LIFT_CELL } else { MIST_CELL };
+                let snap = (here.xz() / cell).round() * cell;
                 for row in 0..LIFT_CELLS {
                     for col in 0..LIFT_CELLS {
-                        let at = snap + (Vec2::new(col as f32, row as f32) + 0.5 - half) * LIFT_CELL;
-                        let rise = airs::lift_at(dem, &j.env, Vec3::new(at.x, here.y, at.y)).max(0.0);
+                        let at = snap + (Vec2::new(col as f32, row as f32) + 0.5 - half) * cell;
+                        let g = dem.ground(at.x, at.y);
                         let n = row * LIFT_CELLS + col;
+                        m.ground[n / 4][n % 4] = origin.render(Vec3::new(at.x, g.max(0.0), at.y)).y;
+                        let height = if lift_on { here.y } else { g.max(0.0) + 25.0 };
+                        let rise = if !lift_on && g < 2.0 { 0.0 } else { airs::lift_at(Some(dem), &j.env, Vec3::new(at.x, height, at.y)).max(0.0) };
                         m.lift[n / 4][n % 4] = rise;
                     }
                 }
                 let middle = origin.render(Vec3::new(snap.x, here.y, snap.y));
-                m.lift_grid = Vec4::new(middle.x, b.translation.y, middle.z, LIFT_CELL);
+                m.lift_grid = Vec4::new(middle.x, b.translation.y, middle.z, cell);
             }
-            m.more = Vec4::new(sea, swell.speed, if blind { 0.0 } else { 0.045 }, if lift_on { 1.0 } else { 0.0 });
+            m.more = Vec4::new(sea, swell.speed, if blind { 0.0 } else { 0.045 }, if lift_on { 1.0 } else if mist_on { 0.5 } else { 0.0 });
         }
     }
 }

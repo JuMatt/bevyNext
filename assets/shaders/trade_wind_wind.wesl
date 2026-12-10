@@ -25,6 +25,15 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> lift: array<vec4<f32>, 16>;
 /// The grid's middle (x, the bird's height, z) and the size of a cell, metres.
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> lift_grid: vec4<f32>;
+/// The ground's height in each cell of the grid (the sea's where there is no land).
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var<uniform> ground: array<vec4<f32>, 16>;
+
+/// The ground's height at `p` (x, z), from the grid.
+fn ground_here(p: vec2<f32>) -> f32 {
+    let cell = clamp((p - lift_grid.xz) / lift_grid.w + 4.0, vec2<f32>(0.0), vec2<f32>(7.999));
+    let n = u32(cell.y) * 8u + u32(cell.x);
+    return ground[n / 4u][n % 4u];
+}
 
 /// The air's rise at `p` (x, z), from the grid (nothing outside it).
 fn lift_here(p: vec2<f32>) -> f32 {
@@ -102,7 +111,29 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         let high = smoothstep(0.75 * swell.z, 1.15 * swell.z, top);
         let share = step(fract(seed.x * 17.7 + seed.z * 3.1), 0.35 + 0.65 * asked);
         alpha = light.a * high * share * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.45, 1.0, age)) * (0.75 + 0.25 * asked);
-    } else if kind < 0.7 && more.w > 0.5 {
+    } else if kind < 0.7 && more.w > 0.25 && more.w < 0.75 {
+        // Mist drawn up the slope where the air rises over it (and spray blown up the falls,
+        // where the valley wind's lift is strongest): soft puffs lifting off the ground and
+        // carried up and on, more and faster the stronger the lift. What shows the lift
+        // when no aid is asked for (design section 15: "spray blown upward, mist")
+        let span = lift_grid.w * 8.0;
+        let period = 4.5 + 3.5 * fract(seed.z * 7.7);
+        let age = fract(t / period + life_seed);
+        let foot = lift_grid.xz + (seed.xz - 0.5) * span;
+        let rise = lift_here(foot);
+        let g = ground_here(foot);
+        let drift = vec3<f32>(wind.x, 0.0, wind.y);
+        let up = vec3<f32>(0.0, 1.2 + 0.9 * rise, 0.0) + drift * (1.0 + 0.4 * rise);
+        centre = vec3<f32>(foot.x, g + 2.0 + seed.y * 10.0, foot.y) + up * age * period;
+        along = normalize(up + vec3<f32>(0.0, 0.6, 0.0));
+        width = 18.0 + 14.0 * fract(seed.x * 5.3) + 22.0 * age;
+        long = width * 1.8;
+        let to = length(centre - eye);
+        let share = step(fract(seed.x * 31.7 + seed.z * 5.1), 0.55);
+        alpha = 0.06 * share * smoothstep(0.5, 2.2, rise) * smoothstep(20.0, 60.0, to) * (1.0 - smoothstep(380.0, 520.0, to))
+            * smoothstep(0.0, 0.35, age) * (1.0 - smoothstep(0.4, 1.0, age));
+        alpha *= step(more.x + 0.3, centre.y);
+    } else if kind < 0.7 && more.w > 0.75 {
         // A lift streak (an aid): a soft thread rising where the air rises, drifting with the
         // wind, the more of them and the faster the stronger the lift
         let span = lift_grid.w * 8.0;
@@ -168,5 +199,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let streak = step(0.6, in.uv_b.y);
     // (spray is water: it takes the day's light; a streak is only air made to be seen)
     let colour = mix(light.rgb, light.rgb * 0.7 + vec3<f32>(0.3), streak);
+    // (mist: a soft round puff, white in the day's light)
+    if in.uv_b.y >= 0.6 && in.uv_b.y < 0.7 && more.w > 0.25 && more.w < 0.75 {
+        // (a gaussian, so that many overlap into a veil and none has an edge)
+        let r = max(exp(-3.2 * dot(in.uv, in.uv)) - 0.04, 0.0);
+        return vec4<f32>(light.rgb, in.uv_b.x * r);
+    }
     return vec4<f32>(colour, in.uv_b.x * body * mix(0.4, 0.5, streak));
 }
