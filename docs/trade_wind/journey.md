@@ -228,6 +228,71 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   and the sand under water has drifts tens of metres across, olive weed patches and rubble
   in clusters. Seen from 45 m over Punaauia's lagoon and on its beach.
 
+- **The mountains against the user's photographs** (Mouaputa's crest from a couple of hundred
+  metres: a dense mat of shrubs, ferns and yellow-green rosettes over grey lichened rock;
+  Tohivea and Mouaroa from the valley: walls of rock hundreds of metres high under a crown of
+  scrub, forest at their feet). What was done, for every island at once (it all reads the
+  elevation model):
+  - *Crests to edges* (`Dem::arete`): the ground under each crest lowered by its depth below
+    the crest, worked out from the model's slope and curvature across it (a parabola's), to
+    nothing at the crest and 200 m below; rounded by the crest's own curvature over a mesh
+    spacing and a half (sharper, every vertex on a crest was a tooth: a comb far off, a saw
+    near). From 200 m up. The lava steps (`strata`) and the crest knobs are kept off crests.
+  - *Walls* (`raise_walls`, at load, `WALLS=0` off): where the ground stands 280 m and more
+    above the low ground within a kilometre, each point's height between that low ground and
+    the top within 450 m is remapped: the rise pressed into a wall (a steep sigmoid at 62 % of
+    the way up), the lower slopes gentler, the crown keeping the model's shape. Valley floors
+    and summits keep their heights; the rivers, forest and cliffs are found on it. The
+    sideways fluting of the sheerest faces (`flutes`) is now on (`FLUTES=0` off).
+  - *Scrub where the photographs have it*: no tall forest on narrow crests from 500 m
+    (`forest_cover`'s `exposed`), as on Mouaputa; `Dem::scrub` says where the open scrub is
+    (high, no canopy) and the props strew ferns and mossy rocks on all of it (they were on the
+    summits above 1,650 m only). Rocks are sunk by the drawn slope (they stood out of the
+    sharpened walls like shelves) and kept off it past 50 degrees.
+  - *Photographed textures* (`docs/trade_wind/mountain_textures.py` makes them from
+    ambientCG's Moss002 and Rock012 and Poly Haven's mossy_rock, CC0; two texture arrays,
+    bindings 127 to 129): read biplanar (Quilez: the two planes a surface faces most, with
+    explicit gradients) so walls are textured as slopes are. The moss's height map is a mass
+    of cushions; read 12, 40 and 130 m a tile it is the tufts, shrubs and thickets, and it is
+    their light and shade that draws the scrub from afar (`plant_cover`); the colour is the
+    island's palette, nudged by the photograph's own blotches. Rock at two sizes, lichen on it
+    high up (`rock_cover`); plants and rock meet by their heights (`height_blend`). The walls'
+    green is now most of them, bare rock in runs down the sheerest (it was bare from 45
+    degrees above 1,500 m: grey-mauve sugar loaves).
+  - *The thickets as relief near the eye*: the fine patch (1 m, 320 m round the camera) takes
+    the same 130 m read of the moss's height map (`Dem::thickets`, loaded from the PNG), so
+    near crests are lumpy with what the shader shades.
+  How it holds by distance (the user asked for the plan): up to 150 m, the fine patch's
+  thickets, props (ferns, mossy rocks; meshlets, to 300 m) and the 12 m read (tufts, leaves'
+  speckle, rock grain and lichen); 150 m to 2 km, mesh levels 0 and 1 (7.5 and 15 m), the
+  40 and 130 m reads (shrubs, thickets), crests rounded to the spacing; past 2 km the textures'
+  mipmaps give their mean, so nothing shimmers, and the shapes (crests, walls) are in the
+  geometry at every level. The forest's own chain is unchanged: meshlet trees near, the voxel
+  canopy (HLOD) of cells further, the canopy drawn as the terrain's bumps beyond; where forest
+  gives way to scrub the shader's weight is the canopy's height, the same at every level, so
+  the tree line does not move with distance. Seen: Orohena's and Aorai's summits from 14 m
+  to 6 km, Tohivea from the Opunohu side, the chapter 3 and 5 views. Frame times: up to
+  +2 to 3 ms in views full of high ground (23 to 24 ms at 720p where 20 to 21 before).
+  Not yet: within 20 m the plants are moss and a few thin fern props (a real shrub and
+  rosette kit is wanted: none of the CC0 libraries searched has one; Blender could make
+  them); Tohivea's crown is blunter than the photograph's; a thin bright line crosses the
+  mountains at the eye's own height (the cloud layer, not the terrain).
+- **The map 2 km larger to the north** (`docs/trade_wind/pad_map.py`: 66 rows of sea added
+  to every heightfield of `assets/trade_wind/islands`, `lat0` and `z0` moved with them, so
+  the world's coordinates do not change; the originals kept in
+  `assets/trade_wind/islands_before_north_sea`).
+- **Tetiaroa an atoll** (`Atoll`, `atoll_depth`, `Dem::reef_offset`): it was its motus, each
+  in its own belt of shallows, round deep ocean. Its reef is now a ring (the outline round
+  its motus, rounded, wandering), a reef flat under a metre of water between the motus, the
+  crest 120 m outside them with the fore reef beyond, and inside a shallow lagoon (pale sand
+  4 to 8 m down, coral heads coming up near the surface). Every test of "in a lagoon" goes
+  through `reef_offset` (the calm map, the sea texture's reef channel, the swell's damping,
+  the surf's sound). Free flight's spots gain "Tetiaroa, the atoll" (`GAME_SPOT=8`): low over
+  its lagoon, looking south over the motus to Moorea and Tahiti.
+- **The reef flat**: behind every crest a band of 150 m, whole at first, then breaking into
+  pieces of reef and rock with sand between (the user's request with the Punaauia photograph;
+  the floor's colour and sand share only: the surf is still the overlay's).
+
 What remains, most important first (as of 10 December 2026; nothing here has been played by
 hand, and the user judges the look):
 1. The cumulus: the Sea of Thieves finish (above); grain in their shade (no temporal
@@ -254,6 +319,10 @@ hand, and the user judges the look):
    water's geometry. The plan: the reef's distance in the calm map's spare channels, a
    breaker train in `bevy_fft`'s surface (height, slopes, and its foam fed to the water's
    own foam, lit and with relief), the same height on the CPU (`Swell::height_at`).
+9. From very high over open sea (9 km) a regular grid of faint white dots lies on the water:
+   a texture repeating (the FFT foam's or the overlay's whitecaps); not traced yet.
+10. Tetiaroa's lagoon carries the lagoons' 35 % of the ocean's waves and whitecaps: maybe too
+   rough for an atoll's lagoon.
 
 ## Handover: what remains, as of 8 December 2026, 17:00 (for whoever takes this on)
 
