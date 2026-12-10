@@ -322,6 +322,24 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   31.7 ms twenty minutes earlier: the machine had slowed after a long run of tests, so the
   budget wants checking on a rested machine.
 
+- **The mountains from afar, against the user's photograph of Teahupo'o** (sharp pyramids on
+  knife ridges, every slope fluted from crest to floor by branching gullies, crests pale and
+  gullies dark, a vivid green): the walls (`raise_walls`) are off by default (`WALLS=1`):
+  mesas with flat pale walls, "horrendous". The slopes are carved by an erosion filter
+  (`Dem::erosion`, `gully_gradient`: gullies 420, 210, 105, 52 and 26 m apart, each running
+  down the slope as the larger have shaped it, so the smaller branch into the larger), which
+  replaces the parallel gullies and ravines; the vertex colour is lightened on crests and
+  darkened in gullies by the ground's curvature, at every level. The trees' models stand
+  within 900 m only (`TREE_RADIUS`; thinned and broadened past 800 m they drew the hills as
+  rubble) and the terrain's canopy carries the forest beyond, rising over their last 350 m;
+  the walls' plants as dark as the forest; the drawn forest a brighter green.
+  Not yet: the band of real trees near the eye is lighter and more broken than the drawn
+  canopy beyond; the finest gullies read a little as scales; the trees are temperate models
+  (Japanese medlar, beech, maple, aspen saplings) where a Tahitian forest wants mape with
+  buttress roots, breadfruit, purau, banyans, tree ferns, pandanus, bamboo, bananas; and up
+  close there is no jungle to walk through (one layer of trees, a few fern and broadleaf
+  props), which is what the user asked next.
+
 What remains, most important first (as of 10 December 2026; nothing here has been played by
 hand, and the user judges the look):
 1. The cumulus: the Sea of Thieves finish (above); grain in their shade (no temporal
