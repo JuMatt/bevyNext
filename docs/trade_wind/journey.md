@@ -153,8 +153,10 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   forested knob, black at dawn. It is now a low rock at the water's edge, 4 m up on the black
   sand, clear of rivers (`tahiti::BARE` keeps forest and grass off it and must move with it),
   the bird standing on it facing the open sea: "a grey, dripping dawn on an empty shore". Seen
-  from the side. Not yet right: the chase camera's first frame there shows the beach and the sea
-  but not the bird; and chapter 4's "a black cliff" is a beach.
+  from the side. Not yet right: the chase camera's first frame there looks down on the bird from
+  above (the camera rises over a perched bird when the ground behind is in the way, and looks
+  down by as much; on this beach it rose too far), the sea out of frame; and chapter 4's "a
+  black cliff" is a beach.
 - **Forest birds** dark and small (the noddy's model), not white specks. **The crew at work**:
   the paddler strokes, the sail's handler hauls, the man at the mast shifts his weight (whole
   bodies about their seats: the model has no limbs to move but the navigator's arm).

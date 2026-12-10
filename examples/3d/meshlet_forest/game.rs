@@ -2744,7 +2744,8 @@ fn chase_camera(
     let turned = (orbit.x - framing.2).rem_euclid(std::f32::consts::TAU);
     let round = turned.min(std::f32::consts::TAU - turned);
     let swung = (round / 1.2).max(orbit.y.abs() / 0.6).min(1.0);
-    let mut target = (b.translation + (forward * 10.0 - Vec3::Y * (0.6 - 1.3 * skim)) * k_cam).lerp(b.translation, swung);
+    // (raised over a perched bird, it looks down as much as it rose, so the bird stays in frame)
+    let mut target = (b.translation + (forward * 10.0 - Vec3::Y * (0.6 - 1.3 * skim)) * k_cam - Vec3::Y * rise_wanted * 1.4).lerp(b.translation, swung);
     // The journey's cues: the look button swings the view to the goal; a reveal lifts the
     // camera off the bird to hold what it has come upon. The bird stays in hand throughout
     let wanted = if !journey {
