@@ -3307,11 +3307,9 @@ fn wind_shown(
             m.wind = Vec4::new(way.x, way.y, speed, j.asked);
             m.swell = Vec4::new(swell.to.x, swell.to.y, swell.amplitude, swell.k());
             m.swell_phase = Vec4::new(swell.phase, origin.offset.x, origin.offset.y, swell.group);
-            // (spray: a little lighter than the air it flies in; less of it in a light wind, none
-            // where the swell is low)
-            // (off unless `WIND_SPRAY=1`: as soft quads it read as white puffs of cloud lying on
-            // the sea; it is to be redone as small, short-lived, glittering drops)
-            let spray = ((speed - 3.0) / 6.0).clamp(0.0, 1.3) * ((swell.amplitude - 0.3) / 0.6).clamp(0.0, 1.0) * env_or("WIND_SPRAY", 0.0_f32);
+            // (spray: small drops off the breaking peaks, a little lighter than the air they fly
+            // in; less of it in a light wind, none where the swell is low; `WIND_SPRAY=0`: none)
+            let spray = ((speed - 3.0) / 6.0).clamp(0.0, 1.3) * ((swell.amplitude - 0.3) / 0.6).clamp(0.0, 1.0) * env_or("WIND_SPRAY", 1.0_f32);
             let light = if journey { j.veil * 1.6 + Vec3::splat(0.4 * (1.0 - 0.85 * j.sky_now.dark)) } else { Vec3::splat(1.6) };
             m.light = light.extend(spray);
             // The lift streaks (an aid, design section 16: "soft streaks where the air rises"):

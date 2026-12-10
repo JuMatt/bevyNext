@@ -7,7 +7,7 @@ import bevy_pbr::render::{
     mesh_functions,
     forward_io::{Vertex, VertexOutput, decompress_vertex},
     view_transformations::position_world_to_clip,
-    mesh_view_bindings::{view, globals},
+    mesh_view_bindings::{view, globals, lights},
 };
 
 /// xz: where the streaks run (unit); z: the wind's speed, m/s; w: how much it has been asked (0 to 1).
@@ -78,39 +78,51 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var long: f32;
     var width: f32;
     var alpha: f32;
+    // (how bright a drop is: 1, more where the sun glints in it; carried to the fragment in
+    // the normal, which nothing here lights)
+    var glint = 1.0;
     if kind < 0.6 {
-        // Spray: born on a crest of the swell, thrown up a little and carried on downwind,
-        // faster than the wave it came off, for a second or so
+        // Spray: bursts of drops torn off the peaks of the higher crests as they break, thrown
+        // up and downwind and falling back within a second, glinting where the sun is behind
+        // them. Only about the eye: from further off a crest's spray is its foam. (Drawn as
+        // soft quads a metre long it read as white cloud lying on the sea)
         let dir = swell.xy;
         let perp = vec2<f32>(-dir.y, dir.x);
         let eye_map = eye.xz + swell_phase.yz;
         let k = max(swell.w, 1e-4);
-        // (its crest: one of seven about the eye, the same one until the eye has passed three
-        // more; its place along it: within 130 m either side)
+        // (its crest: one of the three nearest the eye; its burst: one of 40 along 120 m of
+        // the crest abreast of the eye)
         let crest_eye = (k * dot(eye_map, dir) + swell_phase.x) / TAU;
-        let own = floor(seed.z * 7.0);
-        let crest = own + 7.0 * round((crest_eye - own) / 7.0);
-        let span = 260.0;
-        let lateral0 = seed.x * span;
+        let own = floor(seed.z * 3.0);
+        let crest = own + 3.0 * round((crest_eye - own) / 3.0);
+        let burst = floor(seed.x * 40.0);
+        let span = 120.0;
+        let lateral0 = (burst + 0.5) / 40.0 * span + (fract(burst * 0.731 + own * 0.37) - 0.5) * 2.5;
         let lateral = lateral0 + span * round((dot(eye_map, perp) - lateral0) / span);
-        let period = 1.1 + 0.9 * fract(seed.y * 7.13);
-        let age = fract(t / period + life_seed);
-        // (where the crest is now at that place along it, the bend of the crests undone)
+        let period = 2.4 + 2.6 * fract(burst * 0.618 + own * 0.29);
+        let since = fract(t / period + fract(burst * 0.37 + own * 0.21)) * period;
         let bend = 0.5 * sin(0.006 * lateral + 0.7);
         let along_crest = (TAU * crest - swell_phase.x - bend) / k;
-        let carried = (wind.z * 0.9 - more.y) * age * period + (seed.y - 0.5) * 3.0;
-        let place = dir * (along_crest + carried) + perp * lateral - swell_phase.yz;
         let top = swell_height(dir * along_crest + perp * lateral);
-        let rise = (0.15 + 0.7 * fract(seed.y * 3.7)) * (1.0 + 0.6 * asked);
-        let y = more.x + top + 0.1 + rise * (1.0 - (1.0 - age * 1.6) * (1.0 - age * 1.6));
-        centre = vec3<f32>(place.x, y, place.y);
-        along = normalize(vec3<f32>(dir.x, 0.25 - 0.9 * age, dir.y));
-        long = (1.4 + 3.2 * fract(seed.x * 11.3)) * (0.6 + 0.7 * age);
-        width = 0.22 + 0.4 * fract(seed.z * 5.9) + 0.7 * age;
-        // (only the higher crests of a group throw spray, more of it the harder it blows)
-        let high = smoothstep(0.75 * swell.z, 1.15 * swell.z, top);
-        let share = step(fract(seed.x * 17.7 + seed.z * 3.1), 0.35 + 0.65 * asked);
-        alpha = light.a * high * share * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.45, 1.0, age)) * (0.75 + 0.25 * asked);
+        // Each drop's own throw
+        let up = 1.2 + 3.0 * fract(seed.y * 7.13) * (1.0 + 0.5 * asked);
+        let downwind = 2.0 + 0.45 * wind.z + 3.0 * fract(seed.y * 3.31);
+        let sideways = (fract(seed.z * 9.73) - 0.5) * 3.0;
+        let flat = dir * (along_crest + downwind * since) + perp * (lateral + sideways * since) - swell_phase.yz;
+        let y = more.x + top + 0.15 + up * since - 4.9 * since * since;
+        centre = vec3<f32>(flat.x, y, flat.y);
+        let velocity = vec3<f32>(dir.x * downwind + perp.x * sideways, up - 9.8 * since, dir.y * downwind + perp.y * sideways);
+        along = normalize(velocity);
+        long = 0.05 + 0.035 * length(velocity);
+        width = 0.025 + 0.03 * fract(seed.x * 5.9);
+        // (only the higher crests of a group break, more of them the harder it blows)
+        let high = smoothstep(0.72 * swell.z, 1.1 * swell.z, top);
+        let share = step(fract(seed.x * 17.7 + seed.z * 3.1), 0.45 + 0.55 * asked);
+        let to = length(centre - eye);
+        alpha = light.a * high * share * (1.0 - smoothstep(0.55, 0.95, since)) * smoothstep(1.5, 4.0, to) * (1.0 - smoothstep(45.0, 80.0, to));
+        // (a flash as it turns: the fragment adds the sun through it)
+        glint = 1.0 + 2.0 * step(0.93, fract(seed.y * 31.7 + t * 2.3));
+        alpha *= step(more.x - 0.3, centre.y);
     } else if kind < 0.7 && more.w > 0.25 && more.w < 0.75 {
         // Mist drawn up the slope where the air rises over it (and spray blown up the falls,
         // where the valley wind's lift is strongest): soft puffs lifting off the ground and
@@ -182,7 +194,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     }
     out.world_position = vec4<f32>(world, 1.0);
     out.position = position_world_to_clip(world);
-    out.world_normal = to_eye;
+    out.world_normal = vec3<f32>(glint, 0.0, 0.0);
     out.uv = corner;
     out.uv_b = vec2<f32>(alpha, kind);
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
@@ -202,6 +214,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // it shone like rain across a night scene)
     let grey = min(dot(light.rgb, vec3<f32>(0.333)), 1.0);
     let colour = mix(light.rgb, light.rgb * 0.75 + vec3<f32>(0.25 * grey), streak);
+    // (a drop of spray: small, round, bright, glinting)
+    if in.uv_b.y < 0.6 {
+        let r = 1.0 - saturate(dot(in.uv, in.uv));
+        // (glinting: the sun through the drop toward the eye)
+        let sun = lights.directional_lights[0].direction_to_light;
+        let toward = saturate(dot(normalize(in.world_position.xyz - view.world_position), sun));
+        return vec4<f32>(light.rgb * (in.world_normal.x + 3.5 * pow(toward, 8.0)), in.uv_b.x * r);
+    }
     // (mist: a soft round puff, white in the day's light)
     if in.uv_b.y >= 0.6 && in.uv_b.y < 0.7 && more.w > 0.25 && more.w < 0.75 {
         // (a gaussian, so that many overlap into a veil and none has an edge)
