@@ -498,7 +498,7 @@ fn rock_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, base: ve
     if lichen > 0.01 {
         let crust = mountain_texel(LICHEN, p + vec3<f32>(5.0, 0.0, 2.0), dx, dy, 2.5, b, n);
         // (grey: the photograph's crust is warmer and paler than the islands' lichen on basalt)
-        colour = mix(colour, vec3<f32>(luminance(crust.colour.rgb)) * vec3<f32>(0.5, 0.52, 0.47), lichen);
+        colour = mix(colour, vec3<f32>(luminance(crust.colour.rgb)) * vec3<f32>(0.4, 0.42, 0.37), lichen);
         height = mix(height, crust.colour.a, lichen);
         tilt = mix(tilt, crust.tilt.xyz, lichen);
         occlusion = mix(occlusion, crust.tilt.w, lichen);
@@ -1021,12 +1021,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let face = 1.0 - pbr_input.world_normal.y;
     let scar_patch = value_noise((in.world_position.xz + map_origin.xy) / 45.0 + vec2<f32>(4.0, 9.0));
     // (rare: the photographs show forest on all but a few of the sheerest faces)
-    let scar = smoothstep(0.62, 0.75, face) * smoothstep(0.7, 0.8, scar_patch) * 0.8;
+    let scar = smoothstep(0.62, 0.75, face) * smoothstep(0.78, 0.86, scar_patch) * 0.8;
     if scar > 0.0 {
         let streak = value_noise(vec2<f32>(dot(in.world_position.xz + map_origin.xy, vec2<f32>(0.7, 0.7)) / 3.0, in.world_position.y / 25.0));
-        let rock = vec3<f32>(0.21, 0.21, 0.19) * (0.7 + 0.5 * streak);
-        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, rock, scar), 1.0);
-        pbr_input.N = normalize(mix(pbr_input.N, pbr_input.world_normal, scar));
+        // (the photographed rock, a dark weathered basalt, streaked: flat and pale, the scars
+        // read as patches of paint on the walls)
+        let pm_s = vec3<f32>(in.world_position.x + map_origin.x, in.world_position.y, in.world_position.z + map_origin.y);
+        let scar_rock = rock_cover(pm_s, dp_x, dp_y, pbr_input.world_normal, vec3<f32>(0.052, 0.052, 0.047) * (0.7 + 0.5 * streak), 0.0);
+        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, scar_rock.colour.rgb, scar), 1.0);
+        pbr_input.N = normalize(mix(pbr_input.N, normalize(pbr_input.world_normal + scar_rock.tilt.xyz), scar));
     }
 
     // Cliffs: these islands are stacks of lava flows, and a sheer face shows them: layers a
