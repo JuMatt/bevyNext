@@ -64,7 +64,7 @@ const DETAIL_TILE: f32 = 520.0;
 const SIGMA: f32 = 0.035;
 /// And towards the sun: lower, so that shade deepens over the size of a billow or a cloud
 /// rather than at once (light scattered many times travels much further than a direct ray).
-const SIGMA_LIGHT: f32 = 0.02;
+const SIGMA_LIGHT: f32 = 0.028;
 /// How far the billows push the surface in and out, in slab heights, at the base and aloft.
 const BILLOW_BASE: f32 = 0.06;
 const BILLOW_ALOFT: f32 = 0.55;
@@ -186,7 +186,7 @@ fn cumulus_density(c: vec2<f32>, q: vec3<f32>, h: f32, lod: f32) -> vec2<f32> {
     // a shred of mist: with full density its thin margins were hard-edged shards)
     // (the density rises slowly at first from the surface inwards: a veil of thin cloud about
     // the body, which is what softens a silhouette)
-    let x = saturate(sd * mix(3.0, 18.0, n.g));
+    let x = saturate(sd * mix(6.0, 22.0, n.g));
     return vec2<f32>(x * x * mix(0.55, 1.0, n.g) * smoothstep(0.0, 0.22, top), billow);
 }
 
@@ -594,13 +594,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let crease = mix(0.5, 1.1, smoothstep(0.32, 0.68, found.y));
             // (and little of that scattered light finds its way down to the base, which is
             // what makes it the grey floor of the cloud)
-            let low = mix(0.2, 1.0, smoothstep(0.0, 0.35, h));
+            let low = mix(0.1, 1.0, smoothstep(0.0, 0.4, h));
             let sun_light = phase_0 * exp(-tau) * mix(0.8, 1.05, smoothstep(0.32, 0.68, found.y)) * mix(0.6, 1.0, smoothstep(0.0, 0.2, h))
                 + (0.4 * phase_1 * exp(-tau * 0.4)
                 + 0.15 * phase_2 * exp(-tau * 0.18) * crease) * low;
             // The sky lights the tops and sides, the sea the bases, both less deep in the cloud
             let open = mix(0.55, 1.0, saturate(1.0 - d));
-            let ambient = (cloud_sky * (0.1 + 0.52 * h) + ground_bounce * (1.0 - h) * 0.4) * open * crease;
+            let ambient = (cloud_sky * (0.05 + 0.55 * h) + ground_bounce * (1.0 - h) * 0.35) * open * crease;
             // An overcast seen from below is not one grey: darker under the deep middles of the
             // cloud masses, paler where they thin towards a gap
             let floor_shade = mix(1.0, mix(1.25, 0.7, saturate(c.x / 3.0)), 1.0 - smoothstep(0.0, 0.3, h));

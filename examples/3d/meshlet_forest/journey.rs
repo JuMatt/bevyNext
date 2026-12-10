@@ -2719,7 +2719,7 @@ fn weather(
                 material.slab.x = sky.cloud_base;
                 // (trade-wind cumulus: a few hundred metres deep. Deeper, the largest of them
                 // stood in the sky like pale mountains)
-                material.slab.y = config.cloud_thickness.min(620.0);
+                material.slab.y = config.cloud_thickness.min(env_or("CLOUD_DEPTH", 880.0));
             }
         }
     }
