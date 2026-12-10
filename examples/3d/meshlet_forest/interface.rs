@@ -839,7 +839,7 @@ pub(super) fn spawn_menu(
     // The title stands on the live scene, hardly dimmed; the pause dims the world
     let dim = match screen {
         Screen::Menu => 0.16,
-        Screen::Pause => 0.58,
+        Screen::Pause => 0.64,
         _ => 0.5,
     };
     let font = &*font;
@@ -851,16 +851,33 @@ pub(super) fn spawn_menu(
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::Center,
+                // (the pause's arc and list stand in the upper part of the screen: the chase
+                // camera keeps the bird just below its middle, and the list lay over it)
+                justify_content: if screen == Screen::Pause { JustifyContent::FlexStart } else { JustifyContent::Center },
                 // (the title stands to the left, clear of the bird and the sea's middle)
                 align_items: if screen == Screen::Menu { AlignItems::FlexStart } else { AlignItems::Center },
-                padding: UiRect::left(if screen == Screen::Menu { Val::Percent(8.0) } else { Val::ZERO }),
+                padding: UiRect {
+                    left: if screen == Screen::Menu { Val::Percent(8.0) } else { Val::ZERO },
+                    top: if screen == Screen::Pause { Val::Percent(6.5) } else { Val::ZERO },
+                    ..default()
+                },
                 ..default()
             },
             BackgroundColor(Color::srgba(0.0, 0.015, 0.04, dim)),
         ))
         .with_children(|m| {
             if screen == Screen::Menu {
+                // (a faint shade behind the title's column, fading out by the middle: on the low
+                // sun's bright horizon the list's unchosen items all but vanished)
+                m.spawn((
+                    Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: Val::Percent(58.0), height: Val::Percent(100.0), ..default() },
+                    BackgroundGradient(vec![bevy::ui::LinearGradient::to_right(vec![
+                        bevy::ui::ColorStop::new(Color::srgba(0.0, 0.012, 0.035, 0.42), Val::Percent(0.0)),
+                        bevy::ui::ColorStop::new(Color::srgba(0.0, 0.012, 0.035, 0.3), Val::Percent(45.0)),
+                        bevy::ui::ColorStop::new(Color::srgba(0.0, 0.012, 0.035, 0.0), Val::Percent(100.0)),
+                    ])
+                    .into()]),
+                ));
                 m.spawn((Text::new(title), spaced(font, SIZE_TITLE, 0.55), TextColor(white(0.97)), Node { margin: UiRect { left: Val::Px(25.0 + SIZE_ITEM * TRACK), bottom: Val::Px(84.0), ..default() }, ..default() }));
             } else if !title.is_empty() {
                 let below = if subtitle.is_empty() { 56.0 } else { 14.0 };

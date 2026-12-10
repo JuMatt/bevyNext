@@ -61,7 +61,8 @@ impl Plugin for MetalFxPlugin {
         app.add_plugins((
             ExtractResourcePlugin::<MetalFxImages>::default(),
             ExtractComponentPlugin::<MetalFxDisplay>::default(),
-        ));
+        ))
+        .add_systems(Update, fit_window);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -130,6 +131,46 @@ pub fn setup(
         input_size.x, input_size.y, output_size.x, output_size.y
     );
     RenderTarget::Image(input.into())
+}
+
+/// Keeps the upscaled image the window's shape, and the 3D render with it: a MacBook's screen is
+/// 16:10, and the 16:9 image was shown on it between black bars (the captions at the bottom of
+/// the interface fell in the lower one). The height stays; the width follows the window.
+fn fit_window(
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    fx: Option<ResMut<MetalFxImages>>,
+    mut images: ResMut<Assets<Image>>,
+    mut sprites: Query<&mut Sprite>,
+    mut cameras: Query<&mut Projection, With<MetalFxDisplay>>,
+) {
+    let (Some(mut fx), Ok(window)) = (fx, windows.single()) else {
+        return;
+    };
+    let (w, h) = (window.physical_width(), window.physical_height());
+    if w < 16 || h < 16 {
+        return;
+    }
+    let aspect = w as f32 / h as f32;
+    if (aspect - fx.output_size.x as f32 / fx.output_size.y as f32).abs() < 0.01 {
+        return;
+    }
+    let size = UVec2::new(((fx.output_size.y as f32 * aspect) as u32 / 2 * 2).max(2), fx.output_size.y);
+    if let Some(mut image) = images.get_mut(&fx.output) {
+        image.resize(bevy::render::render_resource::Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 });
+    }
+    fx.output_size = size;
+    for mut sprite in &mut sprites {
+        if sprite.image == fx.output {
+            sprite.custom_size = Some(size.as_vec2());
+        }
+    }
+    for mut projection in &mut cameras {
+        if let Projection::Orthographic(o) = projection.as_mut() {
+            o.scaling_mode = bevy::camera::ScalingMode::AutoMin { min_width: size.x as f32, min_height: size.y as f32 };
+        }
+    }
+    let height = fx.input_size.y;
+    set_input_height(&mut images, &mut fx, height);
 }
 
 /// Changes the resolution the 3D camera renders at (the image the scaler reads), keeping

@@ -1333,10 +1333,18 @@ fn build_course(
         best: None,
         message: None,
     });
-    // The menu's backdrop: the view from the start, out at sea towards the valley
+    // The menu's backdrop (design section 16: "the game opens on live sea"): a few metres over
+    // the channel off Tahiti's north-west coast, looking out across the water to Moorea's
+    // teeth (it was the time attack's first start, looking at a wall of forest)
     if let Ok(mut camera) = cameras.single_mut() {
-        *camera = Transform::from_translation(start.translation - start.forward() * 8.0 + Vec3::Y * 2.0)
-            .looking_at(start.translation + start.forward() * 40.0, Vec3::Y);
+        let at = dem.world_at(-17.545, -149.655);
+        let moorea = dem.world_at(-17.535, -149.83);
+        let eye = origin.render(Vec3::new(at.x, 7.0, at.y));
+        let look = origin.render(Vec3::new(moorea.x, 260.0, moorea.y));
+        // (turned a little left of Moorea: the low sun and its path on the water in the middle,
+        // the left, where the title and its list stand, the darker sea and sky)
+        let way = Quat::from_rotation_y(0.28) * (look - eye);
+        *camera = Transform::from_translation(eye).looking_to(way, Vec3::Y);
     }
     // `GAME_START=free` or `time` (`GAME_TRACK` its index): straight into a flight
     match env_or("GAME_START", String::new()).as_str() {
