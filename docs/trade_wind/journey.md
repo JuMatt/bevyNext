@@ -32,31 +32,33 @@ Phase 1, the gate: flying is fun for ten minutes with nothing to do
 - [ ] Speeds: 70 km/h level, 130 fast, 200+ dive, 30 flaring; flare and brake; hover by the canoe
 - [~] Camera: 3 m behind, 1 m above; 62 to 90 degrees with speed; skim framing within 8 m;
       6 m back in a dive
-- [ ] The wind made visible: spray off crests, streaks on the water, canopy, sails; asking the
-      wind (hold look); the gust when off course; taken away in squall and cloud
-- [ ] Something every few seconds: flying fish ahead of a fast bird (caught by flying through,
-      a chime), wild birds joining within 30 m, foam lines and cloud rows with lift, lift off
-      the canoe's sails, its bow wave a crest
+- [~] The wind made visible: spray off crests (drops, 10 Dec), streaks in the air, sails (cloth,
+      10 Dec); asking the wind (hold look); the gust when off course; taken away in squall and
+      cloud. Not done: the canopy moving with it
+- [~] Something every few seconds: flying fish ahead of a fast bird (caught by flying through,
+      a chime), wild birds joining within 30 m, foam lines and cloud rows with lift (10 Dec),
+      lift off the canoe's sails, its bow wave a crest
 Phase 2: chapters 1 and 2 rebuilt short (sections 7, 8)
 - [~] Prologue and chapter 1 beats (ends at the cloud tower; no gate)
 - [~] Chapter 2 beats (gate: three birds joined; the pile streams downwind to Maiao)
 Phase 3: chapters 3 to 6 and the epilogue against sections 9 to 13
 - [~] 3 (pass rehearsal with a waiting canoe, five then four more birds, camp fires)
-- [ ] 4 (no prompt, no objective; the call unanswered)   - [ ] 5   - [ ] 6 (torn sail, sets at the pass)
+- [~] 4 (no prompt, no objective; the call unanswered)   - [~] 5   - [~] 6 (torn sail, sets at the pass)
 - [~] Epilogue (look and call only; the valley moves on when looked back at; credits)
 Phase 4: interface (section 16) and free flight (section 13)
 - [~] Title on live sea; pause arc with chapters to replay; cards 4 s (seen in stills, no key
-      pressed yet)   - [ ] call ring
+      pressed yet)   - [~] call ring
 - [~] Optional aids: the stamina arc and prompts always on are built; the options for lift
       streaks and answer ticks exist (`GameSettings::aid_lift`, `aid_answers`) and wait for
       what draws them (answers: `Captions::push` with a place draws the tick)
 - [~] Accessibility: flap toggle, captions, less field-of-view change, remapping with two
       one-handed layouts are built; `assist_level` and `calm_passes` are options the flight
       and the passes have yet to read
-- [~] Photo mode   - [ ] free flight after the credits with the six skies, the flock, the signs
+- [~] Photo mode   - [~] free flight after the credits with the six skies, the flock, the signs
 Phase 5: music in layers (section 17)
-- [ ] Surf layer, theme (first, complete, full), call in harmony, flock voices, lift tone,
-      drum pulse by the canoe, strings at the reveals, silence
+- [~] Surf layer, theme (first, complete, full), call in harmony, flock voices, lift tone,
+      drum pulse by the canoe, strings at the reveals, silence (all wired, synthesised; never
+      listened to)
 Last, a polish pass (asked for on 8 December): every chapter's starting point, every
 animation and detail to a high standard. Known: the bird on the mast lies on its belly with no
 legs or feet to be seen (a perched pose, standing, feet gripping, is needed on mast, spar,
@@ -76,7 +78,8 @@ Test runs go through `scratchpad/one.sh` (one instance of the game at a time).
 Progress since: chapters 3 to 6 and the epilogue brought to the design ([~]); free flight after
 the credits is chapter `journey::FREE` (`GAME_CHAPTER=9`; D-pad left and right change the sky;
 `journey::SIGHTS`); the perched bird stands on its feet, held to the hull.
-Open in the design itself: the summit (the model tops out at 1,836 m; Orohena is 2,240 m).
+Open in the design itself: the summit (the model topped out at 1,836 m; raised to Orohena's
+2,241 m on 10 December, `raise_summit.py`).
 
 ## Since the handover: 8 December evening and 9 to 10 December 2026
 
@@ -127,6 +130,55 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
 - bevy_fft (uncommitted, to ask the user): `foam_line`; whitecaps past a few metres drawn from
   the foam pattern at 9 and 81 times the scale instead of the mean coverage (soft blobs). The
   white patches in the chapter 1 still from 45 m are probably cumulus reflected in the sea.
+- **The summit at its real 2,241 m** (`docs/trade_wind/raise_summit.py`: the model's summit
+  massif above 800 m stretched about its top, fully within 2.5 km, easing out by 7 km; the same
+  done to `height_orig.r32` so the authored cells stay only Tahiti Iti's; the originals are kept
+  as `*_before_summit.r32`). The model was some 600 m low over the whole massif (Aorai 1,464
+  for 2,066). The Orohena sight moved onto the model's summit.
+- **Lift read from real things** (unaided): mist drawn up the slopes where the air rises over
+  them, and up the falls' amphitheatre (`trade_wind_wind.wesl`, the lift particles' second
+  form; `MIST=0` to compare: it costs nothing measurable). Seen on Rotui's windward face.
+- **Camp fires** (chapter 3's dusk): flames drawn from noise on quads turned to the eye
+  (`FireMaterial`, `trade_wind_fire.wesl`), sparks, charred wood; placed on dry sand clear of
+  the stream (one burned in its water).
+- **River mouths**: every river ended in a square of river water lying on the sea (the ribbon
+  ran on under the sea to the model's coast); they now narrow to nothing on the beach.
+- **Chapters' first frames**: a perched bird's camera rises behind it (or turns to the open
+  side) and stays above the grass; ferns and stones are kept off the journey's ground perches
+  (`props::KEEP_CLEAR`; the summit's perch was inside a fern); the eye opens up to 1.6 EV at a
+  low sun (dawn on the ledge was black); chapter 5 dawns at 6:54. The wind's streaks no longer
+  shine like rain at night.
+- **The ledge of chapters 4 and 5** is bare rock now (`tahiti::BARE`, no forest or grass) and its
+  bird faces the sea, but it is still the wrong place: a bare knob 21 m up a forested coastal
+  slope, in fog, the sea not in the chapter's first frame. It wants choosing by hand on a real
+  sea cliff (and `BARE` moving with it).
+- **Forest birds** dark and small (the noddy's model), not white specks. **The crew at work**:
+  the paddler strokes, the sail's handler hauls, the man at the mast shifts his weight (whole
+  bodies about their seats: the model has no limbs to move but the navigator's arm).
+- **The swell's spray** back on (`WIND_SPRAY`, default 1) as small glinting drops in bursts off
+  the higher crests near the eye. Seen: subtle, no longer cloud on the water.
+- **Cumulus** 880 m deep on fair days (`CLOUD_DEPTH`), crisper outlines, greyer bases. Still soft
+  cotton, grainy in their shade: the Sea of Thieves finish (a blurred low-resolution cloud
+  buffer composited with a distortion map) is still the next step for them.
+- Checked on the autopilot: chapter 2 chains through every beat into chapter 3, and its
+  frigatebird beat ends by a theft or a shake, not its 80 s limit.
+
+What remains, most important first (as of 10 December 2026; nothing here has been played by
+hand, and the user judges the look):
+1. The cumulus: the Sea of Thieves finish (above); grain in their shade (no temporal
+   accumulation in this pipeline: MetalFX is spatial).
+2. The sea near the eye: big steep chop in fresh wind; foam that disperses softly. Far
+   whitecaps: check the 9x/81x pattern change in play (bevy_fft, uncommitted).
+3. The sea of cloud: a darker blue sky above it; near puffs that read as dimples with the sun
+   ahead; wisps round the summits not seen in the judged view.
+4. The ledge (above). The summit's ground up close: a smooth dome with a dotted canopy pattern.
+5. The nest tree up close (flat faceted leaves); the flock settling at the last roost never
+   caught in a still; the perches on spar, prow and log and the take-off from each unchecked.
+6. Everything heard: synthesised, measured, never listened to (the score has every layer the
+   design names: surf, theme, lift tone, cloud, drum pulse, strings, call, flock voices,
+   silence).
+7. The user must play it: the swell's numbers, the surf chain, the flight's feel, every input
+   path of the interface.
 
 ## Handover: what remains, as of 8 December 2026, 17:00 (for whoever takes this on)
 
