@@ -377,6 +377,26 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   near). Next: the near cost (the trees within 250 m, the shadows, the terrain under the
   canopy), the kit of 5 species of 3 variants each (asked by the user), then the handover.
 
+- **The forest view's frame, from the GPU itself** (Instruments' Metal System Trace, which
+  Metal's missing timestamps do not hide: `xcrun xctrace record --template 'Metal System
+  Trace' --launch -- /usr/bin/env VARS... ./target/release/examples/meshlet_forest`, then
+  `xctrace export --xpath '...table[@schema="metal-gpu-intervals"]'` and the parser kept as
+  `docs/trade_wind/gpu_intervals.py`, summing each pass's GPU time by its label; the export is 150 MB
+  and the trace 500: delete them, the disk had 2 GB left). On the view 35 m over the forest
+  (62 ms): the meshlets' rasterisation is the frame. `raster_hardware_first` 556 ms of GPU
+  time a second in its vertex stage and 114 in its fragment stage, `raster_software_first`
+  413 (compute), against 81 for the material pass, 23 the volumetric light, 19 the water's
+  foam, 17 the atmosphere, 11 the SSGI, 4 the TAA. Without trees and shadows (32 ms) still
+  367 ms a second in the hardware raster's vertex stage, then 96 + 63 the main opaque pass,
+  90 the material pass, 83 the software raster: some 12 ms a frame of vertex work with no
+  tree drawn, the terrain's clusters (`TERRAIN=clusters`), the props or the grass of the
+  clearings (to be traced with each off). The cluster error is 3 px on the island
+  (`PIXEL_ERROR`): 1 px costs 154 ms, 2 px 94, 4 px no less than 3, so what is drawn is
+  at its coarsest level already: the trees' leaves, cut into geometry (1.4 to 2.4 million
+  leaf triangles a model), simplify no further. The ways down: leaves simplified for good
+  (each model's coarse voxel levels taken sooner, or fewer, larger leaves in the models), the
+  shadow views' casters cut to the near trees, and the base's 12 ms found.
+
 What remains, most important first (as of 10 December 2026; nothing here has been played by
 hand, and the user judges the look):
 1. The cumulus: the Sea of Thieves finish (above); grain in their shade (no temporal
