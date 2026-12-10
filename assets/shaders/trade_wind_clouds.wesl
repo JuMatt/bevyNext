@@ -39,6 +39,23 @@ import bevy_pbr::prepass::utils::prepass_depth;
 /// g: smooth noise, b: finer bulges, a: the finest.
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var detail_texture: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var detail_sampler: sampler;
+/// One row of cumulus laid along a line by the journey: x, z where it begins, z, w where it
+/// ends, map coordinates (all zero: none).
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var<uniform> row: vec4<f32>;
+
+/// How much the journey's row raises the field at `q` (map coordinates less the drift): a band
+/// two hundred metres wide along the line, fixed to the map (it marks lift there).
+fn row_boost(q: vec2<f32>) -> f32 {
+    let v = row.zw - row.xy;
+    let length2 = dot(v, v);
+    if length2 < 1.0 {
+        return 0.0;
+    }
+    let p = q + vec2<f32>(params.z, params.w) * globals.time - row.xy;
+    let t = dot(p, v) / length2;
+    let off = length(p - v * clamp(t, 0.0, 1.0));
+    return exp(-off * off / (170.0 * 170.0)) * smoothstep(-0.03, 0.02, t) * (1.0 - smoothstep(0.98, 1.03, t));
+}
 
 const FIELD_TILE: f32 = 65536.0;
 const DETAIL_TILE: f32 = 520.0;
@@ -112,7 +129,11 @@ fn cumulus_column(q: vec2<f32>, rows: vec3<f32>) -> vec2<f32> {
     // Streets: the field raised along lines downwind and lowered between them, so the clouds
     // of a row survive the threshold and those between rows do not. The lines wander
     let wave = sin(dot(q, rows.xy) + (f.b - 0.5) * 20.0);
-    return vec2<f32>((f.r + wave * rows.z - params.x) / params.y, f.g);
+    // (the journey's row: the field raised along it, and the clouds kept small, so it is a line
+    // of separate small cumulus and not a wall)
+    let boost = row_boost(q);
+    let field = mix(f.r, params.x + params.y * (1.35 * smoothstep(0.22, 0.68, f.r) - 0.2), boost);
+    return vec2<f32>((field + wave * rows.z * (1.0 - boost) - params.x) / params.y, mix(f.g, f.g * 0.6, boost));
 }
 
 /// How far inside the smooth body of that cloud the height `h` (0 base to 1 top of the slab)

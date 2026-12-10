@@ -165,11 +165,13 @@ pub struct Sky {
     pub floor: Option<f32>,
     /// The squall's wall: a point on its foot and the way it moves (map x, z).
     pub wall: Option<(Vec2, Vec2)>,
+    /// A row of small cumulus from one point to another (map x, z), drawn by the cloud layer.
+    pub row: Option<(Vec2, Vec2)>,
 }
 
 impl Sky {
     fn fair() -> Self {
-        Self { visibility: 110_000.0, fog: Vec3::new(0.62, 0.74, 0.86), cover: 1.0, cloud_base: 1300.0, dark: 0.0, rain: 0.0, tower: false, floor: None, wall: None }
+        Self { visibility: 110_000.0, fog: Vec3::new(0.62, 0.74, 0.86), cover: 1.0, cloud_base: 1300.0, dark: 0.0, rain: 0.0, tower: false, floor: None, wall: None, row: None }
     }
 }
 
@@ -1609,6 +1611,17 @@ fn bird_pile(c: &mut Ctx) {
         0 => {
             // A lone seabird overhead, outbound: morning birds come from land. Back along its line
             if c.first() {
+                // A row of small clouds runs downwind toward the smudge of birds, with lift
+                // under it: surf and climb along it (design section 8)
+                let from = c.life.canoe.position().xz() + (pile.xz() - c.life.canoe.position().xz()).normalize_or(Vec2::X) * 400.0;
+                let to = pile.xz() - (pile.xz() - from).normalize_or(Vec2::X) * 900.0;
+                c.j.sky.row = Some((from, to));
+                let along = to - from;
+                let n = (along.length() / 550.0) as usize;
+                for k in 0..=n {
+                    let at = from + along * (k as f32 / n.max(1) as f32);
+                    c.j.env.thermals.push(Thermal { at, radius: 190.0, strength: 1.9, bottom: 8.0, top: c.j.sky.cloud_base });
+                }
                 let at = c.life.canoe.position() + Vec3::new(900.0, 45.0, 60.0);
                 c.life.spawn.push(Spawn::new(Kind::Passing, at).going(Vec3::new(-17.0, 0.0, -1.0)));
                 c.life.canoe.mode = CanoeMode::Follow;
@@ -2586,6 +2599,7 @@ fn weather(
     now.tower = want.tower;
     now.floor = want.floor;
     now.wall = want.wall;
+    now.row = want.row;
     let sky = *now;
     j.lightning = (j.lightning - dt * 2.2).max(0.0);
     let flash = j.lightning * j.lightning;
@@ -2630,6 +2644,13 @@ fn weather(
     }
     let ids: Vec<_> = clouds.ids().collect();
     for id in ids {
+        let Some(material) = clouds.get(id) else { continue };
+        let row = sky.row.map_or(Vec4::ZERO, |(a, b)| Vec4::new(a.x, a.y, b.x, b.y));
+        if material.row != row {
+            if let Some(mut material) = clouds.get_mut(id) {
+                material.row = row;
+            }
+        }
         let Some(material) = clouds.get(id) else { continue };
         if (material.params.x - sky.cover).abs() > 0.004 || material.sun.truncate().dot(towards_cloud) < 0.9995 || (material.slab.x - sky.cloud_base).abs() > 1.0 {
             if let Some(mut material) = clouds.get_mut(id) {

@@ -1389,6 +1389,7 @@ fn setup(
                 ),
                 origin: Vec4::ZERO,
                 streets: Vec4::new(0.0, 0.0, config.cloud_streets, 2600.0),
+                row: Vec4::ZERO,
                 field: images.add(cloud_field()),
                 detail: images.add(cloud_detail()),
             })),
@@ -3846,6 +3847,10 @@ struct CloudMaterial {
     /// z: how strongly the clouds gather into rows, 0 to 1, w: metres from one row to the next.
     #[uniform(4)]
     streets: Vec4,
+    /// One row of cumulus laid along a line by the journey (chapter 2's dawn, with lift under
+    /// it): x, z where it begins and z, w to where it ends (map coordinates); all zero: none.
+    #[uniform(9)]
+    pub row: Vec4,
     /// Where the clouds are, seen from above ([`cloud_field`]).
     #[texture(5)]
     #[sampler(6)]
