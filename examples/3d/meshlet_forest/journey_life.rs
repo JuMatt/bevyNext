@@ -921,7 +921,11 @@ pub fn spawner(
             let base = (Transform::from_scale(Vec3::splat(s.scale)), Visibility::Inherited);
             match s.kind {
                 Kind::ForestBird => {
-                    commands.spawn((creature, model(&server, "tern"), base, bird_wings(4.6, 0.75, 0.45)));
+                    // (Tahiti's forest birds are dark: the monarch, black; the fruit dove and
+                    // the kingfisher dark green and blue at a distance. The white tern's model
+                    // made white specks of them: the noddy's, smaller, beating fast)
+                    let small = (Transform::from_scale(Vec3::splat(s.scale * 0.75)), Visibility::Inherited);
+                    commands.spawn((creature, model(&server, "noddy"), small, bird_wings(7.5, 0.8, 0.25)));
                 }
                 Kind::Flock | Kind::Wild | Kind::Leaving | Kind::Rising => {
                     if s.kind == Kind::Flock {
