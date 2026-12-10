@@ -2132,7 +2132,12 @@ fn fly(
         // away in the last few metres, as it does for every seabird that skims)
         let cushion = if air.at_sea { 0.3 + 0.7 * smoothstep(1.0, 7.0, air.above) } else { 1.0 };
         air.pop *= (-2.2 * dt).exp();
-        t.translation.y += (air.lift - 1.4 * air.sink * cushion * (1.0 - hover) + 3.0 * flap_in + air.pop) * dt;
+        // (flapping climbs 3 m/s in still air, the glide's sink beaten: on top of it, the bird
+        // climbed 1.6, 40 m for a bar of stamina where the design has 75; rain's extra sink is
+        // still paid)
+        let still_sink = 1.4 * cushion * (1.0 - hover);
+        let rain_sink = 1.4 * (air.sink - 1.0).max(0.0) * cushion * (1.0 - hover);
+        t.translation.y += (air.lift - still_sink * (1.0 - flap_in) - rain_sink + 3.0 * flap_in + air.pop) * dt;
         t.translation += (air.wind + air.carry * hover) * dt;
     }
     if hover > 0.0 {
