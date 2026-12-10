@@ -136,7 +136,10 @@ use bevy::{
     },
     prelude::*,
     render::{
-        render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
+        render_resource::{
+            AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor,
+            TextureViewDimension,
+        },
         view::screenshot::{save_to_disk, Screenshot},
     },
     shader::ShaderRef,
@@ -1439,6 +1442,12 @@ fn setup(
             ("forest_floor_nor_gl_2k", false),
         ]
         .map(|(name, srgb)| images.add(texture_with_mips(&format!("trade_wind/pbr/textures/{name}.png"), srgb)));
+        // The mountains' photographed moss, rock and lichen rock, one layer each (colour with
+        // height in alpha; normal with occlusion in alpha): `docs/trade_wind/mountain_textures.py`
+        let mountain = [("diffh", true), ("nor", false)].map(|(map, srgb)| {
+            let paths = ["moss", "rock", "lichen"].map(|layer| format!("trade_wind/pbr/textures/mountain_{layer}_{map}_2k.png"));
+            images.add(texture_array_with_mips(&paths, srgb))
+        });
         tahiti::spawn(
             &mut commands,
             dem.clone(),
@@ -1449,6 +1458,7 @@ fn setup(
             canopy,
             sand,
             sediment,
+            mountain,
             sun_rotation(&config) * Vec3::Z,
             &mut river_materials,
             &mut map_origin,
@@ -2311,6 +2321,25 @@ fn texture_with_mips(path: &str, srgb: bool) -> Image {
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
         anisotropy_clamp: 16,
+        ..default()
+    });
+    image
+}
+
+/// Textures of one size as the layers of one array, each with its mipmaps (see
+/// [`texture_with_mips`]), with its sampler.
+fn texture_array_with_mips(paths: &[String], srgb: bool) -> Image {
+    let layers: Vec<Image> = paths.iter().map(|p| texture_with_mips(p, srgb)).collect();
+    let mut image = layers[0].clone();
+    let mut data = Vec::new();
+    for layer in &layers {
+        assert_eq!(layer.size(), layers[0].size(), "{paths:?}: the layers' sizes differ");
+        data.extend_from_slice(layer.data.as_ref().expect("image data"));
+    }
+    image.data = Some(data);
+    image.texture_descriptor.size.depth_or_array_layers = layers.len() as u32;
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
         ..default()
     });
     image

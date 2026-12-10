@@ -60,6 +60,11 @@ const SKY_SHARE: f32 = 0.35;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(121) var floor_albedo: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(122) var floor_normal: texture_2d<f32>;
+/// The mountains' photographed moss, rock and lichen rock (`TerrainExtension::mountain_colour`):
+/// colour with height in alpha; OpenGL normal with occlusion in alpha; one layer each.
+@group(constants::MATERIAL_BIND_GROUP) @binding(127) var mountain_colour: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(128) var mountain_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(129) var mountain_normal: texture_2d_array<f32>;
 
 /// Parallax occlusion mapping: walks the view ray into the height field stored in `tex`'s
 /// alpha (1 = top), `depth` deep in uv units, and returns the uv where it meets the surface.
@@ -287,54 +292,226 @@ fn crowns(p: vec2<f32>, size: f32) -> vec3<f32> {
     return best;
 }
 
-/// Shrubs and their clumps on the high ground, 6 and 17 m across, read on the plane (`u`, `v`)
-/// of `p`'s projection: (shade about 1, its relief along u and v), each size fading to its
-/// mean where a pixel of `size` metres grows past it.
-fn shrub_clumps(p: vec2<f32>, size: f32) -> vec3<f32> {
-    let warp = vec2<f32>(value_noise(p / 7.0 + 1.0), value_noise(p / 7.0 + 8.0)) * 4.0;
-    let w_shrubs = 1.0 - smoothstep(0.8, 3.0, size);
-    let w_thickets = 1.0 - smoothstep(2.5, 9.0, size);
-    var shade = 1.0;
-    var relief = vec2<f32>(0.0);
-    if w_thickets > 0.0 {
-        let thickets = crowns(p * 0.97 + warp * 2.0 + vec2<f32>(31.0, -17.0), 17.0);
-        shade *= mix(1.0, (0.68 + 0.4 * thickets.z) / 0.9, w_thickets);
-        relief += thickets.xy * w_thickets * 0.2;
-        if w_shrubs > 0.0 {
-            let shrubs = crowns(p + warp, 6.0);
-            shade *= mix(1.0, (0.5 + 0.55 * shrubs.z) / 0.8, w_shrubs);
-            relief += shrubs.xy * w_shrubs * 0.25;
+/// The nearest plant of a scatter `size` metres apart around `p`: (offset from its centre over
+/// its radius, x and y; its height, 0 in the gaps to 1 at its top; its own number, 0 to 1).
+fn plant_cell(p: vec2<f32>, size: f32) -> vec4<f32> {
+    let g = p / size;
+    let cell = floor(g);
+    var best = vec4<f32>(0.0, 0.0, 0.0, 0.5);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let c = cell + vec2<f32>(f32(i), f32(j));
+            // (wrapped every 4096 cells: map coordinates are too large for the hash's `sin`)
+            let r = hash2(c - 4096.0 * floor(c / 4096.0));
+            let centre = c + 0.15 + r * 0.7;
+            let radius = 0.55 + r.x * 0.45;
+            let d = (g - centre) / radius;
+            let h = 1.0 - dot(d, d);
+            if h > best.z {
+                best = vec4<f32>(d, sqrt(max(h, 0.0)), fract(r.y * 13.7 + r.x * 3.1));
+            }
         }
     }
-    return vec3<f32>(shade, relief);
+    return best;
 }
 
-/// [`shrub_clumps`] on any slope, walls too: read on the three planes and blended by the
-/// normal `n` (read from above alone, on a wall it ran into streaks down the fall line). The
-/// shade, and the relief as a tilt for the normal in world space.
-fn shrub_clumps_triplanar(p: vec3<f32>, n: vec3<f32>, size: f32) -> vec4<f32> {
-    var w = n * n;
-    w = w * w;
-    w /= (w.x + w.y + w.z);
-    var shade = 0.0;
-    var tilt = vec3<f32>(0.0);
-    if w.y > 0.02 {
-        let c = shrub_clumps(p.xz, size);
-        shade += c.x * w.y;
-        tilt += vec3<f32>(c.y, 0.0, c.z) * w.y;
+/// The colour of a plant of species `pick` (0 to 1), `bias` shifting the mix towards fern and
+/// rosettes, or below zero towards the dark shrubs (from the photographs of Moorea's and
+/// Tahiti's crests: dark shrubs, the mid-green of Metrosideros and its kin, the uluhe fern, the
+/// yellow-green rosettes of 'ie'ie and sedge).
+fn scrub_palette(pick: f32, bias: f32) -> vec3<f32> {
+    let t = saturate(pick * (1.0 - abs(bias)) + max(bias, 0.0));
+    var c = mix(vec3<f32>(0.02, 0.04, 0.015), vec3<f32>(0.04, 0.075, 0.022), smoothstep(0.22, 0.3, t));
+    c = mix(c, vec3<f32>(0.07, 0.108, 0.026), smoothstep(0.56, 0.64, t));
+    c = mix(c, vec3<f32>(0.1, 0.128, 0.03), smoothstep(0.8, 0.86, t));
+    return c;
+}
+
+/// The plants' mean colour for `bias` (about what `scrub_palette` gives on average).
+fn scrub_mean(bias: f32) -> vec3<f32> {
+    return (scrub_palette(0.12, bias) * 0.26 + scrub_palette(0.43, bias) * 0.32
+        + scrub_palette(0.7, bias) * 0.23 + scrub_palette(0.93, bias) * 0.19);
+}
+
+/// The plants' colour on the high ground at `p` (map x, z), for a pixel `size` metres across:
+/// each patch of 19 m its species, each clump of 7.5 m mostly its patch's, each plant of 3 m
+/// mostly its clump's (`scrub_palette`), so species come in patches as on the photographs;
+/// each size fading to the mix of species where a pixel grows past it. Colour only: the form
+/// of the plants is the photographed moss's (`plant_cover`).
+fn scrub_species(p: vec2<f32>, size: f32, bias: f32) -> vec3<f32> {
+    let w4 = 1.0 - smoothstep(4.0, 14.0, size);
+    let w3 = 1.0 - smoothstep(1.6, 5.0, size);
+    let w2 = 1.0 - smoothstep(0.6, 2.0, size);
+    var colour = scrub_mean(bias);
+    if w4 > 0.0 {
+        let warp = (vec2<f32>(value_noise(p / 9.0 + 1.0), value_noise(p / 9.0 + 8.0)) - 0.5) * 6.0;
+        let c4 = plant_cell(p + warp + vec2<f32>(31.0, -17.0), 19.0);
+        colour = mix(colour, scrub_palette(c4.w, bias), w4);
+        if w3 > 0.0 {
+            let c3 = plant_cell(p + warp * 0.6 + vec2<f32>(-7.0, 3.0), 7.5);
+            let sp3 = select(c3.w, c4.w, fract(c3.w * 7.31) < 0.5);
+            colour = mix(colour, scrub_palette(sp3, bias), w3);
+            if w2 > 0.0 {
+                let c2 = plant_cell(p + warp * 0.3, 3.0);
+                let sp2 = select(c2.w, sp3, fract(c2.w * 5.13) < 0.55);
+                // (each plant's own colour softened at its edge, not cut)
+                colour = mix(colour, scrub_palette(sp2, bias), w2 * smoothstep(0.0, 0.35, c2.z));
+            }
+        }
     }
-    if w.x > 0.02 {
-        let c = shrub_clumps(p.zy, size);
-        shade += c.x * w.x;
-        tilt += vec3<f32>(0.0, c.z, c.y) * w.x;
+    return colour;
+}
+
+// ---- The mountains' photographed textures (`mountain_colour`, `mountain_normal`) ----
+
+/// The layers of the mountains' arrays.
+const MOSS: i32 = 0;
+const ROCK: i32 = 1;
+const LICHEN: i32 = 2;
+/// Their mean colours (linear, after `docs/trade_wind/mountain_textures.py`): what is read is
+/// their detail about these, coloured by the island's own palette.
+const MOSS_MEAN: vec3<f32> = vec3<f32>(0.0732, 0.1418, 0.0082);
+const ROCK_MEAN: vec3<f32> = vec3<f32>(0.015, 0.0143, 0.0131);
+
+/// Coordinates on the plane across `axis` (0: x, 1: y, 2: z) of `v`.
+fn on_plane(v: vec3<f32>, axis: u32) -> vec2<f32> {
+    if axis == 0u {
+        return v.zy;
     }
-    if w.z > 0.02 {
-        let c = shrub_clumps(p.xy, size);
-        shade += c.x * w.z;
-        tilt += vec3<f32>(c.y, c.z, 0.0) * w.z;
+    if axis == 1u {
+        return v.xz;
     }
-    let kept = select(w.x, 0.0, w.x <= 0.02) + select(w.y, 0.0, w.y <= 0.02) + select(w.z, 0.0, w.z <= 0.02);
-    return vec4<f32>(shade / max(kept, 1e-4), tilt / max(kept, 1e-4));
+    return v.xy;
+}
+
+/// The world directions of a plane's u and v (see `on_plane`).
+fn plane_u(axis: u32) -> vec3<f32> {
+    return select(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), axis == 1u), vec3<f32>(0.0, 0.0, 1.0), axis == 0u);
+}
+fn plane_v(axis: u32) -> vec3<f32> {
+    return select(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), axis == 1u), vec3<f32>(0.0, 1.0, 0.0), axis == 0u);
+}
+
+/// What one layer of the mountains' textures gives at a point: colour (height in alpha), and a
+/// tilt for the normal in world space (occlusion in w).
+struct MountainTexel {
+    colour: vec4<f32>,
+    tilt: vec4<f32>,
+}
+
+/// The two planes a surface faces most, and their weights (Quilez's biplanar mapping: two
+/// reads where triplanar takes three, the third's weight being near nothing wherever it would
+/// be read).
+struct Biplanar {
+    major: u32,
+    median: u32,
+    w: vec2<f32>,
+}
+
+fn biplanar(n: vec3<f32>) -> Biplanar {
+    var out: Biplanar;
+    let a = abs(n);
+    out.major = select(select(2u, 1u, a.y > a.z), 0u, a.x > a.y && a.x > a.z);
+    let minor = select(select(2u, 1u, a.y < a.z), 0u, a.x < a.y && a.x < a.z);
+    out.median = 3u - out.major - minor;
+    let am = select(select(a.z, a.y, out.major == 1u), a.x, out.major == 0u);
+    let ae = select(select(a.z, a.y, out.median == 1u), a.x, out.median == 0u);
+    var w = saturate((vec2<f32>(am, ae) - 0.5773) / (1.0 - 0.5773));
+    w = pow(w, vec2<f32>(1.5));
+    out.w = w / max(w.x + w.y, 1e-4);
+    return out;
+}
+
+/// Layer `layer` of the mountains' textures at world `p` (map coordinates), `tile` metres a
+/// repeat, on the planes `b`, with the position's screen derivatives `dx`, `dy` (taken by the
+/// caller where every pixel of the quad still runs).
+fn mountain_texel(layer: i32, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, tile: f32, b: Biplanar, n: vec3<f32>) -> MountainTexel {
+    var out: MountainTexel;
+    // (each plane's read shifted, so the two planes do not repeat together)
+    let uv_a = on_plane(p, b.major) / tile;
+    let uv_b = on_plane(p, b.median) / tile + vec2<f32>(0.37, 0.61);
+    let ca = textureSampleGrad(mountain_colour, mountain_sampler, uv_a, layer, on_plane(dx, b.major) / tile, on_plane(dy, b.major) / tile);
+    let cb = textureSampleGrad(mountain_colour, mountain_sampler, uv_b, layer, on_plane(dx, b.median) / tile, on_plane(dy, b.median) / tile);
+    let na = textureSampleGrad(mountain_normal, mountain_sampler, uv_a, layer, on_plane(dx, b.major) / tile, on_plane(dy, b.major) / tile);
+    let nb = textureSampleGrad(mountain_normal, mountain_sampler, uv_b, layer, on_plane(dx, b.median) / tile, on_plane(dy, b.median) / tile);
+    out.colour = ca * b.w.x + cb * b.w.y;
+    // (each plane's normal map tilts the normal along that plane's own directions)
+    let ta = (na.xy * 2.0 - 1.0);
+    let tb = (nb.xy * 2.0 - 1.0);
+    let tilt = (plane_u(b.major) * ta.x + plane_v(b.major) * ta.y) * b.w.x
+        + (plane_u(b.median) * tb.x + plane_v(b.median) * tb.y) * b.w.y;
+    out.tilt = vec4<f32>(tilt - n * dot(tilt, n), na.w * b.w.x + nb.w * b.w.y);
+    return out;
+}
+
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+/// The plants' cover on the high ground and the walls, from the photographed moss: its height
+/// map is a mass of cushions, a twenty-fifth of its tile across, and read at three sizes they
+/// are the tufts (12 m a tile: half a metre each), the shrubs (40 m: 1.6 m) and their
+/// thickets (130 m: 5 m) of the crests' photographs: lit on top, dark in the gaps between,
+/// which is what draws them from afar (its colour is only a fine speckle). Coloured `base`,
+/// shifted towards dark shrub or yellow-green rosette by the photograph's own broad blotches,
+/// read larger, so species come in patches. Where a size is smaller than a pixel its mipmaps
+/// give its mean, and it fades by itself. Colour (height in alpha) and the normal's tilt
+/// (occlusion in w).
+fn plant_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, base: vec3<f32>) -> MountainTexel {
+    var out: MountainTexel;
+    let b = biplanar(n);
+    let tufts = mountain_texel(MOSS, p * 1.03 + vec3<f32>(3.1, 0.0, 7.7), dx * 1.03, dy * 1.03, 12.0, b, n);
+    let shrubs = mountain_texel(MOSS, p, dx, dy, 40.0, b, n);
+    let thickets = mountain_texel(MOSS, p * 0.97 + vec3<f32>(-13.0, 5.0, 21.0), dx * 0.97, dy * 0.97, 130.0, b, n);
+    // (each read's light and shade: its cushions' height, about its mean)
+    // (the gaps between shrubs deep: the photographs' scrub is as much shadow as leaf)
+    let shade = mix(1.0, (0.22 + pow(tufts.colour.a, 1.6)) / 0.79, 0.6)
+        * ((0.08 + pow(shrubs.colour.a, 2.4)) / 0.5)
+        * mix(1.0, (0.12 + pow(thickets.colour.a, 2.0)) / 0.6, 0.75);
+    // (species: the photograph's broad blotches, read at the shrubs' and the thickets' sizes:
+    // above its mean towards the yellow-green rosettes and fern, below towards dark shrub)
+    let mean = luminance(MOSS_MEAN);
+    let blotch = (luminance(shrubs.colour.rgb) / mean - 1.0) * 1.6 + (luminance(thickets.colour.rgb) / mean - 1.0) * 1.2;
+    var colour = base * mix(vec3<f32>(1.0), select(vec3<f32>(0.6, 0.62, 0.7), vec3<f32>(1.45, 1.25, 1.05), blotch > 0.0), min(abs(blotch), 1.0));
+    // (and the leaves' own speckle up close)
+    colour *= mix(vec3<f32>(1.0), tufts.colour.rgb / MOSS_MEAN, 0.25);
+    out.colour = vec4<f32>(colour * shade, (tufts.colour.a + shrubs.colour.a * 2.0 + thickets.colour.a) * 0.25);
+    out.tilt = vec4<f32>(tufts.tilt.xyz * 0.4 + shrubs.tilt.xyz * 0.6 + thickets.tilt.xyz * 0.4,
+        mix(1.0, shrubs.tilt.w, 0.6) * mix(1.0, tufts.tilt.w, 0.4));
+    return out;
+}
+
+/// Bare rock on the high ground and the walls: the photographed dark rock at two sizes,
+/// coloured `base`, and the grey rock crusted with lichen over it by `lichen` (0 to 1). Colour
+/// (height in alpha) and the normal's tilt (occlusion in w).
+fn rock_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, base: vec3<f32>, lichen: f32) -> MountainTexel {
+    var out: MountainTexel;
+    let b = biplanar(n);
+    let near = mountain_texel(ROCK, p, dx, dy, 3.0, b, n);
+    let far = mountain_texel(ROCK, p * 0.97 + vec3<f32>(11.0, 3.0, -5.0), dx * 0.97, dy * 0.97, 13.0, b, n);
+    let mean = luminance(ROCK_MEAN);
+    let detail = pow(max(luminance(near.colour.rgb) / mean, 0.02), 0.8) * pow(max(luminance(far.colour.rgb) / mean, 0.02), 0.7);
+    var colour = base * detail;
+    var height = (near.colour.a + far.colour.a) * 0.5;
+    var tilt = near.tilt.xyz * 0.8 + far.tilt.xyz * 0.6;
+    var occlusion = near.tilt.w;
+    if lichen > 0.01 {
+        let crust = mountain_texel(LICHEN, p + vec3<f32>(5.0, 0.0, 2.0), dx, dy, 2.5, b, n);
+        // (grey: the photograph's crust is warmer and paler than the islands' lichen on basalt)
+        colour = mix(colour, vec3<f32>(luminance(crust.colour.rgb)) * vec3<f32>(0.5, 0.52, 0.47), lichen);
+        height = mix(height, crust.colour.a, lichen);
+        tilt = mix(tilt, crust.tilt.xyz, lichen);
+        occlusion = mix(occlusion, crust.tilt.w, lichen);
+    }
+    out.colour = vec4<f32>(colour, height);
+    out.tilt = vec4<f32>(tilt, occlusion);
+    return out;
+}
+
+/// The share of rock where plants and rock meet with `share` of rock, by their heights: the
+/// rock stands through the plants on its high points first, the plants fill its hollows.
+fn height_blend(share: f32, rock_height: f32, plant_height: f32) -> f32 {
+    return smoothstep(0.0, 0.2, share * 1.6 - 0.6 + (rock_height - plant_height) * 1.2);
 }
 
 /// Foam's lace: the distance to the nearest wall of a pattern of cells about 1 across (0 on
@@ -782,6 +959,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // cloud. Moss and low fern in patches of several greens, yellowing grass on the drier
     // spurs, and the island's dark basalt breaking through wherever the ground steepens or
     // the soil thins; up close the river stones' photograph, darkened, is the rock's face.
+    // (the position's screen derivatives for the mountains' textures, taken here, where every
+    // pixel of the quad still runs)
+    let dp_x = dpdx(in.world_position.xyz);
+    let dp_y = dpdy(in.world_position.xyz);
     let open = (1.0 - smoothstep(0.0, 1.5, canopy)) * (1.0 - saturate(sand_share * 3.0)) * (1.0 - saturate(mud_share * 3.0))
         * smoothstep(450.0, 700.0, in.world_position.y);
     if open > 0.01 {
@@ -795,17 +976,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let n3 = value_noise(pm / 2.1 + 7.0);
         let n4 = value_noise(pm / 95.0 + 21.0);
         let tone = 0.72 + 0.56 * (n1 * 0.4 + mix(0.5, n2, mid_o) * 0.35 + mix(0.5, n3, near_o) * 0.25);
-        // A closed carpet, as Tahiti's summit ridges are on photographs: dark shrubs (dwarf
-        // Metrosideros, Vaccinium), the yellow-green of the uluhe fern (Dicranopteris) in
-        // sweeps over the gentler slopes, olive sedge and grass on the broad tops
-        let shrub = vec3<f32>(0.03, 0.058, 0.02);
-        let fern = vec3<f32>(0.075, 0.105, 0.026);
-        let sedge = vec3<f32>(0.085, 0.085, 0.04);
-        // (the shrubs most of it: the fern in sweeps over a quarter)
-        let sweeps = smoothstep(0.55, 0.75, n4 * 0.55 + n1 * 0.3 + mix(0.5, n2, mid_o) * 0.15) * 0.85;
-        var ground = mix(shrub, fern, sweeps);
-        ground = mix(ground, sedge, smoothstep(0.62, 0.8, n1 * 0.5 + n4 * 0.5) * smoothstep(1700.0, 2000.0, in.world_position.y) * 0.7);
-        ground *= tone;
+        // A closed mat of plants, as Tahiti's and Moorea's crests are on photographs: dark
+        // shrubs (dwarf Metrosideros, Vaccinium), the uluhe fern's yellow-green in sweeps over
+        // the gentler slopes, the rosettes of 'ie'ie and sedge; olive sedge and grass on the
+        // highest tops (`plant_cover`, `scrub_species`)
+        let sweeps = smoothstep(0.55, 0.75, n4 * 0.55 + n1 * 0.3 + mix(0.5, n2, mid_o) * 0.15);
+        let bias = sweeps * 0.45 - 0.1;
+        let pm3 = vec3<f32>(pm.x, in.world_position.y, pm.y);
+        let cover = plant_cover(pm3, dp_x, dp_y, pbr_input.world_normal, scrub_mean(bias));
+        var ground = cover.colour.rgb;
+        ground = mix(ground, vec3<f32>(0.085, 0.085, 0.04) * (0.7 + 0.6 * n2), smoothstep(0.62, 0.8, n1 * 0.5 + n4 * 0.5) * smoothstep(1700.0, 2000.0, in.world_position.y) * 0.6);
+        ground *= 0.85 + 0.3 * n1;
         let slope_o = 1.0 - pbr_input.world_normal.y;
         // Basalt through it: in outcrops tens of metres across where the ground steepens,
         // more of it the higher (the summits' teeth are rock), not in specks
@@ -813,39 +994,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // (a slope of 40 degrees still carries the carpet; past 55 the rock shows through in
         // patches, past 65 most of it is rock; the summits' teeth have more)
         let rocky = smoothstep(0.62, 0.74, outcrop * 0.6 + smoothstep(0.25, 0.55, slope_o) * 0.62 + 0.22 * smoothstep(1750.0, 2150.0, in.world_position.y));
-        let stone_uv = p / 1.9;
-        let stone = textureSample(gravel_albedo, mud_albedo_sampler, stone_uv).rgb;
-        let stone_n = textureSample(gravel_normal, mud_albedo_sampler, stone_uv).rgb * 2.0 - 1.0;
-        // (weathered basalt: a dark grey-brown, paler where lichen and weathering take it)
-        // (green near red: redder, the faces read mauve in the low sun)
-        let rock = mix(vec3<f32>(0.064, 0.062, 0.057), stone * vec3<f32>(0.26, 0.255, 0.24), near_o)
-            * (0.75 + 0.5 * mix(0.5, value_noise(pm / 3.3 + 5.0), mid_o)) * mix(1.0, 1.35, smoothstep(0.6, 0.85, value_noise(pm / 7.0 + 2.0)));
-        // The carpet is a mass of small crowns, as the forest is a mass of big ones: lit
-        // tops, dark gaps, at two sizes, fading to their mean where they shrink below a
-        // pixel; and a volume, darker than its lit leaves even from afar
-        let warp = vec2<f32>(value_noise(pm / 6.0), value_noise(pm / 6.0 + 5.0)) * 4.0;
-        let bush = crowns(pm + warp, 1.8);
-        let clumps = crowns(pm * 0.93 + warp * 1.7 + vec2<f32>(13.0, -7.0), 5.5);
-        let w_bush = 1.0 - smoothstep(0.1, 0.45, size);
-        let w_clumps = 1.0 - smoothstep(0.4, 1.6, size);
-        let carpet = mix(0.72, 0.45 + 0.55 * bush.z, w_bush) * mix(0.85, 0.7 + 0.3 * clumps.z, w_clumps);
-        // (and thickets, held to a few metres a pixel: further off the carpet was a felt)
-        let thick_o = shrub_clumps_triplanar(vec3<f32>(pm.x, in.world_position.y, pm.y), pbr_input.world_normal, size);
-        ground *= carpet / 0.62 * thick_o.x;
+        // (dark basalt with a film of moss; high up, grey and crusted with lichen, as on the
+        // crests' photographs)
+        let rock_c = rock_cover(pm3, dp_x, dp_y, pbr_input.world_normal, vec3<f32>(0.045, 0.047, 0.042) * (0.8 + 0.4 * n2),
+            smoothstep(900.0, 1500.0, in.world_position.y) * smoothstep(0.45, 0.7, value_noise(pm / 19.0 + 3.0)) * 0.6);
+        let rock_share = height_blend(rocky, rock_c.colour.a, cover.colour.a);
+        let rock = rock_c.colour.rgb;
         // (moss in the rock's hollows)
-        ground = mix(ground, mix(rock, ground * 0.8, smoothstep(0.55, 0.8, n3) * 0.6), rocky);
+        ground = mix(ground, rock, rock_share);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, ground, open), 1.0);
         let N_o = pbr_input.world_normal;
         let T_o = normalize(vec3<f32>(1.0, 0.0, 0.0) - N_o * N_o.x);
         let B_o = cross(T_o, N_o);
-        let bump = stone_n.xy * rocky * near_o * 1.2
-            + (bush.xy * w_bush * 0.45 + clumps.xy * w_clumps * 0.12) * (1.0 - rocky);
-        pbr_input.N = normalize(mix(pbr_input.N, normalize(N_o + T_o * bump.x + B_o * bump.y), open));
-        let tilt_o = thick_o.yzw - N_o * dot(thick_o.yzw, N_o);
-        pbr_input.N = normalize(pbr_input.N + tilt_o * open * (1.0 - rocky));
+        let tilt_o = mix(cover.tilt, rock_c.tilt, rock_share);
+        pbr_input.N = normalize(pbr_input.N + tilt_o.xyz * open);
+        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, tilt_o.w, open));
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.92, open);
-        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, mix(0.72, 0.45 + 0.55 * carpet, w_clumps), open * (1.0 - rocky)));
-        pbr_input.specular_occlusion *= mix(1.0, 0.4, open * (1.0 - rocky));
+        // (a mat of leaves is a volume: what the eye sees of it is mostly leaves in their own
+        // shade, even where single plants are below a pixel)
+        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, 0.8, open * (1.0 - rock_share)));
+        pbr_input.specular_occlusion *= mix(1.0, 0.4, open * (1.0 - rock_share));
     }
 
     // Bare rock on the sheerest faces: grey scars where the cliff sheds its forest, streaked
@@ -919,24 +1087,25 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let chute = smoothstep(0.62, 0.84, value_noise(vec2<f32>(along / 9.0, h / 110.0)) * 0.75 + mix(0.5, value_noise(vec2<f32>(along / 3.1, h / 40.0)), near_w) * 0.25)
             * smoothstep(0.55, 0.78, face);
         let green = saturate(smoothstep(0.3, 0.55, patches + (0.86 - face) * 1.6 - 0.12 * bare_up - chute * 0.7) + ledge * mix(0.7, 0.5, bare_up) + seep * 0.3);
-        // (the open tops' greens: dark shrub, and the uluhe fern's yellow-green in sweeps tens
-        // of metres across, so a wall is not one felt of green)
+        // (the same mat of plants as on the open tops, a little darker and mossier on the walls)
         let sweep = smoothstep(0.5, 0.75, value_noise(pm / 70.0 + 13.0) * 0.6 + value_noise(pm / 23.0 + 5.0) * 0.4);
-        let fern = mix(vec3<f32>(0.026, 0.05, 0.017), vec3<f32>(0.06, 0.088, 0.024), sweep * 0.8)
-            * (0.8 + 0.4 * value_noise(pm / 9.0 + 2.0)) * mix(1.0, 0.7 + 0.6 * value_noise(pm / 2.3), near_w)
-            * mix(1.0, 0.75 + 0.5 * grain, near_w);
-        // Shrubs and their clumps on the green, lit tops and dark gaps: without them a wall
-        // was green felt from a few hundred metres
-        let clumps_c = shrub_clumps_triplanar(vec3<f32>(pm.x, h, pm.y), pbr_input.world_normal, size);
-        let face_colour = mix(rock, fern * clumps_c.x, green);
+        let pm3_c = vec3<f32>(pm.x, h, pm.y);
+        let cover_c = plant_cover(pm3_c, dp_x, dp_y, pbr_input.world_normal, scrub_mean(sweep * 0.4 - 0.2));
+        // (its lava layers' shades, read through the photographed rock; high up, grey and
+        // crusted with lichen, as on the crests' photographs)
+        let rock_cc = rock_cover(pm3_c, dp_x, dp_y, pbr_input.world_normal, rock / 0.85,
+            smoothstep(800.0, 1400.0, h) * smoothstep(0.45, 0.7, value_noise(pm / 17.0 + 9.0)) * 0.5);
+        let bare_c = height_blend(1.0 - green, rock_cc.colour.a, cover_c.colour.a);
+        let face_colour = mix(cover_c.colour.rgb, rock_cc.colour.rgb, bare_c);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, face_colour, cliff), 1.0);
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(0.86, 0.95, green), cliff);
         pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.2), cliff);
         // Each layer's face leans out a little under its ledge: a tilt in the normal (on the
         // bare rock only: over the ferns the layers' seams drew a net over every green slope)
         // (and not on the summits' cones, where level layers ringed each one like a beehive)
-        let tilt_c = clumps_c.yzw - pbr_input.world_normal * dot(clumps_c.yzw, pbr_input.world_normal);
-        pbr_input.N = normalize(pbr_input.N + tilt_c * green * cliff);
+        let tilt_c = mix(cover_c.tilt, rock_cc.tilt, bare_c);
+        pbr_input.N = normalize(pbr_input.N + tilt_c.xyz * cliff);
+        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, tilt_c.w, cliff));
         let bare = near_w * cliff * (1.0 - green) * (1.0 - 0.85 * bare_up_l);
         pbr_input.N = normalize(pbr_input.N + vec3<f32>(0.0, (0.5 - f) * 0.25 * bare, 0.0));
         pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, 0.6 + 0.4 * seam, bare));

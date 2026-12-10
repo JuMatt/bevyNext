@@ -1686,6 +1686,14 @@ pub struct TerrainExtension {
     /// x, y: map coordinates of the render origin (see `origin.rs`), for what is fixed to the map.
     #[uniform(124)]
     pub origin: Vec4,
+    /// The mountains' photographed moss, rock and lichen rock (ambientCG's Moss002 and Rock012,
+    /// Poly Haven's mossy_rock, all CC0; `docs/trade_wind/mountain_textures.py`): colour with
+    /// height in alpha, and OpenGL normal with occlusion in alpha, one array layer each.
+    #[texture(127, dimension = "2d_array")]
+    #[sampler(128)]
+    pub mountain_colour: Handle<Image>,
+    #[texture(129, dimension = "2d_array")]
+    pub mountain_normal: Handle<Image>,
     /// What the bird left in the sand ([`SandMarks`]).
     #[uniform(125)]
     pub marks: SandMarkList,
@@ -2802,6 +2810,7 @@ pub fn spawn(
     canopy_texture: Handle<Image>,
     sand: [Handle<Image>; 3],
     sediment: [Handle<Image>; 7],
+    mountain: [Handle<Image>; 2],
     towards_sun: Vec3,
     river_materials: &mut Assets<RiverMaterial>,
     origin: &mut MapOrigin,
@@ -2858,6 +2867,8 @@ pub fn spawn(
             gravel_arm: sediment[4].clone(),
             floor_albedo: sediment[5].clone(),
             floor_normal: sediment[6].clone(),
+            mountain_colour: mountain[0].clone(),
+            mountain_normal: mountain[1].clone(),
             origin: Vec4::ZERO,
             marks: SandMarkList::default(),
             sand_zones: dem.sand_zones(),
