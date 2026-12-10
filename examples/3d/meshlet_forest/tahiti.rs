@@ -3893,7 +3893,8 @@ const TREE_CELL: f32 = 64.0;
 /// Real trees stand within this many metres of the camera (`TREE_RADIUS`).
 pub fn tree_radius() -> f32 {
     static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 6000.0))
+    // (the user, 10 December: the vegetation 30 % further, 6 km before)
+    *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 7800.0))
 }
 /// Planting grid spacing in metres.
 /// (the island trees' crowns are 15 to 25 m across: closer planting only stacks crowns)

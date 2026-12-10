@@ -314,6 +314,13 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   choice.
 - **The shore's little waves only near**: the overlay's shore break and the swash on the
   sand fade out from 250 to 650 m (from afar they were a white rim round every beach).
+- **The vegetation 30 % further** (the user): real trees to 7.8 km (`TREE_RADIUS`, 6 before;
+  the terrain's drawn canopy takes over past them, `canopy_fade`), grass to 91 m
+  (`GRASS_RADIUS`, 70), the props' tiers to 1,040, 390 and 182 m (800, 300, 140). Cost, measured
+  back to back on the same free-flight view: 39.2 ms against 38.8 with the old reaches and 38.4
+  without props, so half a millisecond to a millisecond and a half. The same view measured
+  31.7 ms twenty minutes earlier: the machine had slowed after a long run of tests, so the
+  budget wants checking on a rested machine.
 
 What remains, most important first (as of 10 December 2026; nothing here has been played by
 hand, and the user judges the look):

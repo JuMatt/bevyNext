@@ -95,11 +95,12 @@ struct Tier {
 }
 
 /// Boulders, logs and rubble; low plants; cobbles, branches and shells.
-// (reach: where a piece of the tier's size is about two pixels tall at 720p)
+// (reach: where a piece of the tier's size is about two pixels tall at 720p; 30 % further
+// since the user asked for the vegetation to reach further, 10 December)
 const TIERS: [Tier; 3] = [
-    Tier { cell: 128.0, reach: 800.0, spacing: 3.0, shadows: true },
-    Tier { cell: 64.0, reach: 300.0, spacing: 0.9, shadows: true },
-    Tier { cell: 32.0, reach: 140.0, spacing: 0.7, shadows: false },
+    Tier { cell: 128.0, reach: 1040.0, spacing: 3.0, shadows: true },
+    Tier { cell: 64.0, reach: 390.0, spacing: 0.9, shadows: true },
+    Tier { cell: 32.0, reach: 182.0, spacing: 0.7, shadows: false },
 ];
 
 /// A piece ready to plant.

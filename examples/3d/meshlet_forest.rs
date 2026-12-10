@@ -367,7 +367,8 @@ impl Config {
             meadow: layout == "meadow" || valley || island,
             valley,
             fog: env_or("FOG", 9000.0),
-            grass_radius: env_or("GRASS_RADIUS", if valley { 120.0 } else if island { 70.0 } else { 200.0 }),
+            // (the island's 30 % further than its first 70 m: the user, 10 December)
+            grass_radius: env_or("GRASS_RADIUS", if valley { 120.0 } else if island { 91.0 } else { 200.0 }),
             // The valley's 4 km terrain as clusters breaks (coarse clusters kilometres across
             // decode to stray giant triangles); it is a mesh, dense near the camera, instead
             terrain_clusters: env_or("TERRAIN", if valley { "mesh" } else { "clusters" }.to_string())
