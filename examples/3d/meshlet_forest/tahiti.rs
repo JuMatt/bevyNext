@@ -461,14 +461,17 @@ impl Dem {
         let crest = if convex * high * free > 0.0 {
             let ridged = |px: f32, pz: f32, o: u32| {
                 let n = fbm(px, pz, o);
-                let r = 1.0 - (n * 2.2).abs().min(1.0);
+                let r = 1.0 - crease(n * 2.2, spacing / 160.0).min(1.0);
                 r * r
             };
             let knob = |size: f32, ox: f32, oz: f32| crowns(x + ox, z + oz, size).powf(0.6);
             // (each term less its own mean, so leaving one out moves nothing on average)
+            // (the knobs along some stretches of a crest, not all: one every 23 m all along
+            // read as a saw's teeth)
+            let stretch = ((fbm(x / 260.0 - 17.0, z / 260.0 + 3.0, 2) + 0.05) / 0.2).clamp(0.0, 1.0);
             ((ridged(x / 160.0 + 3.0, z / 160.0 - 7.0, 3) * 20.0 - 5.0) * keep(160.0)
-                + (knob(64.0, 13.0, -7.0) * 13.0 - 5.5) * keep(64.0)
-                + (knob(23.0, -5.0, 31.0) * 4.5 - 1.5) * keep(23.0))
+                + (knob(64.0, 13.0, -7.0) * 13.0 - 5.5) * keep(64.0) * (0.4 + 0.6 * stretch)
+                + (knob(23.0, -5.0, 31.0) * 4.5 - 1.5) * keep(23.0) * stretch * 0.6)
                 * convex * high * free
         } else {
             0.0
@@ -488,7 +491,9 @@ impl Dem {
             let step = step * step * (3.0 - 2.0 * step);
             // (only where the face is steep enough to show them: on a vegetated slope of 40
             // degrees they read as a contour map's lines)
-            (step - f) * 13.0 * 0.32 * ((slope - 0.9) / 0.7).clamp(0.0, 1.0) * free * keep(12.0) * broken
+            // (and not along the crests: there each layer's step stood up as a tooth, and a
+            // crest climbing through them was a saw)
+            (step - f) * 13.0 * 0.32 * ((slope - 0.9) / 0.7).clamp(0.0, 1.0) * free * keep(12.0) * broken * (1.0 - 0.9 * convex)
         } else {
             0.0
         };
@@ -517,14 +522,14 @@ impl Dem {
             // On the summits, crags: ridged noise (sharp creases where plain noise is round),
             // fins and teeth of rock tens of metres high, and the notches between them
             let crags = if model > 1350.0 {
-                let ridged = |px: f32, pz: f32| {
-                    let r = 1.0 - (fbm(px, pz, 3) * 2.4).abs().min(1.0);
+                let ridged = |px: f32, pz: f32, wavelength: f32| {
+                    let r = 1.0 - crease(fbm(px, pz, 3) * 2.4, spacing / wavelength).min(1.0);
                     r * r * r
                 };
                 // (on the highest summits the same creases as teeth with notches cut between
                 // them, so the summits keep their height and come to a saw-toothed crest)
                 let level = 0.3 + 0.7 * smooth(1450.0, 2000.0, model);
-                ((ridged(x / 230.0 - 4.0, z / 230.0 + 11.0) - level) * 60.0 * keep(230.0) + (ridged(x / 85.0 + 7.0, z / 85.0 - 2.0) - level) * 22.0 * keep(85.0))
+                ((ridged(x / 230.0 - 4.0, z / 230.0 + 11.0, 230.0) - level) * 60.0 * keep(230.0) + (ridged(x / 85.0 + 7.0, z / 85.0 - 2.0, 85.0) - level) * 22.0 * keep(85.0))
                     * smooth(1350.0, 1750.0, model)
             } else {
                 0.0
@@ -548,6 +553,7 @@ impl Dem {
         } else {
             0.0
         };
+        let massif = massif - self.arete(x, z, spacing) * free * clear;
         let detail = (rough + fine + gullies + crest + strata) * beach * (0.25 + 0.75 * clear) + massif;
         // What 30 m cells cannot hold, down to a metre: hummocks, hollows and roots on land;
         // on the beach a berm where the waves stop, scalloped into cusps, and low dunes behind
@@ -578,6 +584,73 @@ impl Dem {
         // Land stays above the sea, or the ocean shows through it in the sea texture's square
         // cells (a fan graded at a river mouth went below it)
         if carved.is_finite() { carved.max(0.3) } else { model }
+    }
+
+    /// How far to lower the ground at `x`, `z` below the model, in metres, so that its
+    /// crests come to an edge (for a mesh of `spacing`: see [`Dem::ground_at`]). Tahiti's ridges
+    /// are arêtes: a crest a few metres wide, walls falling from it at 50 to 70 degrees for
+    /// hundreds of metres into the next valley. The 30 m model rounds every one into a broad
+    /// back, and its summits, holes in the radar survey filled smooth, into domes: from the
+    /// air the massif was a cluster of sugar loaves. So the ground under each crest is taken
+    /// down, the more the nearer the crest, to nothing at the crest itself (which keeps its
+    /// height) and nothing 200 m below it (the valleys are left as they are).
+    ///
+    /// How far below its crest a point lies comes from the model's slope and curvature across
+    /// the crest (a parabola's: the slope across squared over twice the curvature), so no
+    /// crest line need be found: the curvature's most convex direction is across the ridge,
+    /// and the slope along a ridge does not count. On a dome both directions are convex, and
+    /// both count.
+    fn arete(&self, x: f32, z: f32, spacing: f32) -> f32 {
+        const BELOW: f32 = 200.0;
+        const STRENGTH: f32 = 1.4;
+        let h = self.model(x, z);
+        // (from 200 m: the spurs between the valleys come to edges low down too)
+        let up = ((h - 200.0) / 350.0).clamp(0.0, 1.0);
+        if up <= 0.0 {
+            return 0.0;
+        }
+        let s = 45.0;
+        let at = |dx: f32, dz: f32| self.model(x + dx * s, z + dz * s);
+        let (e, w, n, so) = (at(1.0, 0.0), at(-1.0, 0.0), at(0.0, -1.0), at(0.0, 1.0));
+        let g = Vec2::new(e - w, so - n) / (2.0 * s);
+        let hxx = (e - 2.0 * h + w) / (s * s);
+        let hzz = (so - 2.0 * h + n) / (s * s);
+        let hxz = (at(1.0, 1.0) - at(1.0, -1.0) - at(-1.0, 1.0) + at(-1.0, -1.0)) / (4.0 * s * s);
+        // The curvature's two directions: `l1` the most convex (most negative)
+        let mean = 0.5 * (hxx + hzz);
+        let spread = (0.25 * (hxx - hzz) * (hxx - hzz) + hxz * hxz).sqrt();
+        let (l1, l2) = (mean - spread, mean + spread);
+        // (convex across: anything flatter is a slope or a valley, left alone)
+        if l1 > -2e-4 {
+            return 0.0;
+        }
+        let e1 = if hxz.abs() > 1e-7 {
+            Vec2::new(hxz, l1 - hxx).normalize_or(Vec2::X)
+        } else if hxx < hzz {
+            Vec2::X
+        } else {
+            Vec2::Y
+        };
+        let e2 = e1.perp();
+        let below_1 = g.dot(e1).powi(2) / (2.0 * -l1);
+        // (along a ridge the curvature is near zero, and its slope there is the ridge
+        // climbing, not a flank: counted as the second direction is as convex as the first)
+        let dome = ((l2 / l1 - 0.3) / 0.4).clamp(0.0, 1.0);
+        let below_2 = if l2 < 0.0 { (g.dot(e2).powi(2) / (2.0 * -l2)).min(BELOW) } else { BELOW };
+        let below = below_1 + dome * below_2;
+        let t = below / BELOW;
+        if t >= 1.0 {
+            return 0.0;
+        }
+        // (the edge as sharp as the mesh can draw it: rounded over a spacing and a half
+        // either side of the crest, by this crest's own curvature. Sharper, a crest running
+        // across the mesh's grid touched a vertex every cell or two, and each stood up as a
+        // tooth: a far ridge came out a comb, a near one a saw. The ground the bird meets is
+        // rounded as the nearest mesh draws it)
+        let reach = 1.5 * spacing.max(7.5);
+        let soft = -l1 * reach * reach / (2.0 * BELOW);
+        let edge = (t + soft).sqrt() - soft.sqrt();
+        STRENGTH * BELOW * edge * (1.0 - t) * (1.0 - t) * up
     }
 
     /// Direction straight down the elevation model's slope (unit, or zero on flat ground).
@@ -1231,6 +1304,14 @@ fn value_noise(x: f32, y: f32) -> f32 {
     let a = hash2(i, j) + (hash2(i + 1, j) - hash2(i, j)) * u;
     let b = hash2(i, j + 1) + (hash2(i + 1, j + 1) - hash2(i, j + 1)) * u;
     a + (b - a) * v - 0.5
+}
+
+/// `|v|` with its crease rounded as a mesh `share` of the noise's wavelength apart can draw it
+/// (ridged noise's crease is sharper than any spacing: sampled every 30 or 60 m, a far ridge
+/// of it came out a comb, a tooth wherever a vertex fell on the crease).
+fn crease(v: f32, share: f32) -> f32 {
+    let e = 1.2 * share;
+    (v * v + e * e).sqrt() - e
 }
 
 /// Fractal value noise, about -0.5..0.5.

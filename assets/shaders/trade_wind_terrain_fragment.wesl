@@ -287,6 +287,56 @@ fn crowns(p: vec2<f32>, size: f32) -> vec3<f32> {
     return best;
 }
 
+/// Shrubs and their clumps on the high ground, 6 and 17 m across, read on the plane (`u`, `v`)
+/// of `p`'s projection: (shade about 1, its relief along u and v), each size fading to its
+/// mean where a pixel of `size` metres grows past it.
+fn shrub_clumps(p: vec2<f32>, size: f32) -> vec3<f32> {
+    let warp = vec2<f32>(value_noise(p / 7.0 + 1.0), value_noise(p / 7.0 + 8.0)) * 4.0;
+    let w_shrubs = 1.0 - smoothstep(0.8, 3.0, size);
+    let w_thickets = 1.0 - smoothstep(2.5, 9.0, size);
+    var shade = 1.0;
+    var relief = vec2<f32>(0.0);
+    if w_thickets > 0.0 {
+        let thickets = crowns(p * 0.97 + warp * 2.0 + vec2<f32>(31.0, -17.0), 17.0);
+        shade *= mix(1.0, (0.68 + 0.4 * thickets.z) / 0.9, w_thickets);
+        relief += thickets.xy * w_thickets * 0.2;
+        if w_shrubs > 0.0 {
+            let shrubs = crowns(p + warp, 6.0);
+            shade *= mix(1.0, (0.5 + 0.55 * shrubs.z) / 0.8, w_shrubs);
+            relief += shrubs.xy * w_shrubs * 0.25;
+        }
+    }
+    return vec3<f32>(shade, relief);
+}
+
+/// [`shrub_clumps`] on any slope, walls too: read on the three planes and blended by the
+/// normal `n` (read from above alone, on a wall it ran into streaks down the fall line). The
+/// shade, and the relief as a tilt for the normal in world space.
+fn shrub_clumps_triplanar(p: vec3<f32>, n: vec3<f32>, size: f32) -> vec4<f32> {
+    var w = n * n;
+    w = w * w;
+    w /= (w.x + w.y + w.z);
+    var shade = 0.0;
+    var tilt = vec3<f32>(0.0);
+    if w.y > 0.02 {
+        let c = shrub_clumps(p.xz, size);
+        shade += c.x * w.y;
+        tilt += vec3<f32>(c.y, 0.0, c.z) * w.y;
+    }
+    if w.x > 0.02 {
+        let c = shrub_clumps(p.zy, size);
+        shade += c.x * w.x;
+        tilt += vec3<f32>(0.0, c.z, c.y) * w.x;
+    }
+    if w.z > 0.02 {
+        let c = shrub_clumps(p.xy, size);
+        shade += c.x * w.z;
+        tilt += vec3<f32>(c.y, c.z, 0.0) * w.z;
+    }
+    let kept = select(w.x, 0.0, w.x <= 0.02) + select(w.y, 0.0, w.y <= 0.02) + select(w.z, 0.0, w.z <= 0.02);
+    return vec4<f32>(shade / max(kept, 1e-4), tilt / max(kept, 1e-4));
+}
+
 /// Foam's lace: the distance to the nearest wall of a pattern of cells about 1 across (0 on
 /// a wall), their centres drifting with `t`, repeating every `period` cells. Bubbles pack into cells and what is left of
 /// thinning foam is their walls, so cut near 0 this gives strings, cut high a closed sheet.
@@ -769,7 +819,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // (weathered basalt: a dark grey-brown, paler where lichen and weathering take it)
         // (green near red: redder, the faces read mauve in the low sun)
         let rock = mix(vec3<f32>(0.064, 0.062, 0.057), stone * vec3<f32>(0.26, 0.255, 0.24), near_o)
-            * (0.75 + 0.5 * value_noise(pm / 3.3 + 5.0)) * mix(1.0, 1.35, smoothstep(0.6, 0.85, value_noise(pm / 7.0 + 2.0)));
+            * (0.75 + 0.5 * mix(0.5, value_noise(pm / 3.3 + 5.0), mid_o)) * mix(1.0, 1.35, smoothstep(0.6, 0.85, value_noise(pm / 7.0 + 2.0)));
         // The carpet is a mass of small crowns, as the forest is a mass of big ones: lit
         // tops, dark gaps, at two sizes, fading to their mean where they shrink below a
         // pixel; and a volume, darker than its lit leaves even from afar
@@ -779,7 +829,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let w_bush = 1.0 - smoothstep(0.1, 0.45, size);
         let w_clumps = 1.0 - smoothstep(0.4, 1.6, size);
         let carpet = mix(0.72, 0.45 + 0.55 * bush.z, w_bush) * mix(0.85, 0.7 + 0.3 * clumps.z, w_clumps);
-        ground *= carpet / 0.62;
+        // (and thickets, held to a few metres a pixel: further off the carpet was a felt)
+        let thick_o = shrub_clumps_triplanar(vec3<f32>(pm.x, in.world_position.y, pm.y), pbr_input.world_normal, size);
+        ground *= carpet / 0.62 * thick_o.x;
         // (moss in the rock's hollows)
         ground = mix(ground, mix(rock, ground * 0.8, smoothstep(0.55, 0.8, n3) * 0.6), rocky);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, ground, open), 1.0);
@@ -789,6 +841,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let bump = stone_n.xy * rocky * near_o * 1.2
             + (bush.xy * w_bush * 0.45 + clumps.xy * w_clumps * 0.12) * (1.0 - rocky);
         pbr_input.N = normalize(mix(pbr_input.N, normalize(N_o + T_o * bump.x + B_o * bump.y), open));
+        let tilt_o = thick_o.yzw - N_o * dot(thick_o.yzw, N_o);
+        pbr_input.N = normalize(pbr_input.N + tilt_o * open * (1.0 - rocky));
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.92, open);
         pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, mix(0.72, 0.45 + 0.55 * carpet, w_clumps), open * (1.0 - rocky)));
         pbr_input.specular_occlusion *= mix(1.0, 0.4, open * (1.0 - rocky));
@@ -839,7 +893,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let joints = value_noise(vec2<f32>(along / 1.3, h / 30.0)) * 0.5 + value_noise(vec2<f32>(across / 1.3, h / 30.0)) * 0.5;
         let grain = value_noise(pm / 0.9 + h) * 0.5 + 0.5 * value_noise(vec2<f32>(along, h) / 3.5);
         let layered = near_w * (1.0 - 0.8 * bare_up_l);
-        var rock = vec3<f32>(0.06, 0.058, 0.054)
+        // (dark basalt under a film of algae and lichen: a little green in its grey)
+        var rock = vec3<f32>(0.05, 0.052, 0.046)
             * mix(0.9, 0.7 + 0.5 * tone, layered)
             * mix(0.9, 0.62 + 0.38 * seam, layered)
             * mix(1.0, 0.75 + 0.5 * joints, near_w)
@@ -850,19 +905,38 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // Green: on the ledges (the top of each layer), in patches, and wherever the face eases
         let ledge = smoothstep(0.7, 0.95, f) * near_w;
         // (along the layers more than down them: growth follows the ledges)
-        let patches = value_noise(pm / 16.0 + vec2<f32>(5.0, 1.0)) * 0.5 + value_noise(vec2<f32>(along / 11.0, h / 4.0)) * 0.5;
-        // (high up, on the summits, more of it bare: thin soil, wind, frost-free but cloud-
-        // soaked rock that sheds its moss in falls)
+        // (each fine term fading to its mean where a pixel grows past it: read from a
+        // kilometre and more, they drew a woven hatch over every green wall)
+        let patches = value_noise(pm / 16.0 + vec2<f32>(5.0, 1.0)) * 0.5 + mix(0.5, value_noise(vec2<f32>(along / 11.0, h / 4.0)), near_w) * 0.5;
+        // (high up, on the summits, a little more of it bare: thin soil, wind, cloud-soaked
+        // rock that sheds its moss in falls. Only a little: on photographs Tahiti's walls are
+        // green to their crests, moss, fern and shrub on faces of 60 and 70 degrees, and the
+        // rock shows in runs down the sheerest of them and on the teeth; bare from 45
+        // degrees, the summits' cones were grey-mauve sugar loaves)
         let bare_up = smoothstep(1500.0, 2100.0, h);
-        let green = saturate(smoothstep(0.38, 0.6, patches + (0.8 - face) * 1.4 - 0.45 * bare_up) + ledge * mix(0.7, 0.35, bare_up) + seep * 0.3);
-        let fern = vec3<f32>(0.03, 0.062, 0.018) * (0.7 + 0.6 * value_noise(pm / 2.3)) * mix(1.0, 0.75 + 0.5 * grain, near_w);
-        let face_colour = mix(rock, fern, green);
+        // (runs of bare rock down the fall line, a few metres wide, tens long, where the face
+        // is sheerest: chutes the falls and slides keep clean)
+        let chute = smoothstep(0.62, 0.84, value_noise(vec2<f32>(along / 9.0, h / 110.0)) * 0.75 + mix(0.5, value_noise(vec2<f32>(along / 3.1, h / 40.0)), near_w) * 0.25)
+            * smoothstep(0.55, 0.78, face);
+        let green = saturate(smoothstep(0.3, 0.55, patches + (0.86 - face) * 1.6 - 0.12 * bare_up - chute * 0.7) + ledge * mix(0.7, 0.5, bare_up) + seep * 0.3);
+        // (the open tops' greens: dark shrub, and the uluhe fern's yellow-green in sweeps tens
+        // of metres across, so a wall is not one felt of green)
+        let sweep = smoothstep(0.5, 0.75, value_noise(pm / 70.0 + 13.0) * 0.6 + value_noise(pm / 23.0 + 5.0) * 0.4);
+        let fern = mix(vec3<f32>(0.026, 0.05, 0.017), vec3<f32>(0.06, 0.088, 0.024), sweep * 0.8)
+            * (0.8 + 0.4 * value_noise(pm / 9.0 + 2.0)) * mix(1.0, 0.7 + 0.6 * value_noise(pm / 2.3), near_w)
+            * mix(1.0, 0.75 + 0.5 * grain, near_w);
+        // Shrubs and their clumps on the green, lit tops and dark gaps: without them a wall
+        // was green felt from a few hundred metres
+        let clumps_c = shrub_clumps_triplanar(vec3<f32>(pm.x, h, pm.y), pbr_input.world_normal, size);
+        let face_colour = mix(rock, fern * clumps_c.x, green);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, face_colour, cliff), 1.0);
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(0.86, 0.95, green), cliff);
         pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.2), cliff);
         // Each layer's face leans out a little under its ledge: a tilt in the normal (on the
         // bare rock only: over the ferns the layers' seams drew a net over every green slope)
         // (and not on the summits' cones, where level layers ringed each one like a beehive)
+        let tilt_c = clumps_c.yzw - pbr_input.world_normal * dot(clumps_c.yzw, pbr_input.world_normal);
+        pbr_input.N = normalize(pbr_input.N + tilt_c * green * cliff);
         let bare = near_w * cliff * (1.0 - green) * (1.0 - 0.85 * bare_up_l);
         pbr_input.N = normalize(pbr_input.N + vec3<f32>(0.0, (0.5 - f) * 0.25 * bare, 0.0));
         pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, 0.6 + 0.4 * seam, bare));
