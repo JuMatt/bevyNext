@@ -78,6 +78,56 @@ the credits is chapter `journey::FREE` (`GAME_CHAPTER=9`; D-pad left and right c
 `journey::SIGHTS`); the perched bird stands on its feet, held to the hull.
 Open in the design itself: the summit (the model tops out at 1,836 m; Orohena is 2,240 m).
 
+## Since the handover: 8 December evening and 9 to 10 December 2026
+
+Read this with the handover below, which it brings up to date. Committed on `trade-wind-0.20`
+(not pushed); `../bevy_fft` still has uncommitted changes the game needs (now also the foam
+line and the far whitecaps, see the end of this list).
+
+Done on 8 December after the handover (commits 3d5c5c926, e9aa23104): the credits and
+`mark_finished`; hold height (`assist_level`), calm reef passes (sets at the pass), lift streaks
+(`aid_lift`), answer ticks; the winds of chapters 4 and 5 along their routes; chapter 4 shows no
+objective; chapter 6: a call tightens the canoe's line.
+
+Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
+- **The sea of cloud** (chapter 5, `trade_wind_weather.wesl` `cloud_sea`) rebuilt against the
+  user's chapter 5 picture: piled over Tahiti (crests at `FLOOR_TOP` 1,720 m over the summit,
+  700 m lower far out, so Tahiti Iti's and Moorea's peaks stand out; `journey::cloud_floor` is
+  the same shape on the CPU and sets what is "in the cloud"); heaps of varied size with
+  cauliflower near the eye; a soft volumetric skin, long soft shadows in the folds, mist torn
+  round the summits, the floor to the horizon; the eye stops down 0.35 EV above it. The
+  above-cloud beat is at 15:12 (low sun, "white and gold"). Cost about 6 ms at 900p (it was 26
+  before the integer hashes and the plane-fitted skin). Seen: reads as a sea of cloud with
+  summits standing out. Not yet the target: the sky above is paler than the picture's dark
+  blue; near puffs can read as dimples with the sun ahead; no wisps visible in the judged view.
+- **The water's land shadow** followed the first sun only (the calm map's second channel):
+  long mountain shadows from the bench's 4 degree sun lay across the sea at every hour, the
+  dark rays in the chapter 3 picture. It is rewritten at each sun rebake now.
+- **Chapter 3's picture** (`JOURNEY=3,5 JOURNEY_VIEW=ridge`): the atmosphere's haze over the
+  land is capped nearer on clear days (from the sky's visibility: 14 km at 110 km, 5.6 km at
+  240 km), so Tahiti is green-grey with its relief, not a blue ghost; the lagoon's channel is
+  10 m deep with soft walls (turquoise lagoon, blue-teal channel, not navy bands); Tahiti's
+  **cap of cloud** sits on the mountains (`cap_density`: over land above 950 m, heaped over the
+  mountain's mass; a coarse height map of the land is bound to the weather's shader,
+  `Dem::coarse_heights`) and its box now reaches down to it (the box's floor at 1,400 m cut the
+  island off flat at the eye's level from Moorea). The view places the canoe in the lagoon below
+  and the flock (both out of the chase camera's frame in the still). Seen: matches the picture's
+  description but for the canoe and flock in frame; the cap's texture streaks vertically.
+- `JOURNEY_VIEW` now holds its moment (no beat runs on, no reveal takes the camera).
+- **Winds along every chapter's way**: chapter 3 from the bay to the high ridge (Rotui's
+  windward face moved with it; autopilot: +0.8 m/s on Rotui, +2.2 at the ridge); chapter 6 down
+  the long ridge to Tahiti Iti (a little across it from the north) and then west to the pass.
+- **Chapter 2's row of cloud with lift under it** (`Sky::row`, `CloudMaterial::row`): small
+  cumulus along the line from the canoe to the bird pile, thermals of 1.9 m/s every 550 m under
+  it (autopilot: +1.2 to +1.9 along it).
+- **Chapter 1's line of foam** when the wind is asked (`Sky::foam`, bevy_fft `foam_line`): a
+  windrow running downwind to where the tower is revealed. Seen from 45 m up.
+- **The canoe's sails as cloth** (`SailCloth`, `trade_wind_sail.wesl`): the cloth moved in the
+  vertex shader by wind and gusts, filling, rippling, flogging when slack. Seen still only.
+- bevy_fft (uncommitted, to ask the user): `foam_line`; whitecaps past a few metres drawn from
+  the foam pattern at 9 and 81 times the scale instead of the mean coverage (soft blobs). The
+  white patches in the chapter 1 still from 45 m are probably cumulus reflected in the sea.
+
 ## Handover: what remains, as of 8 December 2026, 17:00 (for whoever takes this on)
 
 Read this section first. Everything above it in this file is the running list; this is the
