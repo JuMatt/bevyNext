@@ -206,8 +206,13 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   130 m apart, up to 85 and 24 m), saw-toothed crags on the summits, cut in only on the
   highest so they keep their height (the model's radar holes at the summits were filled as
   smooth domes). The chapter 5 summit is found on the model first (`peak_near`), so a made-up
-  tooth on Aorai cannot take it. Seen: Orohena and Aorai from 250 m to 2.5 km, the sea of
-  cloud's view, Moorea's Tohivea and the chapter 3 ridge; frame times unchanged.
+  tooth on Aorai cannot take it. On the summits' cones the lava layers are broken off (level
+  all round, benches and seams ringed each cone like a beehive) and the rock is rough at a few
+  metres. Seen: Orohena and Aorai from 60 m to 2.5 km, the sea of cloud's view, Moorea's
+  Tohivea and the chapter 3 ridge, the tallest falls (their walls keep their forest). Frame
+  times: unchanged where measured against the code before (the sea of cloud's view measured
+  41 ms with that code too on 10 December evening, against 33 earlier the same day: the
+  machine's state, not the change; recheck the budget there on a fresh boot).
 - **Palms with their roots in the sea**: the drawn shoreline wanders some 20 m about the
   model's, so a palm 12 m inland by the model could stand in the water. Every trunk now needs
   the drawn ground 1.2 m up at its foot (0.8 for other trees) and most of that 1.5 m around
