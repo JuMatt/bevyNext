@@ -453,6 +453,60 @@ pub struct CanoeParts {
     seed: u32,
 }
 
+/// A camp fire's flames and sparks (`trade_wind_fire.wesl`): quads turned to the eye, the
+/// flame drawn in each from noise, added to what is behind.
+#[derive(Asset, TypePath, bevy::render::render_resource::AsBindGroup, Clone)]
+pub struct FireMaterial {
+    /// Its own phase, height, width (metres), 0 a flame or 1 sparks.
+    #[uniform(0)]
+    flame: Vec4,
+}
+
+impl Material for FireMaterial {
+    fn vertex_shader() -> bevy::shader::ShaderRef {
+        "shaders/trade_wind_fire.wesl".into()
+    }
+    fn fragment_shader() -> bevy::shader::ShaderRef {
+        "shaders/trade_wind_fire.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+/// A quad for a flame (its corner in x, y), and a cluster of quads for sparks (each with its
+/// own number in z).
+fn fire_meshes() -> (Mesh, Mesh) {
+    let quad = |positions: &mut Vec<[f32; 3]>, indices: &mut Vec<u32>, z: f32| {
+        let k = positions.len() as u32;
+        positions.extend([[-0.5, -0.5, z], [0.5, -0.5, z], [0.5, 0.5, z], [-0.5, 0.5, z]]);
+        indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+    };
+    let make = |count: usize| {
+        let (mut positions, mut indices) = (Vec::new(), Vec::new());
+        for n in 0..count {
+            quad(&mut positions, &mut indices, (n as f32 + 0.5) / count as f32);
+        }
+        let len = positions.len();
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; len]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; len]);
+        mesh.insert_indices(bevy::mesh::Indices::U32(indices));
+        mesh
+    };
+    (make(1), make(18))
+}
+
 #[derive(Resource)]
 pub struct LifeAssets {
     quad: Handle<Mesh>,
@@ -460,12 +514,15 @@ pub struct LifeAssets {
     dark: Handle<StandardMaterial>,
     ray: Handle<Mesh>,
     ray_skin: Handle<StandardMaterial>,
-    /// A camp fire: its flames' shape and their light.
+    /// A camp fire: a flame's quad, the sparks' quads, the wood.
     flame: Handle<Mesh>,
-    fire: Handle<StandardMaterial>,
+    sparks: Handle<Mesh>,
+    log: Handle<Mesh>,
+    charred: Handle<StandardMaterial>,
 }
 
 pub fn setup_life(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    let (flame, sparks) = fire_meshes();
     // A ray seen from above: a dark kite with a whip of a tail
     let mut ray = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
     let p: Vec<[f32; 3]> = vec![
@@ -481,11 +538,12 @@ pub fn setup_life(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut 
     ray.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; p.len()]);
     ray.insert_attribute(Mesh::ATTRIBUTE_POSITION, p);
     ray.insert_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3, 4, 6, 5]));
-    let flame = meshes.add(Sphere::new(0.5).mesh().ico(2).unwrap());
-    let fire = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.55, 0.15), emissive: LinearRgba::rgb(60.0, 22.0, 4.0), unlit: true, ..default() });
     commands.insert_resource(LifeAssets {
-        flame,
-        fire,
+        flame: meshes.add(flame),
+        sparks: meshes.add(sparks),
+        log: meshes.add(Cylinder::new(0.06, 0.9).mesh()),
+        // (charred, the fire's own light on it, embers glowing faintly in its cracks)
+        charred: materials.add(StandardMaterial { base_color: Color::srgb(0.025, 0.02, 0.016), perceptual_roughness: 0.95, reflectance: 0.2, emissive: LinearRgba::rgb(0.08, 0.015, 0.0), ..default() }),
         quad: meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(0.5)).mesh()),
         silver: materials.add(StandardMaterial {
             base_color: Color::srgba(0.9, 0.95, 1.0, 0.85),
@@ -809,6 +867,7 @@ pub fn spawner(
     creatures: Query<(Entity, &Creature)>,
     trail: Option<Res<TrailAssets>>,
     origin: Res<MapOrigin>,
+    mut fires: ResMut<Assets<FireMaterial>>,
 ) {
     if life.clear {
         life.clear = false;
@@ -973,20 +1032,29 @@ pub fn spawner(
                     commands.spawn((creature, model(&server, s.scene), base));
                 }
                 Kind::Fire => {
-                    // Three tongues of flame that leap and sink, and the light they throw
+                    // Wood laid in a star, tongues of flame licking up from it at their own
+                    // pace, sparks going up on the heat, and the light they throw
                     let root = commands.spawn((creature, base)).id();
-                    for g in 0..3u32 {
+                    for g in 0..5u32 {
                         let hh = |k: u32| hash(serial * 57 + g * 13 + k);
+                        let turn = Quat::from_rotation_y(g as f32 / 5.0 * TAU + hh(1)) * Quat::from_rotation_z(1.42);
+                        commands.spawn((ChildOf(root), Mesh3d(assets.log.clone()), MeshMaterial3d(assets.charred.clone()), Transform::from_rotation(turn).with_translation(turn * Vec3::new(0.0, 0.3, 0.0) + Vec3::Y * 0.07)));
+                    }
+                    for g in 0..4u32 {
+                        let hh = |k: u32| hash(serial * 91 + g * 17 + k);
+                        let flame = fires.add(FireMaterial { flame: Vec4::new(hh(1) * 40.0, 0.7 + 0.6 * hh(2), 0.45 + 0.3 * hh(3), 0.0) });
                         commands.spawn((
                             ChildOf(root),
                             Mesh3d(assets.flame.clone()),
-                            MeshMaterial3d(assets.fire.clone()),
-                            Transform::from_xyz((hh(1) - 0.5) * 0.3, 0.25, (hh(2) - 0.5) * 0.3),
-                            Glint { phase: hh(3) * TAU, rate: 5.0 + 4.0 * hh(4), size: Vec3::new(0.35, 0.9 + 0.5 * hh(5), 0.35) },
+                            MeshMaterial3d(flame),
+                            Transform::from_xyz((hh(4) - 0.5) * 0.35, 0.05, (hh(5) - 0.5) * 0.35),
                             bevy::light::NotShadowCaster,
+                            bevy::camera::visibility::NoFrustumCulling,
                         ));
                     }
-                    commands.spawn((ChildOf(root), PointLight { color: Color::srgb(1.0, 0.55, 0.2), intensity: 900_000.0, range: 30.0, ..default() }, Transform::from_xyz(0.0, 0.8, 0.0)));
+                    let sparks = fires.add(FireMaterial { flame: Vec4::new(hash(serial * 7) * 30.0, 1.0, 1.0, 1.0) });
+                    commands.spawn((ChildOf(root), Mesh3d(assets.sparks.clone()), MeshMaterial3d(sparks), Transform::from_xyz(0.0, 0.1, 0.0), bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
+                    commands.spawn((ChildOf(root), PointLight { color: Color::srgb(1.0, 0.55, 0.2), intensity: 900_000.0, range: 30.0, ..default() }, Transform::from_xyz(0.0, 1.4, 0.0)));
                 }
             }
         }

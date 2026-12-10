@@ -532,7 +532,7 @@ fn active(flight: Res<Flight>) -> bool {
 
 impl Plugin for JourneyPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((MaterialPlugin::<WeatherMaterial>::default(), MaterialPlugin::<RainMaterial>::default(), MaterialPlugin::<WindMaterial>::default(), MaterialPlugin::<life::SailMaterial>::default()))
+        app.add_plugins((MaterialPlugin::<WeatherMaterial>::default(), MaterialPlugin::<RainMaterial>::default(), MaterialPlugin::<WindMaterial>::default(), MaterialPlugin::<life::SailMaterial>::default(), MaterialPlugin::<life::FireMaterial>::default()))
             .add_audio_source::<crate::sounds::Storm>()
             .add_audio_source::<crate::sounds::Scene>()
             .add_audio_source::<crate::sounds::Shot>()
