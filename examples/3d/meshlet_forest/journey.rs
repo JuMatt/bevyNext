@@ -1431,7 +1431,7 @@ fn free_sky(which: usize) -> (Sky, AirEnv, f32) {
 /// waterfall, a reef pass and each summit"): a name for the notes, latitude, longitude, and
 /// how near counts, metres. Found by flying there; a chime, and it is kept.
 pub const SIGHTS: [(&str, f64, f64, f32); 30] = [
-    ("Orohena", -17.623, -149.495, 900.0),
+    ("Orohena", -17.6097, -149.4953, 900.0),
     ("Aorai", -17.607, -149.497, 700.0),
     ("Te Tara o Maiao, the Diadem", -17.588, -149.508, 700.0),
     ("Mount Marau", -17.609, -149.553, 700.0),
