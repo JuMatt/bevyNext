@@ -174,7 +174,12 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   with a faint shade behind its list; the pause's arc and list stand high, clear of the bird;
   the chapter's card has a faint shade in its corner (it stood in the sun's path on the sea).
   Options, buttons and keys, chapters, the aids (stamina arc, ticks, captions) seen and right.
-  Still not exercised by hand: every key and button path.
+  The photo mode now says how to take a picture and leave (four seconds, never in a picture);
+  the credits and the title have a faint band of shade behind them. Still not exercised by
+  hand: every key and button path.
+- **The whole journey chains** after all of this, on the autopilot at four times speed
+  (`JOURNEY=0 JOURNEY_AUTO=1 JOURNEY_JUMP=1 JOURNEY_SPEED=4`): prologue, chapters 1 to 6 and the
+  epilogue to its last beat, about eleven minutes, no error.
 - **The flight against the design's numbers** (read from `fly`, the surf run on `SURF_TEST`):
   level glide 70 km/h low or in lift, easing toward 52 above 20 m with nothing under the wings;
   a tucked dive 140 to 220 km/h; each clean crest kicks and the chain lifts the top speed from
