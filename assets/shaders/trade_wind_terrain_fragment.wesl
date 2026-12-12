@@ -967,7 +967,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let coarse = mix(pbr_input.world_normal, baked_normal, far);
     // (from where the fine patch round the camera has become the chunks' surface on: what the land is
     // made of hangs on how steep it is, and has to be the same whichever mesh draws it)
-    pbr_input.world_normal = normalize(mix(coarse, relief.normal, relief.weight * smoothstep(55.0, 110.0, length(in.world_position.xyz - view.world_position.xyz))));
+    pbr_input.world_normal = normalize(mix(coarse, relief.normal, relief.weight * smoothstep(90.0, 230.0, length(in.world_position.xyz - view.world_position.xyz))));
     pbr_input.N = pbr_input.world_normal;
     // Past the shadow maps (450 m), where the forest is drawn, the bake that counts the
     // neighbouring crowns too (the bounce bake's alpha), as the shadow maps do nearer

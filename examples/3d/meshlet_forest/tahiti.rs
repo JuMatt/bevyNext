@@ -1886,7 +1886,7 @@ fn chunk_mesh(dem: &Dem, cx: usize, cz: usize, lod: usize) -> Mesh {
     let size = Vec2::new(CHUNK as f32 * dem.east, CHUNK as f32 * dem.south);
     let points = |lod: usize| {
         let (quads, spacing) = (LOD_QUADS[lod], lod_spacing(dem, lod));
-        ground_points(dem, origin, size / quads as f32, quads + 1, &|x, z| surface(dem, x, z, lod, spacing))
+        ground_points(dem, origin, size / quads as f32, quads + 1, 1, &|x, z| surface(dem, x, z, lod, spacing))
     };
     let fine = points(lod);
     let quads = LOD_QUADS[lod];
@@ -1922,14 +1922,18 @@ fn level_tag(lod: usize, centre: f32) -> MeshTag {
     MeshTag::new(until | (((centre + 1000.0).clamp(1.0, 65_535.0) as u32) << 16))
 }
 
-/// Side of the fine terrain patch around the camera, in metres, and its vertex spacing.
-const PATCH_SIZE: f32 = 400.0;
-const PATCH_QUADS: usize = 400;
+/// Side of the fine terrain patch around the camera, in metres, and its quads along it.
+const PATCH_SIZE: f32 = 600.0;
+const PATCH_QUADS: usize = 480;
 /// Width of the patch's border, over the chunks it lies among.
 const PATCH_BORDER: f32 = 14.0;
 /// How far from the camera the patch has gone over into the chunks' surface, in metres: nearer than
-/// its border ever is (see [`update_patch`]).
-const PATCH_UNTIL: u32 = 112;
+/// its border ever is (see [`update_patch`]). (At 112 m, over the last forty, the ground grew its
+/// detail a second in front of a bird at 130 km/h)
+const PATCH_UNTIL: u32 = 232;
+/// Threads of its own that lay it out: among the forest's and the far ground's work it waited its
+/// turn, and came when the camera was there already.
+const PATCH_THREADS: usize = 6;
 
 /// The surface the finest chunk level draws, at points of the fine patch: its triangles over the
 /// level-0 lattice, so the patch can meet it exactly.
@@ -1947,7 +1951,7 @@ impl Lattice {
         let first = ((origin + half) / step).floor() - 1.0;
         let side = (PATCH_SIZE / step.min_element()).ceil() as usize + 4;
         let spacing = lod_spacing(dem, 0);
-        let points = ground_points(dem, first * step - half, step, side, &|x, z| surface(dem, x, z, 0, spacing));
+        let points = ground_points(dem, first * step - half, step, side, PATCH_THREADS, &|x, z| surface(dem, x, z, 0, spacing));
         Self { first, side, points }
     }
 
@@ -2017,7 +2021,7 @@ impl DrawnGround {
 /// become by some hundred metres from the camera.
 fn patch_mesh(dem: &Dem, origin: Vec2) -> Mesh {
     let step = Vec2::splat(PATCH_SIZE / PATCH_QUADS as f32);
-    let mut fine = ground_points(dem, origin, step, PATCH_QUADS + 1, &|x, z| surface(dem, x, z, 0, step.x));
+    let mut fine = ground_points(dem, origin, step, PATCH_QUADS + 1, PATCH_THREADS, &|x, z| surface(dem, x, z, 0, step.x));
     let lattice = Lattice::new(dem, origin);
     let mut next = Vec::with_capacity(fine.len());
     for (k, point) in fine.iter_mut().enumerate() {
@@ -2073,18 +2077,50 @@ impl Ground {
 /// The terrain at `row` x `row` points `step` metres apart from `origin`; `sample` gives the
 /// surface height, the canopy's share of the colour, the ground under it and how far the point is
 /// moved sideways.
-fn ground_points(dem: &Dem, origin: Vec2, step: Vec2, row: usize, sample: &dyn Fn(f32, f32) -> Surface) -> Vec<Ground> {
+fn ground_points(
+    dem: &Dem,
+    origin: Vec2,
+    step: Vec2,
+    row: usize,
+    threads: usize,
+    sample: &(dyn Fn(f32, f32) -> Surface + Sync),
+) -> Vec<Ground> {
     // Heights with a one-sample border, for normals
     let border = row + 2;
     let mut heights = vec![[0.0f32; 5]; border * border];
-    for j in 0..border {
-        for i in 0..border {
+    let fill = |first: usize, part: &mut [Surface]| {
+        for (k, out) in part.iter_mut().enumerate() {
+            let (i, j) = (k % border, first + k / border);
             let p = origin + Vec2::new(i as f32 - 1.0, j as f32 - 1.0) * step;
-            heights[j * border + i] = sample(p.x, p.y);
+            *out = sample(p.x, p.y);
         }
+    };
+    if threads > 1 {
+        let rows = border.div_ceil(threads);
+        std::thread::scope(|scope| {
+            for (t, part) in heights.chunks_mut(rows * border).enumerate() {
+                let fill = &fill;
+                scope.spawn(move || fill(t * rows, part));
+            }
+        });
+        let heights = &heights;
+        let rows = row.div_ceil(threads);
+        return std::thread::scope(|scope| {
+            let parts: Vec<_> = (0..threads)
+                .map(|t| scope.spawn(move || lit_points(dem, origin, step, row, heights, t * rows..((t + 1) * rows).min(row))))
+                .collect();
+            parts.into_iter().flat_map(|part| part.join().unwrap()).collect()
+        });
     }
-    let mut points = Vec::with_capacity(row * row);
-    for j in 0..row {
+    fill(0, &mut heights);
+    lit_points(dem, origin, step, row, &heights, 0..row)
+}
+
+/// Some rows of [`ground_points`], from the heights at all of them and one more all round.
+fn lit_points(dem: &Dem, origin: Vec2, step: Vec2, row: usize, heights: &[Surface], rows: std::ops::Range<usize>) -> Vec<Ground> {
+    let border = row + 2;
+    let mut points = Vec::with_capacity(row * rows.len());
+    for j in rows {
         for i in 0..row {
             let p = origin + Vec2::new(i as f32, j as f32) * step;
             let [y, canopy, ground, shift_x, shift_z] = heights[(j + 1) * border + (i + 1)];
@@ -2521,14 +2557,14 @@ struct Patch {
     entity: Entity,
     /// North-west corner of the patch shown, if any.
     shown: Option<Vec2>,
-    pending: Option<(Vec2, Task<Mesh>)>,
+    pending: Option<(Vec2, std::sync::Mutex<std::sync::mpsc::Receiver<Mesh>>)>,
     /// Where the camera was last, and how far it goes a frame.
     eye: Vec2,
     pace: Vec2,
 }
 
 /// How far from the patch's centre the camera may get before it is laid out again, in metres.
-const PATCH_STRAY: f32 = 36.0;
+const PATCH_STRAY: f32 = 45.0;
 
 struct Chunk {
     cx: usize,
@@ -3733,8 +3769,8 @@ fn update_patch(
         return;
     }
     // A finished build replaces the patch shown
-    if let Some((origin, task)) = &mut island.patch.pending
-        && let Some(mesh) = block_on(future::poll_once(task))
+    if let Some((origin, made)) = &mut island.patch.pending
+        && let Ok(mesh) = made.get_mut().unwrap().try_recv()
     {
         let origin = *origin;
         island.patch.pending = None;
@@ -3772,11 +3808,20 @@ fn update_patch(
     let centre = |origin: Vec2| origin + Vec2::splat(PATCH_SIZE * 0.5);
     let far = island.patch.shown.is_none_or(|origin| centre(origin).distance(ahead) > PATCH_STRAY);
     if far && island.patch.pending.is_none() {
-        // Snapped, so small moves back and forth reuse the same patch
-        let origin = ((ahead - Vec2::splat(PATCH_SIZE * 0.5)) / 8.0).round() * 8.0;
+        // On whole steps of its own, so that a patch has its points where the last one had them
+        let snap = PATCH_SIZE / PATCH_QUADS as f32 * 8.0;
+        let origin = ((ahead - Vec2::splat(PATCH_SIZE * 0.5)) / snap).round() * snap;
         let dem = dem.clone();
-        let task = AsyncComputeTaskPool::get().spawn(async move { patch_mesh(&dem, origin) });
-        island.patch.pending = Some((origin, task));
+        let (made, pending) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let mesh = patch_mesh(&dem, origin);
+            if stream_log() {
+                info!("STREAM_LOG: a patch laid out in {:.0} ms", started.elapsed().as_secs_f32() * 1000.0);
+            }
+            let _ = made.send(mesh);
+        });
+        island.patch.pending = Some((origin, std::sync::Mutex::new(pending)));
     }
 }
 

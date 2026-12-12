@@ -19,7 +19,7 @@ fn ground_level(tag: u32, world: vec3<f32>, eye: vec3<f32>) -> f32 {
     if until == 0.0 { return 0.0; }
     let centre = tag >> 16u;
     if centre == 0u {
-        return smoothstep(until * 0.62, until, distance(world, eye));
+        return smoothstep(until * 0.45, until, distance(world, eye));
     }
     // (as `stream_terrain` measures it: seen from high up it is further)
     let over = max(eye.y - (f32(centre) - 1000.0), 0.0) * 0.5;
