@@ -205,6 +205,19 @@ fn occlusion_cull_screen_aabb(aabb: ScreenAabb, screen: vec2<f32>) -> bool {
     return aabb.max.z <= curr_depth;
 }
 
+/// The smallest clip-space w that `project_aabb` takes as in front of the near plane, for a
+/// `clip_from_world` matrix.
+///
+/// An orthographic view's w is always 1, and casters in front of its near plane are drawn
+/// anyway (shadow views do not clip depth), so nothing is ever behind it. (It was worked out as
+/// `[3][2] / [2][2]`, which holds for a projection but not for `clip_from_world`: an arbitrary
+/// number, set by the light's direction and the camera's place. Above 1, every box of the view
+/// was taken as crossing the near plane, so nothing was culled by occlusion and every cluster
+/// went to the hardware rasterizer.)
+fn near_plane_w(clip_from_world: mat4x4<f32>) -> f32 {
+    return select(clip_from_world[3][2], 0.0, clip_from_world[3][3] == 1.0);
+}
+
 fn occlusion_cull_projection() -> mat4x4<f32> {
     @if(MESHLET_FIRST_CULLING_PASS)
     return previous_view.clip_from_world;
@@ -225,14 +238,7 @@ fn occlusion_cull_clip_from_local(instance_id: u32) -> mat4x4<f32> {
 
 fn should_occlusion_cull_aabb(aabb_in: MeshletAabb, instance_id: u32) -> bool {
     let aabb = with_wind_margin(aabb_in, instance_id);
-    let projection = occlusion_cull_projection();
-    var near: f32;
-    if projection[3][3] == 1.0 {
-        near = projection[3][2] / projection[2][2];
-    } else {
-        near = projection[3][2];
-    }
-
+    let near = near_plane_w(occlusion_cull_projection());
     let clip_from_local = occlusion_cull_clip_from_local(instance_id);
     return should_occlusion_cull_clip_aabb(aabb, clip_from_local, near);
 }
@@ -240,12 +246,7 @@ fn should_occlusion_cull_aabb(aabb_in: MeshletAabb, instance_id: u32) -> bool {
 /// Occlusion test for a box given in world space, such as a cell.
 fn should_occlusion_cull_world_aabb(aabb: MeshletAabb) -> bool {
     let projection = occlusion_cull_projection();
-    var near: f32;
-    if projection[3][3] == 1.0 {
-        near = projection[3][2] / projection[2][2];
-    } else {
-        near = projection[3][2];
-    }
+    let near = near_plane_w(projection);
     return should_occlusion_cull_clip_aabb(aabb, projection, near);
 }
 

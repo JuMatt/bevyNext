@@ -83,6 +83,10 @@ fn fragment(
             let dome = normalize(vec3<f32>(rel.x, rel.y * 1.6 + radius * 0.35, rel.z));
             pbr_input.N = normalize(mix(pbr_input.N, dome, far * 0.75));
             pbr_input.diffuse_occlusion *= mix(0.45, 1.0, inner);
+            // A leaf mirrors what it faces: in a crown, other leaves, and the sky only from its
+            // outer shell. (Only the diffuse light was dimmed: shaded leaves kept the whole
+            // sky's glint and the crowns' shade was blue-grey, where a photograph's is green)
+            pbr_input.specular_occlusion *= mix(0.1, 0.5, inner);
             // Per tree: brightness and a shift between yellow- and blue-green
             let h = hash2(floor(o.xz * 0.37) + 0.5);
             let tone = mix(vec3<f32>(0.86, 0.9, 0.95), vec3<f32>(1.12, 1.08, 0.9), h);

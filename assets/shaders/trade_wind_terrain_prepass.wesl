@@ -19,7 +19,7 @@ import bevy_pbr::{
 /// Added to the sand share of the fine patch's vertices.
 const PATCH_MARK: f32 = 4.0;
 
-const UNDER: f32 = 0.6;
+const UNDER: f32 = 0.5;
 
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {

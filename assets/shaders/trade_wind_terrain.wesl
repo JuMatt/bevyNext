@@ -21,7 +21,11 @@ const PATCH_MARK: f32 = 4.0;
 
 /// Height share of the canopy kept among the real trees: a closed lower canopy the trees' crowns
 /// stand out of, so no ground shows between them.
-const UNDER: f32 = 0.6;
+const UNDER: f32 = 0.5;
+/// How light the lower canopy is beside the tops of the trees: it lies in the crowns' shade,
+/// the dark between the crowns of any photograph from the air. (At 0.75, sunlit green domes
+/// showed through every gap)
+const UNDER_LIGHT: f32 = 0.3;
 
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
@@ -58,7 +62,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // Near by: the forest floor, undergrowth a little darker and yellower than the canopy it
     // replaces; among the trees, the lower canopy, in the crowns' shade
     let floor = vertex.color.rgb * vec3<f32>(1.05, 1.0, 0.8);
-    let shaded = vertex.color.rgb * 0.75;
+    let shaded = vertex.color.rgb * UNDER_LIGHT;
     var colour = mix(floor, shaded, under_canopy);
     colour = mix(colour, vertex.color.rgb, smoothstep(fade.x, fade.y, distance));
     out.color = vec4<f32>(select(vertex.color.rgb, colour, canopy > 0.0), vertex.color.a);

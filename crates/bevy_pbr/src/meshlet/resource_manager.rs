@@ -121,7 +121,8 @@ impl ResourceManager {
                 &BufferDescriptor {
                     label: Some("meshlet_visibility_buffer_raster_cluster_prev_counts"),
                     size: size_of::<u32>() as u64 * 2,
-                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    // (`COPY_SRC`: read back by `MESHLET_COUNTS`)
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
                     mapped_at_creation: false,
                 },
             ),

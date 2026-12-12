@@ -402,26 +402,43 @@ work; nothing here has been played by hand, and the user judges the look against
 "it has to look as a photo, from afar as from up close"; build it good up close first, and
 carry that out to the distance):
 
-1. **The forest's frame time** (budget: 720p under about 33 ms on an M2 Pro). A view 35 m over
-   the west coast's forest (`GAME=0 VIEW_X=-20500 VIEW_Z=-19000 VIEW_HEIGHT=35 VIEW_YAW=110
-   FLY_PITCH=-12 SUN_PITCH=50 SUN_YAW=200`) takes about 62 ms; the GPU trace (above, "The
-   forest view's frame, from the GPU itself") shows the meshlets' rasterisation is the frame.
-   What to do, in order:
-   - Find what rasterises some 12 ms a frame with no tree and no shadow drawn: trace the base
-     (`TREE_RADIUS=50 SHADOWS=0`) with the grass and props off (`GRASS=0 PROPS=0`), then with
-     `TERRAIN=mesh`. The last attempt recorded almost nothing (211 GPU rows: the game had not
-     drawn); redo it, 20 s, and delete the trace and its export at once (the disk was full).
-   - The trees' leaves: 1.4 to 2.4 million leaf triangles a model, cut into geometry, which
-     simplify no further (`PIXEL_ERROR` 3 costs as much as 4). Take each model's coarse voxel
-     levels sooner (the meshlet bake's `VOXEL_*` constants in
-     `crates/bevy_pbr/src/meshlet/from_mesh.rs`), or remake the models with fewer, larger
-     leaves (decimate in Blender, `docs/trade_wind/props_kit.py` has a `max_tris`).
-   - The shadows: about 12 ms whatever casts them (cascades, map size, distance, update rate
-     change little; 512 maps save 4 ms). Find whether it is the meshlet shadow views' fixed
-     passes or the shading's sampling (trace with shadows on and off); cast from the near
-     trees only, the HLOD canopies and the bake for the rest.
-   - Then re-measure every judged view on a rested machine (the same view measured 31.7 and
-     39 ms twenty minutes apart after a long run of tests).
+1. **The forest's frame time: done on 12 December** (budget: 720p under about 33 ms on an M2
+   Pro). Medians and means, one machine, one run after another:
+
+   | View | 11 December | 12 December |
+   |---|---|---|
+   | 35 m over the west coast's forest (`VIEW_X=-20500 VIEW_Z=-19000 VIEW_HEIGHT=35 VIEW_YAW=110 FLY_PITCH=-12 SUN_PITCH=50 SUN_YAW=200`) | 62.6 | 30.6 |
+   | Standing under its trees (`VIEW_HEIGHT=1.8 FLY_PITCH=4`) | 56.7 | 30.3 |
+   | Above the sea of cloud (`JOURNEY=5,5 JOURNEY_VIEW=above`) | 33.7 | 31.6 |
+   | The ridge (`JOURNEY=3,5 JOURNEY_VIEW=ridge`), open sea (`JOURNEY=1`) | 24.8, 19.1 | 25.0, 19.1 |
+   | Free flight at midday: the Papenoo, Teahupo'o, Moorea | not measured | 26.3, 20.9, 23.9 |
+
+   What it was (all of it the meshlets' rasterisation: about 23 ms of everything else, then
+   43 ms for every million clusters; `MESHLET_COUNTS=1` logs each view's clusters):
+   - *Too many trees.* Canopy trees stood 8 m apart with crowns 24 m across: seven crowns over
+     every point, 587,000 clusters in the main view (48 triangles a pixel). They now stand 16 m
+     apart on their own staggered grid (`CANOPY_PER_SIDE`, 4 a cell's side), about two crowns
+     deep as a real closed canopy, with the small tree as an understory between them
+     (`UNDERSTORY`, 0.3 of the fine grid's points); palms are where they were. 22 ms, and the
+     crowns can be told apart.
+   - *Leaves through the hardware rasteriser*: their clusters are large boxes of tiny
+     triangles, and it runs 384 vertices a cluster. All two-sided clusters now go to software
+     (`MESHLET_SOFTWARE_LEAF_PX`, 4096; the rest still at 128 px, `MESHLET_SOFTWARE_PX`). 8 ms.
+   - *Shadow views' near plane* was worked out wrongly (`near_plane_w` in `cull_shared.wesl`
+     says how; upstream has it too): for some suns and places nothing was culled by occlusion
+     in them and every caster went to hardware. 2.5 ms here.
+   - Found on the way: a pass with no software clusters used up as many slots as the pass
+     before it (`remap_1d_to_2d_dispatch.wesl`; upstream too), and the hardware path drew the
+     back faces of bark, which the software one leaves out (pale specks near the eye).
+   Two notes above are wrong: the "12 ms with no tree drawn" were trees (`TREE_RADIUS=50` still
+   plants the cells within 50 m; with none the view takes 15 ms), and `PIXEL_ERROR` 4 does cost
+   less than 3 (6 px: 35.6 ms where 3 took 53.8), but past 3 px the crowns break into shards.
+   Each `xctrace` recording leaves a 4 to 5 GB `instruments*.ktrace` in `$TMPDIR` beside its
+   trace: delete both, or attach to the running game for a few seconds (`--attach`, 100 MB).
+   With it: the lower canopy between the trees is in their shade (`UNDER_LIGHT`; sunlit domes
+   showed through the gaps), and leaves inside a crown no longer mirror the open sky (the
+   crowns' shade was blue-grey). Free flight at midday no longer begins with a black island:
+   midday's lighting is baked while the title is up (`SunBake::ahead`).
 2. **The forest near to far, pristine** (the user: "use the voxel tech we developed for far
    away, make sure it's all pristine transition from up close to far away"). The island now
    draws trees' models within `HLOD_FROM` (450 m), one voxel canopy per 64 m cell from there

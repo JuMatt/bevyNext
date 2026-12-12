@@ -2230,8 +2230,15 @@ impl MaterialExtension for TerrainExtension {
 #[derive(Resource, Default)]
 pub struct SunBake {
     pub wanted: Option<Vec3>,
+    /// A sun likely to be wanted next (free flight's other hour, while the title is up): baked
+    /// when nothing else is to be, into the spare, so that it is swapped in at once. (Baked
+    /// only when the flight had begun, the island stood black under the midday sun, in the
+    /// sunset's shadows, for its first five seconds)
+    pub ahead: Option<Vec3>,
     baked: Option<Vec3>,
     task: Option<Task<(Vec3, Vec<u8>, Vec<u8>)>>,
+    /// Whether the bake under way is for [`Self::ahead`].
+    task_is_ahead: bool,
     /// The bakes last replaced, kept to swap back at once (free flight's sunset and midday,
     /// each with its own): their sun, the ground's bake and the bounce's.
     spare: Option<(Vec3, Vec<u8>, Vec<u8>)>,
@@ -2276,17 +2283,22 @@ pub fn rebake_sun(mut state: ResMut<SunBake>, island: Option<Res<Island>>, bake:
     if let Some(task) = state.task.as_mut() {
         if let Some((sun, ground, bounce)) = block_on(future::poll_once(task)) {
             state.task = None;
-            install_bake(&mut state, &bake, calm.as_deref(), &mut images, sun, ground, bounce);
+            // (one baked ahead waits as the spare, unless its sun has come to be wanted since)
+            if state.task_is_ahead && state.wanted.is_none_or(|wanted| wanted.dot(sun) < 0.9962) {
+                state.spare = Some((sun, ground, bounce));
+            } else {
+                install_bake(&mut state, &bake, calm.as_deref(), &mut images, sun, ground, bounce);
+            }
         }
         return;
     }
-    let Some(wanted) = state.wanted else {
-        return;
-    };
     // (not for a sun under the horizon, nor for one that has moved less than 5 degrees)
-    if wanted.y < 0.02 || state.baked.is_some_and(|b| b.dot(wanted) > 0.9962) {
-        return;
-    }
+    let due = state.wanted.filter(|wanted| wanted.y >= 0.02 && state.baked.is_none_or(|b| b.dot(*wanted) <= 0.9962));
+    let wanted = match (due, state.ahead) {
+        (Some(wanted), _) => wanted,
+        (None, Some(ahead)) if [state.baked, state.spare.as_ref().map(|s| s.0)].iter().flatten().all(|b| b.dot(ahead) <= 0.99996) => ahead,
+        _ => return,
+    };
     // The spare, if it was made for this sun: swapped back in at once
     if state.spare.as_ref().is_some_and(|(sun, _, _)| sun.dot(wanted) > 0.99996) {
         let (sun, ground, bounce) = state.spare.take().unwrap();
@@ -2294,6 +2306,7 @@ pub fn rebake_sun(mut state: ResMut<SunBake>, island: Option<Res<Island>>, bake:
         return;
     }
     let dem = island.dem.clone();
+    state.task_is_ahead = due.is_none();
     state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
         let bake_image = lighting_bake(&dem, wanted);
         let sun_on_water: Vec<u8> = bake_image.data.as_deref().unwrap_or_default().chunks(4).map(|t| t[2]).collect();
@@ -4022,9 +4035,27 @@ pub fn tree_radius() -> f32 {
     // 6 km before, then 7.8)
     *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 2200.0))
 }
-/// Planting grid spacing in metres.
-/// (the island trees' crowns are 15 to 25 m across: closer planting only stacks crowns)
+/// Spacing in metres of the fine planting grid: palms, the understory, the high scrub.
 const TREE_SPACING: f32 = 8.0;
+
+/// Canopy trees along a cell's side: one every 16 m (`CANOPY_PER_SIDE`, an even number, so the
+/// staggered rows of neighbouring cells go on).
+///
+/// Their crowns are 15 to 33 m across, 24 on average: 16 m apart, about two overlap over any
+/// point, as in a closed rain forest. They stood 8 m apart, on the fine grid: seven crowns
+/// over every point, several times the leaves of a real forest, which hid each other, read
+/// from the air as one even speckle with no crown to be told from the next, and were most of
+/// the frame's cost.
+fn canopy_per_side() -> i32 {
+    static COUNT: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| super::env_or("CANOPY_PER_SIDE", 4))
+}
+
+/// Share of the fine grid's points under the canopy with an understory tree (`UNDERSTORY`).
+fn understory_share() -> f32 {
+    static SHARE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SHARE.get_or_init(|| super::env_or("UNDERSTORY", 0.3))
+}
 
 /// Coconut palms per planting point: along the shore and over the coastal plain.
 fn palm_density(dem: &Dem, x: f32, z: f32) -> f32 {
@@ -4065,8 +4096,8 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
     let broadleaf: Vec<usize> = (0..kinds.len()).filter(|&k| !kinds[k].palm).collect();
     let palms: Vec<usize> = (0..kinds.len()).filter(|&k| kinds[k].palm).collect();
     let saplings: Vec<usize> = broadleaf.iter().copied().filter(|&k| kinds[k].weight < 1.0).collect();
+    let canopy: Vec<usize> = broadleaf.iter().copied().filter(|&k| kinds[k].weight >= 1.0).collect();
     let mut out = vec![Vec::new(); kinds.len()];
-    let per_side = (TREE_CELL / TREE_SPACING) as i32;
     // A kind of the group, by weight, from `u` in 0..1
     let pick = |group: &[usize], u: f32| {
         let total: f32 = group.iter().map(|&k| kinds[k].weight).sum();
@@ -4079,9 +4110,13 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
         }
         group[group.len() - 1]
     };
+    // The canopy on its own wide grid, its rows staggered; then the fine grid's palms, scrub and
+    // understory
+    for (crowns, per_side) in [(true, canopy_per_side()), (false, (TREE_CELL / TREE_SPACING) as i32)] {
+    let spacing = TREE_CELL / per_side as f32;
     for gj in 0..per_side {
         for gi in 0..per_side {
-            let seed = ((key.0 * 92_821 + key.1 * 68_917) * 131 + gj * per_side + gi) as u32;
+            let seed = ((key.0 * 92_821 + key.1 * 68_917) * 131 + gj * per_side + gi) as u32 ^ if crowns { 0x5bd1_e995 } else { 0 };
             let h = |k: u32| {
                 let mut v = seed.wrapping_mul(0x9e37_79b9) ^ k.wrapping_mul(0x85eb_ca6b);
                 v ^= v >> 15;
@@ -4089,8 +4124,9 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
                 v ^= v >> 12;
                 v as f32 / u32::MAX as f32
             };
-            let x = key.0 as f32 * TREE_CELL + (gi as f32 + 0.5 + (h(1) - 0.5) * 0.9) * TREE_SPACING;
-            let z = key.1 as f32 * TREE_CELL + (gj as f32 + 0.5 + (h(2) - 0.5) * 0.9) * TREE_SPACING;
+            let stagger = if crowns { (gj & 1) as f32 * 0.5 - 0.25 } else { 0.0 };
+            let x = key.0 as f32 * TREE_CELL + (gi as f32 + 0.5 + stagger + (h(1) - 0.5) * 0.9) * spacing;
+            let z = key.1 as f32 * TREE_CELL + (gj as f32 + 0.5 + (h(2) - 0.5) * 0.9) * spacing;
             // No trees, palms included, in rivers, lakes or on the lake's delta and meadow
             if dem.model(x, z) <= 0.5 || dem.rivers.clearance(x, z) < 0.6 {
                 continue;
@@ -4102,16 +4138,23 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
             // Above the tree line, scrub: the understory's saplings, kept low, in clumps, only
             // near (band 0)
             let scrub = if band == 0 && cover < 0.05 && dem.model(x, z) > 900.0 { dem.summit(x, z) } else { 0.0 };
-            let (kind, chance) = if h(3) < palm_density(dem, x, z) && !palms.is_empty() {
+            let palm = h(3) < palm_density(dem, x, z) && !palms.is_empty();
+            let (kind, chance) = if crowns {
+                // Closed forest: every point with real cover gets a tree (where no palm would
+                // stand, as on the fine grid, and none among the scrub above the tree line)
+                if palm || scrub > 0.0 || canopy.is_empty() {
+                    continue;
+                }
+                (pick(&canopy, h(4)), cover.sqrt())
+            } else if palm {
                 // (the hard leaners, the odd seeds, only at the water's edge)
                 (if near_shore { pick(&palms, h(4)) } else { palms[((h(4) * 3.0) as usize).min(2) * 2 % palms.len()] }, 1.0)
             } else if scrub > 0.0 && !saplings.is_empty() {
                 // (in thickets, none between them: scattered single bushes read as dots)
                 let clump = ((fbm(x / 30.0 + 3.0, z / 30.0 - 1.0, 2) - 0.12) / 0.12).clamp(0.0, 1.0);
                 (saplings[((h(4) * saplings.len() as f32) as usize).min(saplings.len() - 1)], 0.6 * scrub * clump * (1.0 - dem.slope(x, z) / 1.6).clamp(0.0, 1.0))
-            } else if !broadleaf.is_empty() {
-                // Closed forest: every point with real cover gets a tree
-                (pick(&broadleaf, h(4)), cover.sqrt())
+            } else if !saplings.is_empty() {
+                (pick(&saplings, h(4)), cover.sqrt() * understory_share())
             } else {
                 continue;
             };
@@ -4158,6 +4201,7 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
                     .with_scale(Vec3::new(wide, scale, wide)),
             );
         }
+    }
     }
     out
 }

@@ -654,6 +654,11 @@ fn free_hour(
 ) {
     let (applied, bench) = &mut *state;
     let free = flight.active == Some(Mode::Free);
+    // While the title is up, midday's bakes are made ready (see `SunBake::ahead`)
+    bake.ahead = flight.active.is_none().then(|| {
+        let towards = sun_at(FREE_MIDDAY_CLOCK).0;
+        towards.with_y(towards.y.max(0.03)).normalize()
+    });
     let wanted = free && free_midday();
     if (free && *applied == Some(wanted)) || (!free && *applied != Some(true)) {
         if !free {

@@ -250,6 +250,7 @@ pub fn init_meshlet_pipelines(
                 "MESHLET_CLUSTER_CULLING_PASS".into(),
                 "MESHLET_FIRST_CULLING_PASS".into(),
             ],
+            constants: software_raster_limits(),
             ..default()
         }),
 
@@ -262,6 +263,7 @@ pub fn init_meshlet_pipelines(
                 "MESHLET_CLUSTER_CULLING_PASS".into(),
                 "MESHLET_SECOND_CULLING_PASS".into(),
             ],
+            constants: software_raster_limits(),
             ..default()
         }),
 
@@ -609,4 +611,19 @@ impl MeshletPipelines {
             pipeline_cache.get_compute_pipeline(pipeline.fill_counts)?,
         ))
     }
+}
+
+/// The sizes on screen up to which clusters are rasterized in software (`cull_clusters.wesl`),
+/// from `MESHLET_SOFTWARE_PX` and, for two-sided instances, `MESHLET_SOFTWARE_LEAF_PX`.
+fn software_raster_limits() -> Vec<(alloc::borrow::Cow<'static, str>, f64)> {
+    let limit = |name: &str, default: f64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    };
+    vec![
+        ("software_raster_px".into(), limit("MESHLET_SOFTWARE_PX", 128.0)),
+        ("software_raster_leaf_px".into(), limit("MESHLET_SOFTWARE_LEAF_PX", 4096.0)),
+    ]
 }

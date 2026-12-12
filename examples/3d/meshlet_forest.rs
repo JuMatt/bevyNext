@@ -942,6 +942,8 @@ fn main() {
                     title: "Trade Wind: meshlet forest bench".into(),
                     resolution,
                     present_mode: PresentMode::AutoNoVsync,
+                    // (a test run never takes the keyboard from what the user is doing)
+                    focused: std::env::var_os("SCREENSHOT").is_none(),
                     ..default()
                 }),
                 ..default()
@@ -2894,7 +2896,14 @@ fn run_sweep(
                 if !times.is_empty() {
                     let mean = times.iter().sum::<f32>() / times.len() as f32;
                     let worst = times.iter().copied().fold(0.0, f32::max);
-                    info!("Still: {mean:.1} ms per frame on average, worst {worst:.1} ms.");
+                    let mut sorted = times.to_vec();
+                    sorted.sort_unstable_by(f32::total_cmp);
+                    let at = |share: f32| sorted[((sorted.len() - 1) as f32 * share) as usize];
+                    info!(
+                        "Still: {mean:.1} ms per frame on average, median {:.1}, 95 % under {:.1}, worst {worst:.1} ms.",
+                        at(0.5),
+                        at(0.95)
+                    );
                 }
                 exit.write(AppExit::Success);
             }

@@ -12,9 +12,87 @@ use bevy_render::{
     diagnostic::RecordDiagnostics,
     globals::GlobalsBuffer,
     render_resource::*,
-    renderer::{RenderContext, ViewQuery},
+    renderer::{RenderContext, RenderDevice, ViewQuery},
     view::{ExtractedView, ViewDepthStencilTexture, ViewUniformOffset},
 };
+
+/// `MESHLET_COUNTS=1`: logs every 60 frames how many clusters each pass of each view
+/// rasterized, in software and in hardware, read back from the GPU.
+#[derive(Default)]
+pub struct RasterCounts {
+    enabled: Option<bool>,
+    frame: u32,
+    /// This frame's readback buffer and the names of the passes copied to it so far.
+    current: Option<(Buffer, Vec<String>)>,
+    /// Buffers whose copies were submitted at the given frame, to be mapped a few frames later.
+    submitted: Option<(u32, Buffer, Vec<String>)>,
+}
+
+impl RasterCounts {
+    const MAX_PASSES: usize = 16;
+
+    fn begin_frame(&mut self, device: &RenderDevice) {
+        if !*self
+            .enabled
+            .get_or_insert_with(|| std::env::var_os("MESHLET_COUNTS").is_some())
+        {
+            return;
+        }
+        self.frame += 1;
+        if let Some((frame, buffer, names)) = self.submitted.take() {
+            if self.frame < frame + 4 {
+                self.submitted = Some((frame, buffer, names));
+            } else {
+                let mapped = buffer.clone();
+                device.map_buffer(&buffer.slice(..), MapMode::Read, move |result| {
+                    if result.is_err() {
+                        return;
+                    }
+                    let Ok(data) = mapped.slice(..).get_mapped_range() else {
+                        return;
+                    };
+                    let totals: &[u32] = bytemuck::cast_slice(&data);
+                    let (mut software, mut hardware) = (0, 0);
+                    for (name, total) in names.iter().zip(totals.chunks_exact(2)) {
+                        bevy_log::info!(
+                            "MESHLET_COUNTS: {name}: {} clusters in software, {} in hardware",
+                            total[0] - software,
+                            total[1] - hardware
+                        );
+                        (software, hardware) = (total[0], total[1]);
+                    }
+                });
+            }
+        }
+        if self.frame % 60 == 0 {
+            let buffer = device.create_buffer(&BufferDescriptor {
+                label: Some("meshlet_raster_counts_readback"),
+                size: 8 * Self::MAX_PASSES as u64,
+                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            self.current = Some((buffer, Vec::new()));
+        }
+    }
+
+    /// Copies the running totals after a raster pass.
+    fn after_pass(&mut self, ctx: &mut RenderContext, totals: &Buffer, name: impl Into<String>) {
+        if let Some((buffer, names)) = &mut self.current
+            && names.len() < Self::MAX_PASSES
+        {
+            let offset = 8 * names.len() as u64;
+            ctx.command_encoder()
+                .copy_buffer_to_buffer(totals, 0, buffer, offset, 8);
+            names.push(name.into());
+        }
+    }
+
+    fn end_frame(&mut self) {
+        if let Some((buffer, names)) = self.current.take() {
+            self.submitted = Some((self.frame, buffer, names));
+        }
+    }
+}
 
 ///
 /// Rasterize meshlets into a depth buffer, and optional visibility buffer + material depth buffer for shading passes.
@@ -39,6 +117,8 @@ pub fn meshlet_visibility_buffer_raster(
         &MeshletViewResources,
     )>,
     resource_manager: Res<ResourceManager>,
+    render_device: Res<RenderDevice>,
+    mut counts: Local<RasterCounts>,
     mut ctx: RenderContext,
 ) {
     let (
@@ -83,6 +163,9 @@ pub fn meshlet_visibility_buffer_raster(
     let wind_time = world
         .get_resource::<GlobalsBuffer>()
         .map_or(0.0, |globals| globals.buffer.get().time());
+
+    counts.begin_frame(&render_device);
+    let totals = &resource_manager.visibility_buffer_raster_cluster_prev_counts;
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -133,6 +216,7 @@ pub fn meshlet_visibility_buffer_raster(
         meshlet_view_resources.rightmost_slot,
         wind_time,
     );
+    counts.after_pass(&mut ctx, totals, "main view, first pass");
     ctx.command_encoder().pop_debug_group();
 
     meshlet_view_resources
@@ -175,6 +259,7 @@ pub fn meshlet_visibility_buffer_raster(
         meshlet_view_resources.rightmost_slot,
         wind_time,
     );
+    counts.after_pass(&mut ctx, totals, "main view, second pass");
     ctx.command_encoder().pop_debug_group();
 
     resolve_depth(
@@ -281,6 +366,11 @@ pub fn meshlet_visibility_buffer_raster(
             meshlet_view_resources.rightmost_slot,
             wind_time,
         );
+        counts.after_pass(
+            &mut ctx,
+            totals,
+            format!("{}, first pass", shadow_view.pass_name),
+        );
         ctx.command_encoder().pop_debug_group();
 
         meshlet_view_resources
@@ -323,6 +413,11 @@ pub fn meshlet_visibility_buffer_raster(
             meshlet_view_resources.rightmost_slot,
             wind_time,
         );
+        counts.after_pass(
+            &mut ctx,
+            totals,
+            format!("{}, second pass", shadow_view.pass_name),
+        );
         ctx.command_encoder().pop_debug_group();
 
         resolve_depth(
@@ -346,6 +441,7 @@ pub fn meshlet_visibility_buffer_raster(
         ctx.command_encoder().pop_debug_group();
         time_span_shadow.end(ctx.command_encoder());
     }
+    counts.end_frame();
 }
 
 // TODO: Replace this with vkCmdClearColorImage once wgpu supports it

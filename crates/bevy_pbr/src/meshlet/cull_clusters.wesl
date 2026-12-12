@@ -20,9 +20,19 @@ import package::meshlet::cull_shared::{
     project_aabb,
     lod_error_is_imperceptible,
     aabb_in_frustum,
+    near_plane_w,
     should_occlusion_cull_aabb,
 };
+import package::render::mesh_types::MESH_FLAGS_MESHLET_TWO_SIDED_BIT;
 import bevy_render::maths::affine3_to_square;
+
+/// Clusters whose screen box is at most this many pixels on each side go to the software
+/// rasterizer (`MESHLET_SOFTWARE_PX`).
+override software_raster_px: f32 = 128.0;
+/// The same for two-sided instances, foliage: their clusters are large boxes of small, loose
+/// triangles, so the box says nothing of the triangles' size (`MESHLET_SOFTWARE_LEAF_PX`).
+/// In hardware each ran 384 vertices, whatever its triangles: 8 ms of a low view of a forest.
+override software_raster_leaf_px: f32 = 4096.0;
 
 @compute
 @workgroup_size(128, 1, 1) // 1 cluster per thread
@@ -68,18 +78,16 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     // Check how big the cluster is in screen space
     let world_from_local = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local);
     let clip_from_local  = view.clip_from_world * world_from_local;
-    let projection = view.clip_from_world;
-    var near: f32;
-    if projection[3][3] == 1.0 {
-        near = projection[3][2] / projection[2][2];
-    } else {
-        near = projection[3][2];
-    }
+    let orthographic = view.clip_from_world[3][3] == 1.0;
+    let near = near_plane_w(view.clip_from_world);
     var screen_aabb = ScreenAabb(vec3<f32>(0.0), vec3<f32>(0.0));
-    var sw_raster = project_aabb(clip_from_local, near, aabb, &screen_aabb);
+    // (the software rasterizer does not clip: half a metre of room past the near plane, as the
+    // wind moves vertices out of the box)
+    var sw_raster = project_aabb(clip_from_local, select(near + 0.5, near, orthographic), aabb, &screen_aabb);
     if sw_raster {
         let aabb_size = (screen_aabb.max.xy - screen_aabb.min.xy) * view.viewport.zw;
-        sw_raster = all(aabb_size <= vec2<f32>(128.0));
+        let two_sided = (meshlet_instance_uniforms[instance_id].flags & MESH_FLAGS_MESHLET_TWO_SIDED_BIT) != 0u;
+        sw_raster = all(aabb_size <= vec2<f32>(select(software_raster_px, software_raster_leaf_px, two_sided)));
     }
 
     // Software clusters fill the raster cluster buffer from the left, hardware ones from the

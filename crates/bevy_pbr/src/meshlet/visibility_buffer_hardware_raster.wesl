@@ -17,7 +17,10 @@ import package::{
         get_meshlet_vertex_position,
         meshlet_wind_offset,
     },
-    render::mesh_functions::mesh_position_local_to_world,
+    render::{
+        mesh_functions::mesh_position_local_to_world,
+        mesh_types::MESH_FLAGS_MESHLET_TWO_SIDED_BIT,
+    },
 };
 import bevy_render::maths::affine3_to_square;
 struct RasterImmediates { rightmost_slot: u32, wind_time: f32 }
@@ -27,6 +30,9 @@ struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     @location(0) @interpolate(flat) packed_ids: u32,
+    /// 1 where both faces of the instance are drawn.
+    @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
+    @location(1) @interpolate(flat) two_sided: u32,
 }
 
 @vertex
@@ -54,6 +60,7 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
     return VertexOutput(
         clip_position,
         (cluster_id << 7u) | triangle_id,
+        u32((instance_uniform.flags & MESH_FLAGS_MESHLET_TWO_SIDED_BIT) != 0u),
     );
     @else
     return VertexOutput(
@@ -62,7 +69,16 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
 }
 
 @fragment
-fn fragment(vertex_output: VertexOutput) {
+fn fragment(
+    vertex_output: VertexOutput,
+    @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
+    @builtin(front_facing) is_front: bool,
+) {
+    // Back faces of one-sided instances, as the software rasterizer leaves them out: twigs
+    // showed theirs, lit the wrong way round, until their cluster was small enough for software
+    @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
+    if !is_front && vertex_output.two_sided == 0u { return; }
+
     let depth = bitcast<u32>(vertex_output.position.z);
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     let visibility = (u64(depth) << 32u) | u64(vertex_output.packed_ids);
@@ -78,6 +94,7 @@ fn dummy_vertex() -> VertexOutput {
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     return VertexOutput(
         vec4(divide(0.0, 0.0)), // NaN vertex position
+        0u,
         0u,
     );
     @else
