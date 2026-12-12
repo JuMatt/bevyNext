@@ -1789,11 +1789,11 @@ impl Soup {
 fn day_grade(
     time: Res<Time>,
     lights: Query<(&GlobalTransform, &DirectionalLight)>,
+    mut commands: Commands,
+    suns: Query<(Entity, Has<VolumetricLight>), With<DirectionalLight>>,
     mut cameras: Query<(&mut bevy::render::view::ColorGrading, &Exposure, Option<&mut bevy::post_process::bloom::Bloom>)>,
     mut base: Local<Option<(bevy::render::view::ColorGrading, f32)>>,
     mut glow: Local<Option<f32>>,
-    mut air: Query<&mut FogVolume>,
-    mut shafts: Local<Option<f32>>,
     mut day: Local<Option<f32>>,
 ) {
     let (Some((sun, light)), Ok((mut grading, exposure, bloom))) = (lights.iter().next(), cameras.single_mut()) else {
@@ -1828,9 +1828,16 @@ fn day_grade(
         bloom.intensity = mix(low, env_or("DAY_BLOOM", 0.045));
     }
     // (so are the shafts between the trees: by day the air they need was a brown veil)
-    for mut air in &mut air {
-        let low = *shafts.get_or_insert(air.density_factor);
-        air.density_factor = mix(low, low * env_or("DAY_SHAFTS", 0.1));
+    // (and their pass, a millisecond and a half, is not drawn)
+    if let Some((sun, true)) = suns.iter().next()
+        && *now > 0.6
+    {
+        commands.entity(sun).remove::<VolumetricLight>();
+    } else if let Some((sun, false)) = suns.iter().next()
+        && *now < 0.4
+        && env_or("SHAFTS", 1u8) != 0
+    {
+        commands.entity(sun).insert(VolumetricLight);
     }
 }
 

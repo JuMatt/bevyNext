@@ -4160,12 +4160,13 @@ const WHOLE_BLOCKS: f32 = 1000.0;
 /// Trees stand within this many metres of the camera (`TREE_RADIUS`); the canopy the terrain
 /// draws carries the forest past them.
 ///
-/// Six kilometres: on a photograph of these mountains every crown can be told for about as far.
+/// Four and a half kilometres: past that a crown is two or three pixels, and the far forest is lit
+/// and speckled as they are (six, when it was painted differently, cost a third more trees).
 /// (2.2 km before, when a far tree cost a few clusters and not one, and past it the slopes were a
 /// painted canopy that read as cobbles.)
 pub fn tree_radius() -> f32 {
     static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 6000.0))
+    *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 4500.0))
 }
 /// Spacing in metres of the fine planting grid: palms, the understory, the high scrub.
 const TREE_SPACING: f32 = 8.0;

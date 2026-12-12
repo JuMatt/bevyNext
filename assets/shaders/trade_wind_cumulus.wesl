@@ -51,8 +51,8 @@ const FAR: f32 = 78000.0;
 
 /// Extinction in metres: real cumulus is opaque within a few tens of metres, which is what gives
 /// it a surface.
-const SIGMA: f32 = 0.05;
-const SIGMA_SUN: f32 = 0.024;
+const SIGMA: f32 = 0.075;
+const SIGMA_SUN: f32 = 0.034;
 
 struct Cloud {
     centre: vec3<f32>,
@@ -143,16 +143,18 @@ fn henyey_greenstein(cos_theta: f32, g: f32) -> f32 {
     return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * cos_theta, 1.5);
 }
 
-/// Where a ray meets a sphere: in and out, or out before in.
-fn meets(eye: vec3<f32>, ray: vec3<f32>, centre: vec3<f32>, radius: f32) -> vec2<f32> {
-    let o = eye - centre;
-    let b = dot(o, ray);
-    let h = b * b - dot(o, o) + radius * radius;
+/// Where a ray meets an ellipsoid: in and out, or out before in.
+fn meets(eye: vec3<f32>, ray: vec3<f32>, centre: vec3<f32>, size: vec3<f32>) -> vec2<f32> {
+    let o = (eye - centre) / size;
+    let r = ray / size;
+    let a = dot(r, r);
+    let b = dot(o, r);
+    let h = b * b - a * (dot(o, o) - 1.0);
     if h <= 0.0 {
         return vec2<f32>(1.0, -1.0);
     }
     let s = sqrt(h);
-    return vec2<f32>(-b - s, -b + s);
+    return vec2<f32>(-b - s, -b + s) / a;
 }
 
 @fragment
@@ -199,14 +201,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var cap_in = 1e9;
     var cap_out = -1.0;
     var near_caps = 0u;
+    var spans: array<vec2<f32>, 8>;
     for (var k = 0; k < 8; k++) {
         let c = caps[k * 2];
         if caps[k * 2 + 1].w <= 0.0 {
             continue;
         }
-        let m = meets(eye, ray, c.xyz + vec3<f32>(0.0, c.w * 0.16, 0.0), c.w * 0.62);
+        let tall = c.w * caps[k * 2 + 1].z;
+        let m = meets(eye, ray, c.xyz + vec3<f32>(0.0, tall * 0.2, 0.0), vec3<f32>(c.w * 0.66, tall * 0.42, c.w * 0.66));
         if m.y > max(m.x, 0.0) && m.x < t1 {
             near_caps |= 1u << u32(k);
+            spans[k] = m;
             cap_in = min(cap_in, max(m.x, 0.0));
             cap_out = max(cap_out, m.y);
         }
@@ -278,7 +283,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 }
             } else {
                 for (var k = 0; k < 8; k++) {
-                    if (near_caps & (1u << u32(k))) == 0u {
+                    if (near_caps & (1u << u32(k))) == 0u || t > spans[k].y {
+                        continue;
+                    }
+                    if t < spans[k].x {
+                        // (not there yet: no further than to where it begins)
+                        d = min(d, spans[k].x - t + 130.0);
                         continue;
                     }
                     let c = cap(k);
@@ -305,7 +315,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             t += max(e.x * 0.6, least) * mix(0.75, 1.0, jitter);
             continue;
         }
-        let dt = max(11.0, pixel * 2.2) * mix(0.8, 1.2, jitter);
+        let dt = max(13.0, pixel * 2.4) * mix(0.8, 1.2, jitter);
         // (thinning out before what stands behind: a peak comes up through a cloud, it does not
         // cut it)
         let density = saturate(-e.x / 34.0) * smoothstep(0.0, 1.0, (t_scene - t) / (120.0 + t * 0.012));
@@ -319,19 +329,25 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let at = here + towards_sun * (reach + span * mix(0.35, 0.65, jitter));
             reach += span;
             var v = body(nearest, at);
-            if j < 3 {
+            if j < 2 && v < outward + 40.0 {
                 v = carved(nearest, at, at - here + still, v, lod + 0.6, false).x;
             }
             tau += saturate((6.0 - v) / 50.0) * span * SIGMA_SUN;
+            // (no light left to lose, or nothing more in the way)
+            if tau > 5.0 || v > 400.0 {
+                break;
+            }
         }
         // How much of the sky it sees: how deep it lies under its own cloud, and in a crease
         let above = body(nearest, here + vec3<f32>(0.0, 170.0, 0.0));
         let open = clamp(0.5 + above / 300.0, 0.05, 1.0) * mix(0.62, 1.1, smoothstep(0.25, 0.7, e.y));
         let height = saturate((here.y - nearest.centre.y) / 500.0);
-        let sun = phase_0 * exp(-tau) + 0.4 * phase_1 * exp(-tau * 0.4) + 0.14 * exp(-tau * 0.12) * mix(0.3, 1.0, height);
+        // (a crease between two heads is darker whatever the sun does: light leaves it by fewer ways)
+        let crease = mix(0.72, 1.06, smoothstep(0.2, 0.62, e.y));
+        let sun = phase_0 * exp(-tau) + (0.36 * phase_1 * exp(-tau * 0.42) + 0.1 * exp(-tau * 0.14) * mix(0.2, 1.0, height)) * crease;
         // (measured against the photograph: tops just under white, the body a tenth darker, the
         // shaded sides and the base a pale blue grey, two thirds as light to the eye)
-        let scattered = cloud_sun * sun * 0.36 + cloud_sky * open * 0.15 + ground * (1.0 - 0.75 * height) * 0.3;
+        let scattered = cloud_sun * sun * 0.37 + cloud_sky * open * 0.105 + ground * (1.0 - 0.75 * height) * 0.17;
 
         let through = exp(-density * SIGMA * dt);
         let seen = transmittance * (1.0 - through);

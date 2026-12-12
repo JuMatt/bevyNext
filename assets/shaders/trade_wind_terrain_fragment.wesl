@@ -789,7 +789,9 @@ fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, wood: f3
     out.leaf = colour.rgb * tone * hue;
     out.leaf_normal = normalize(n + mound_tilt - n * dot(mound_tilt, n) + tilt * 0.55);
     // (between the shrubs and ferns that stand on it the ground is in their shade)
-    out.open = colour.a * mound * deep * mix(1.05, 0.3, wood) * mix(0.5, 0.95, alone);
+    // (under trees, in theirs; but where the small ones between them are too far to be planted,
+    // steep slopes that no large tree holds to, the ground is what shows of those)
+    out.open = colour.a * mound * deep * mix(1.05, mix(0.3, 0.95, alone), wood) * mix(0.5, 0.95, alone);
 
     // Rock: where the ground stands up, more of it the steeper, in runs down the slope
     let along = dot(m, normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-4, 0.0)));
