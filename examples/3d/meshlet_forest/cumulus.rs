@@ -126,9 +126,10 @@ impl Plugin for CumulusPlugin {
             .init_resource::<ShadeUpload>()
             .add_systems(bevy::render::ExtractSchedule, |mut main: ResMut<MainWorld>, mut upload: ResMut<ShadeUpload>| {
                 if let Some(mut shade) = main.get_resource_mut::<CloudShade>()
-                    && let Some(texels) = shade.ready.take()
+                    && let Some(clear) = shade.clear
+                    && let Some((texels, distances)) = shade.ready.take()
                 {
-                    upload.0 = Some(texels);
+                    upload.0 = Some((texels, distances, clear));
                 }
             })
             .add_systems(Render, write_shade.in_set(RenderSystems::PrepareResources));
@@ -143,8 +144,10 @@ impl Plugin for CumulusPlugin {
 #[derive(Resource, Default)]
 pub struct CloudShade {
     sky: Option<Arc<Grown>>,
-    task: Option<Task<Vec<u16>>>,
-    ready: Option<Vec<u16>>,
+    /// The shade, and the clouds' [`clearance`] for the same sky.
+    task: Option<Task<(Vec<u16>, Vec<u16>)>>,
+    ready: Option<(Vec<u16>, Vec<u16>)>,
+    clear: Option<AssetId<Image>>,
     /// The last one worked out, for the sea ([`CloudShade::over_sea`]): the sun let through.
     kept: Option<Arc<Vec<f32>>>,
     /// The sky the map is of: cover, base, and the way to the sun.
@@ -188,7 +191,7 @@ impl SeaShade {
 }
 
 #[derive(Resource, Default)]
-struct ShadeUpload(Option<Vec<u16>>);
+struct ShadeUpload(Option<(Vec<u16>, Vec<u16>, AssetId<Image>)>);
 
 /// Side in texels of a layer of the shade, and the summits' square (as the shaders have them).
 const SHADE: usize = 768;
@@ -286,7 +289,7 @@ fn shade(
     if let Some(task) = &mut shade.task {
         let Some(texels) = block_on(future::poll_once(task)) else { return };
         shade.task = None;
-        shade.kept = Some(Arc::new(texels.iter().step_by(2).map(|&h| unhalf(h)).collect()));
+        shade.kept = Some(Arc::new(texels.0.iter().step_by(2).map(|&h| unhalf(h)).collect()));
         shade.ready = Some(texels);
     }
     let (Some(sky), Some(sun), Ok(handle)) = (shade.sky.clone(), lights.iter().next(), skies.single()) else {
@@ -297,16 +300,22 @@ fn shade(
     let changed = shade.of.is_none_or(|(c, b, s)| (c - cover).abs() > 0.02 || (b - base).abs() > 25.0 || s.dot(sun) < 0.9997);
     if changed && sun.y > 0.02 {
         shade.of = Some((cover, base, sun));
-        shade.task = Some(AsyncComputeTaskPool::get().spawn(async move { sky.shade(cover, base, sun) }));
+        shade.clear = Some(material.clear.id());
+        shade.task = Some(AsyncComputeTaskPool::get().spawn(async move { (sky.shade(cover, base, sun), clearance(&sky.clouds, cover)) }));
     }
 }
 
 /// Into the texture itself: the materials that read it are not touched (a changed material leaves
 /// the meshlets' pass without it for a frame).
 fn write_shade(mut upload: ResMut<ShadeUpload>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>) {
-    let (Some(texels), Some(image)) = (&upload.0, images.get(&SHADE_MAP)) else {
-        return;
-    };
+    let Some((texels, distances, clear)) = &upload.0 else { return };
+    let (Some(image), Some(clear)) = (images.get(&SHADE_MAP), images.get(*clear)) else { return };
+    queue.write_texture(
+        TexelCopyTextureInfo { texture: &clear.texture, mip_level: 0, origin: Origin3d::ZERO, aspect: TextureAspect::All },
+        bytemuck::cast_slice(distances),
+        TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(CLEAR as u32 * 8), rows_per_image: Some(CLEAR as u32) },
+        Extent3d { width: CLEAR as u32, height: CLEAR as u32, depth_or_array_layers: 1 },
+    );
     queue.write_texture(
         TexelCopyTextureInfo { texture: &image.texture, mip_level: 0, origin: Origin3d::ZERO, aspect: TextureAspect::All },
         bytemuck::cast_slice(texels),
@@ -447,24 +456,49 @@ fn plan_images(clouds: &[Planned]) -> (Image, Image) {
         TextureFormat::Rgba32Float,
         false,
     );
+    let bytes = bytemuck::cast_slice(&clearance(clouds, 1.0)).to_vec();
+    let mut clear = image(Extent3d { width: CLEAR as u32, height: CLEAR as u32, depth_or_array_layers: 1 }, TextureDimension::D2, bytes, TextureFormat::Rgba16Float, true);
+    clear.texture_descriptor.usage |= TextureUsages::COPY_DST;
+    (plan, clear)
+}
+
+/// The heights over the clouds' common base from which the four distances of [`clearance`] count,
+/// as the shader has them.
+const STOREYS: [f32; 4] = [-1.0e6, 700.0, 1400.0, 2300.0];
+/// And how far each of them looks: the longest stride a ray can take there.
+const SIGHT: [f32; 4] = [3000.0, 5000.0, 8000.0, 12_000.0];
+
+/// Metres on the map to the nearest cloud that reaches each of [`STOREYS`], of those that stand or
+/// are about to at `cover`: a ray that has climbed over the small clouds, most of them, passes them
+/// in one stride. (With one distance to them all, every ray of an empty sky crept over each, and the
+/// sky between the clouds cost more than the clouds)
+fn clearance(clouds: &[Planned], cover: f32) -> Vec<u16> {
     let texel = TILE / CLEAR as f32;
-    let mut clear = vec![3000.0f32; CLEAR * CLEAR];
-    for c in clouds {
-        let reach = ((c.width * 0.56 + 3000.0) / texel).ceil() as i32;
+    let mut clear = vec![SIGHT; CLEAR * CLEAR];
+    for c in clouds.iter().filter(|c| c.from < cover + 0.03) {
+        // (its body in the volume, and how far its heads stand out of that)
+        let top = c.base + (80.0 / 112.0 - FLOOR) * c.width * c.squash + 190.0;
+        let sight = STOREYS.iter().zip(SIGHT).filter(|(storey, _)| top > **storey).map(|(_, sight)| sight).fold(0.0, f32::max);
+        let reach = (((c.width * 0.56 + sight) / texel).ceil() as i32).min(CLEAR as i32 / 2 - 1);
         let middle = (c.at / texel).floor().as_ivec2();
         for y in -reach..=reach {
             for x in -reach..=reach {
                 let p = (Vec2::new((middle.x + x) as f32, (middle.y + y) as f32) + 0.5) * texel;
                 // (less half a texel's diagonal: never more than the true distance)
                 let d = p.distance(c.at) - c.width * 0.53 - texel * 0.75;
+                if d > sight {
+                    continue;
+                }
                 let slot = (middle.y + y).rem_euclid(CLEAR as i32) as usize * CLEAR + (middle.x + x).rem_euclid(CLEAR as i32) as usize;
-                clear[slot] = clear[slot].min(d);
+                for (k, storey) in STOREYS.iter().enumerate() {
+                    if top > *storey {
+                        clear[slot][k] = clear[slot][k].min(d);
+                    }
+                }
             }
         }
     }
-    let half: Vec<u8> = clear.iter().flat_map(|d| half(*d).to_le_bytes()).collect();
-    let clear = image(Extent3d { width: CLEAR as u32, height: CLEAR as u32, depth_or_array_layers: 1 }, TextureDimension::D2, half, TextureFormat::R16Float, true);
-    (plan, clear)
+    clear.iter().flatten().map(|d| half(*d)).collect()
 }
 
 /// A number as a 16-bit float (none here is too large or too small for one).

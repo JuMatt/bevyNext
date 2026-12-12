@@ -32,7 +32,8 @@ import bevy_pbr::prepass::utils::prepass_depth;
 /// more, 0 none), then each cloud: centre x, z, width, turn; volume, when it stands (`sky.x`
 /// beyond this), its base over the others', its height over the volume's own.
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var plan: texture_2d<f32>;
-/// Metres on the map to the nearest cloud.
+/// Metres on the map to the nearest cloud of any height (r), and to the nearest that reaches 700,
+/// 1400 and 2300 m over their base (g, b, a: `STOREYS` in `cumulus.rs`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var clear: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var clear_sampler: sampler;
 
@@ -47,7 +48,7 @@ const TEXEL: f32 = 1.0 / 112.0;
 /// The highest a cloud reaches over the common base, and how far below it the lowest hangs.
 const REACH: f32 = 5200.0;
 const HANG: f32 = 160.0;
-const FAR: f32 = 78000.0;
+const FAR: f32 = 72000.0;
 
 /// Extinction in metres: real cumulus is opaque within a few tens of metres, which is what gives
 /// it a surface.
@@ -239,6 +240,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var light = vec3<f32>(0.0);
     var met = 0.0;
     var weight = 0.0;
+    var outside = true;
+    var last = 0.0;
     var t = t0;
     let level = length(ray.xz);
     let steps = i32(sky.w);
@@ -258,7 +261,27 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         var ahead = 1e9;
         var nearest: Cloud;
         var capped = false;
-        let off = textureSampleLevel(clear, clear_sampler, q.xz / TILE, 0.0).r;
+        let offs = textureSampleLevel(clear, clear_sampler, q.xz / TILE, 0.0);
+        // (only the clouds that reach up to here count; on the way down, as far as that holds)
+        let up = p.y - sky.y;
+        var off = offs.r;
+        var under = -1e6;
+        if up > 4300.0 && ray.y > 0.0 && t > cap_out {
+            // (over them all)
+            break;
+        } else if up > 2300.0 {
+            off = offs.a;
+            under = 2300.0;
+        } else if up > 1400.0 {
+            off = offs.b;
+            under = 1400.0;
+        } else if up > 700.0 {
+            off = offs.g;
+            under = 700.0;
+        }
+        if ray.y < 0.0 {
+            ahead = (up - under) / -ray.y + 1.0;
+        }
         if off > 120.0 || sky.x <= 0.0 {
             d = select(off, 4000.0, sky.x <= 0.0) / max(level, 0.05);
         } else {
@@ -319,9 +342,21 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let lod = max(log2(pixel / 3.2), 0.0);
         let e = carved(nearest, here, still, d, lod, true);
         if e.x > 0.0 {
-            t += max(e.x * 0.6, least) * mix(0.75, 1.0, jitter);
+            last = max(e.x * 0.78, least) * mix(0.78, 1.0, jitter);
+            t += last;
+            outside = true;
             continue;
         }
+        // Just come in, by a stride of its own length: back to about where the surface is, so that
+        // it lies where it does and not a different way in for every pixel (a grain all over the
+        // shaded sides)
+        if outside && last > 18.0 {
+            t -= min(-e.x, last * 0.92);
+            outside = false;
+            last = 0.0;
+            continue;
+        }
+        outside = false;
         let dt = max(13.0, pixel * 2.4) * mix(0.8, 1.2, jitter);
         // (thinning out before what stands behind: a peak comes up through a cloud, it does not
         // cut it)

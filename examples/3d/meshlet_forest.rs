@@ -2214,7 +2214,7 @@ fn canopy_texture() -> Image {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 16,
+        anisotropy_clamp: env_or("ANISO", 16),
         ..default()
     });
     image
@@ -2565,7 +2565,7 @@ fn texture_with_mips(path: &str, srgb: bool) -> Image {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 16,
+        anisotropy_clamp: env_or("ANISO", 16),
         ..default()
     });
     image
@@ -3535,7 +3535,7 @@ fn valley_ground_texture(config: &Config, size: f32) -> Image {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 16,
+        anisotropy_clamp: env_or("ANISO", 16),
         ..default()
     });
     image
