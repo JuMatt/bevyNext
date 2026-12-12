@@ -50,6 +50,14 @@ const BOUNCE_LIGHT: f32 = 1.0;
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var tile_normal: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(111) var tile_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(112) var cloud_shades: texture_2d_array<f32>;
+/// The crowns seen from their foot, a layer a plant, the hemisphere unfolded (`form` in
+/// `grow_trees.py`): which way they face and how open; tone, how far out, heads (1) and creases.
+@group(constants::MATERIAL_BIND_GROUP) @binding(113) var form_a: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(114) var form_b: texture_2d_array<f32>;
+/// A crown's radius, its foot over the ground, its height over that.
+@group(constants::MATERIAL_BIND_GROUP) @binding(115) var<uniform> form_sizes: array<vec4<f32>, 16>;
+/// A texel of them, in crown radii.
+const FORM_TEXEL: f32 = 1.5708 / 128.0;
 /// The tiles' sides in metres (`LEAVES` in `grow_trees.py`), and their texels.
 const TILE_METRES: array<f32, 5> = array<f32, 5>(9.0, 7.5, 9.0, 5.0, 5.0);
 const TILE_TEXELS: f32 = 1024.0;
@@ -88,7 +96,7 @@ struct Foliage {
 
 /// The foliage of a grown plant: its leaves near by (texture coordinates in the leaves' atlas,
 /// the band they are in saying how open to the sky they are), its crown's closed surface further
-/// off (8 and more: the foliage tile's layer, how high in the crown; how open).
+/// off (8 and more: 8 a plant, the foliage tile's layer, how high in the crown; how open).
 @if(MESHLET_MESH_MATERIAL_PASS)
 fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) -> Foliage {
     var out: Foliage;
@@ -101,9 +109,8 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
     var open = 0.0;
     var bent = up;
     if in.uv.x > 4.0 {
-        let code = in.uv.x - 8.0;
-        let layer = i32(floor(code));
-        open = in.uv.y;
+        let plant = i32(floor(in.uv.x / 8.0)) - 1;
+        let layer = i32(floor(in.uv.x - 8.0 * f32(plant + 1)));
         // In the plant's own space, so the leaves stay on it and grow with it
         let wide = length(ax);
         let p = vec3<f32>(dot(rel, ax) / (wide * wide), dot(rel, up) / origin.w, dot(rel, az) / dot(az, az));
@@ -126,14 +133,32 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
         let metres = TILE_METRES[layer];
         let distance = length(in.world_position.xyz - view.world_position.xyz);
         let pixel = distance * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+        // The crown as it was grown, whatever is left of its triangles at this distance: the side
+        // of it this point is on, from its foot
+        let size = form_sizes[plant];
+        let q = vec3<f32>(p.x / size.x, max((p.y - size.y) / size.z, 0.0), p.z / size.x);
+        let side = q.xz / max(abs(q.x) + q.y + abs(q.z), 1e-4);
+        let on_form = clamp(vec2<f32>(side.x + side.y, side.x - side.y) * 0.5 + 0.5, vec2<f32>(0.003), vec2<f32>(0.997));
+        let form_lod = max(log2(pixel / (wide * size.x * FORM_TEXEL)) + view.mip_bias, 0.0);
+        let fa = textureSampleLevel(form_a, tile_sampler, on_form, plant, form_lod);
+        let fb = textureSampleLevel(form_b, tile_sampler, on_form, plant, form_lod);
+        // (what lies well under the outermost foliage on this side is another tier, or the core
+        // behind the leaves: shaded by what is left of its own shape, in the shade of the first)
+        let under = smoothstep(0.08, 0.3, fb.g * 2.0 - length(q));
+        let face = fa.rgb * 2.0 - 1.0;
+        let grown_n = normalize(ax * (face.x / (wide * wide)) + up * (face.y / origin.w) + az * (face.z / dot(az, az)));
+        let form_n = normalize(mix(grown_n, n_world, under));
+        open = mix(fa.a, in.uv.y * 0.75, under);
+        let head = mix(fb.b, 0.4, under);
         let lod = max(log2(pixel / (metres * wide) * TILE_TEXELS) + view.mip_bias, 0.0);
         let uv = at / metres + vec2<f32>(hash2(floor(origin.xz + globals.origin) + 0.5), hash2(floor(origin.zx + globals.origin.yx) + 0.5));
         let t = textureSampleLevel(tile_albedo, tile_sampler, uv, layer, lod);
         let m = textureSampleLevel(tile_normal, tile_sampler, uv, layer, lod);
-        out.albedo = t.rgb;
-        out.normal = normalize(n_world * (m.b + 0.25) + tu * (m.r * 2.0 - 1.0) + tv * (m.g * 2.0 - 1.0));
+        out.albedo = t.rgb * mix(fb.r * 2.0, 1.0, under);
+        out.normal = normalize(form_n * (m.b + 0.25) + tu * (m.r * 2.0 - 1.0) + tv * (m.g * 2.0 - 1.0));
         bent = normalize(n_world + up * 0.6);
-        let cavity = t.a;
+        // (between two heads it is dark whatever the sky does over them)
+        let cavity = t.a * mix(0.3, 1.12, smoothstep(0.15, 0.75, head));
         out.sky = open * cavity;
         // The sun gets in where it stands in the part of the sky this point sees: a cone round
         // the way out, as wide as the point is open; and to the leaves that others do not cover

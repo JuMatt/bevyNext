@@ -88,6 +88,11 @@ fn cloud_shade(p: vec3<f32>, shade: texture_2d_array<f32>, shade_sampler: sample
 /// `open`: the share of the sky's light that gets there; `sun`: of the sun's, before the shadow
 /// maps; `sky_tint`: the share of the sky the land around leaves open and what that land sends back;
 /// `bent`: the way out of the crown.
+/// What a leaf's wax mirrors of all the sky over it, whatever its pigment takes in: next to a
+/// green leaf's few percent as much again, and blue. (Without it the shade of a forest was a dark
+/// yellow; on photographs it is a dark, cold green)
+const LEAF_WAX: f32 = 0.05;
+
 @if(!PREPASS_PIPELINE)
 fn leaf_light(
     frag_coord: vec4<f32>,
@@ -141,7 +146,7 @@ fn leaf_light(
     // (light that has gone from leaf to leaf on its way in: greener, and more of it the paler they
     // are)
     let in_depth = open / (1.0 - albedo * 2.0 * (1.0 - open));
-    light_out += albedo * skylight * in_depth * sky_tint;
+    light_out += (albedo * in_depth + LEAF_WAX * open) * skylight * sky_tint;
 }
     // And what the sunlit leaves around send into the shade
     light_out += albedo * sunlight * vec3<f32>(0.035, 0.05, 0.012) * (1.0 - open) * max(L.y, 0.0) * sky_tint.g;

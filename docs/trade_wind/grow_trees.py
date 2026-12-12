@@ -12,12 +12,17 @@ near and far are the same tree:
   drawn with the foliage tile below. It takes the leaves' place in the meshlets' hierarchy once
   they are a pixel or two across (`MeshletMesh::from_mesh_with_proxy`): no holes, no shards, and it
   simplifies down to a few dozen triangles;
+- *form* (far): two small pictures of that surface, seen from all sides at once from the crown's
+  foot (a hemisphere unfolded on a square): which way each point of it faces and how open it is; and
+  its own tone, how far out it stands and whether on a head or in a crease between two. Whatever is
+  left of the shell's triangles at half a kilometre, its lobes are shaded as they were grown;
 - *wood*: a trunk, limbs to the lobes, branches to the sprigs' heads.
 
 A *foliage tile* per kind of leaf: some square metres of the same leaves, several deep, seen from
 straight above: albedo, how open each point is, normal, height. Seamless.
 
-Writes assets/trade_wind/grown/<name>.glb (wood, leaves), <name>.shell, tiles/*.png, atlas_*.png.
+Writes assets/trade_wind/grown/<name>.glb (wood, leaves), <name>.shell, forms/<name>_{a,b}.png,
+forms.bin (their sizes), tiles/*.png, atlas_*.png.
 Usage, from the repository's root: python3 docs/trade_wind/grow_trees.py [name ...]   (numpy, scipy, numba, scikit-image, Pillow)"""
 import json, os, struct, sys, time
 import numpy as np
@@ -58,19 +63,19 @@ SPECIES = {
     "Scrub_B": dict(leaf="scrub", seed=42, radius=1.7, crown=1.7, under=0.5, trunk=0.3, lobe=0.85, head=0.4, flat=1.9, uneven=0.3, sprigs=0.2),
     "Scrub_C": dict(leaf="scrub", seed=43, radius=2.8, crown=1.2, under=0.5, trunk=0.25, lobe=1.05, head=0.45, flat=2.3, uneven=0.34, sprigs=0.22),
     # thickets of false staghorn fern (anuhe, Dicranopteris): low, rounded, bright
-    "Fern_A": dict(leaf="fern", seed=51, radius=2.6, crown=0.95, under=0.4, trunk=0.1, lobe=0.9, head=0.4, flat=2.6, uneven=0.36, sprigs=0.2),
-    "Fern_B": dict(leaf="fern", seed=52, radius=2.0, crown=1.1, under=0.4, trunk=0.1, lobe=0.8, head=0.4, flat=2.3, uneven=0.34, sprigs=0.2),
+    "Fern_A": dict(leaf="fern", seed=51, radius=3.8, crown=0.95, under=0.5, trunk=0.05, lobe=1.05, head=0.44, flat=2.2, uneven=0.42, sprigs=0.22),
+    "Fern_B": dict(leaf="fern", seed=52, radius=3.0, crown=1.15, under=0.5, trunk=0.05, lobe=0.95, head=0.42, flat=2.0, uneven=0.4, sprigs=0.22),
 }
 
 # `size`: a leaf's length in metres, from and to. `wide`: its breadth beside the photograph's.
 # `count`: leaves on a sprig. `green`: their mean albedo (linear). `droop`: how far they hang.
 # `gloss`: their roughness. `tile`: the foliage tile's side in metres.
 LEAVES = {
-    "broad": dict(source="broad", size=(0.21, 0.33), wide=1.15, count=7, green=(0.050, 0.067, 0.023), droop=0.35, tile=9.0),
-    "purau": dict(source="broad", size=(0.17, 0.26), wide=1.8, count=6, green=(0.084, 0.105, 0.034), droop=0.45, tile=7.5),
-    "feather": dict(source="feather", size=(0.42, 0.64), wide=1.0, count=7, green=(0.076, 0.094, 0.036), droop=0.25, tile=9.0),
-    "scrub": dict(source="broad", size=(0.1, 0.165), wide=1.1, count=8, green=(0.072, 0.084, 0.030), droop=0.2, tile=5.0),
-    "fern": dict(source="feather", size=(0.3, 0.48), wide=0.85, count=6, green=(0.122, 0.122, 0.038), droop=0.5, tile=5.0),
+    "broad": dict(source="broad", size=(0.21, 0.33), wide=1.15, count=7, green=(0.038, 0.060, 0.022), droop=0.35, tile=9.0),
+    "purau": dict(source="broad", size=(0.17, 0.26), wide=1.8, count=6, green=(0.064, 0.094, 0.032), droop=0.45, tile=7.5),
+    "feather": dict(source="feather", size=(0.42, 0.64), wide=1.0, count=7, green=(0.060, 0.086, 0.034), droop=0.25, tile=9.0),
+    "scrub": dict(source="broad", size=(0.1, 0.165), wide=1.1, count=8, green=(0.060, 0.078, 0.029), droop=0.2, tile=5.0),
+    "fern": dict(source="feather", size=(0.3, 0.48), wide=0.85, count=6, green=(0.106, 0.116, 0.037), droop=0.5, tile=5.0),
 }
 LAYERS = list(LEAVES)
 
@@ -470,6 +475,64 @@ def wood(spec, c, rng):
     return join(parts)
 
 
+FORM = 256
+
+
+def form(name, c, spec):
+    """The crown seen from its foot, the hemisphere over it unfolded on a square (the octahedral
+    map's upper half: x + z and x - z across, over |x| + y + |z|), in a space where it is a ball:
+    x and z over its radius, the height over its foot over its whole height."""
+    s = (np.arange(FORM) + 0.5) / FORM * 2 - 1
+    u, v = np.meshgrid(s, s)
+    x, z = (u + v) / 2, (u - v) / 2
+    d = np.stack([x, 1 - np.abs(x) - np.abs(z), z], -1).reshape(-1, 3)
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    foot, size = np.array([0.0, -spec["under"], 0.0]), np.array([spec["radius"], spec["crown"] + spec["under"], spec["radius"]])
+    field, lo, voxel = c["field"], c["lo"], c["voxel"]
+    smooth = ndimage.gaussian_filter(field, 0.13 / voxel)
+    at = lambda f, p: ndimage.map_coordinates(f, ((p - lo) / voxel).T, order=1, mode="nearest")
+    # From well outside inwards, to where foliage is first met
+    far = 1.9
+    r = np.zeros(len(d)); met = np.zeros(len(d), bool); before = np.full(len(d), 0.7)
+    step = 0.012
+    for t in np.arange(far, 0.04, -step):
+        i = np.flatnonzero(~met)
+        if not len(i):
+            break
+        f = at(smooth, foot + d[i] * size * t)
+        hit = f <= 0
+        j = i[hit]
+        r[j] = t + step * np.clip(-f[hit] / np.maximum(before[j] - f[hit], 1e-6), 0, 1); met[j] = True
+        before[i] = f
+    # (the few ways out that meet none take after their neighbours)
+    near = ndimage.distance_transform_edt(~met.reshape(FORM, FORM), return_distances=False, return_indices=True)
+    k = (near[0] * FORM + near[1]).ravel()
+    r = r[k]; p = foot + d * size * r[:, None]
+    g = np.stack([at(a, p) for a in np.gradient(smooth)], -1)
+    n = g / np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-9)
+    floor = spec["crown"] * 0.15 if spec["trunk"] > 1 else -9.0
+    sky = openness(field, lo, voxel, p, n, 7.0, floor)
+    # On a head or in a crease: what is around it, over a forearm and over an arm's length
+    crease = sum(w * np.clip(at(ndimage.gaussian_filter(field, reach * spec["head"] / 0.8 / voxel), p) / (deep * spec["head"] / 0.8), -1, 1)
+                 for reach, deep, w in ((0.22, 0.09, 0.5), (0.5, 0.24, 0.5)))
+    crease = np.clip(0.5 + 0.5 * crease, 0, 1)
+    # A tone a head, and one a lobe
+    rng = np.random.default_rng(spec["seed"] * 31 + 7)
+    _, head = cKDTree(c["heads"]).query(p)
+    tone = np.exp(rng.normal(0, 0.16, len(c["heads"]))[head] + rng.normal(0, 0.12, len(c["lobes"]))[c["head_lobe"][head]])
+    to8 = lambda a: (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8).reshape(FORM, FORM)
+    os.makedirs(f"{OUT}/forms", exist_ok=True)
+    Image.fromarray(np.dstack([to8(n[:, 0] * 0.5 + 0.5), to8(n[:, 1] * 0.5 + 0.5), to8(n[:, 2] * 0.5 + 0.5), to8(sky)])).save(f"{OUT}/forms/{name}_a.png")
+    Image.fromarray(np.dstack([to8(tone * 0.5), to8(r / 2), to8(crease), to8(np.ones_like(r))])).save(f"{OUT}/forms/{name}_b.png")
+    return met.mean()
+
+
+def form_sizes():
+    """For the shader: each plant's radius, its crown's foot over the ground, its height over that."""
+    rows = [(s["radius"], s["trunk"] - s["under"], s["crown"] + s["under"], 0.0) for s in SPECIES.values()]
+    np.array(rows, "<f4").tofile(f"{OUT}/forms.bin")
+
+
 def join(parts):
     ps, us, ts, base = [], [], [], 0
     for p, u, t in parts:
@@ -545,19 +608,21 @@ def grow(name, outlines):
     cp, cn, cf = core(c, 0.16 + 0.1 * spec["head"])
     reach = lambda q: (q[:, 1] - p[:, 1].min()) / np.ptp(p[:, 1])
     cs = sky[tree.query(cp)[1]] * 0.42
-    cu = np.c_[8.0 + layer + 0.02 + 0.93 * np.clip(reach(cp), 0, 1), cs]
+    code = 8.0 * (1 + list(SPECIES).index(name)) + layer
+    cu = np.c_[code + 0.02 + 0.93 * np.clip(reach(cp), 0, 1), cs]
     leaves_and_core = [np.vstack([lp, cp]) + up, np.vstack([vertex_normals(lp, lt), cn]), np.vstack([lu, cu]), np.vstack([lt, cf + len(lp)])]
     wp, p = wp + up, p + up
     save_glb(f"{OUT}/{name}.glb", name, [(wp, vertex_normals(wp, wt), wu, wt), leaves_and_core])
-    # The shell: position, normal, and where a leaf has texture coordinates: 8 + its tile's layer
-    # and how high it is in the crown; how open it is
+    # The shell: position, normal, and where a leaf has texture coordinates: 8 for each plant up to
+    # this one (the first has 8), its tile's layer, and how high it is in the crown; how open it is
     with open(f"{OUT}/{name}.shell", "wb") as h:
         h.write(b"TWSH" + struct.pack("<II", len(p), f.size))
         # (the layer's fraction: how high in the crown, 0.02 to 0.95)
         rank = (p[:, 1] - p[:, 1].min()) / np.ptp(p[:, 1])
-        uv = np.c_[8.0 + layer + 0.02 + 0.93 * rank, sky]
+        uv = np.c_[code + 0.02 + 0.93 * rank, sky]
         h.write(np.c_[p, n, uv].astype("<f4").tobytes()); h.write(f.astype("<u4").tobytes())
-    print(f"{name}: {len(c['lobes'])} lobes, {len(c['heads'])} heads, {area:.0f} m2 of surface, {len(stem)} leaves ({len(lt)} triangles), core {len(cf)}, wood {len(wt)}, "
+    seen = form(name, c, spec)
+    print(f"{name}: form {100 * seen:.0f} % met, {len(c['lobes'])} lobes, {len(c['heads'])} heads, {area:.0f} m2 of surface, {len(stem)} leaves ({len(lt)} triangles), core {len(cf)}, wood {len(wt)}, "
           f"shell {len(f)}, openness {sky.mean():.2f}, {time.time() - start:.1f} s", flush=True)
     return c, (p - up, n, f, sky)
 
@@ -684,6 +749,7 @@ if __name__ == "__main__":
         make_atlas()
         for kind in LAYERS:
             make_tile(kind, outlines)
+    form_sizes()
     for name in names:
         if name != "tiles":
             grow(name, outlines)

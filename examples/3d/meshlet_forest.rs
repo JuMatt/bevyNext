@@ -1354,17 +1354,16 @@ fn setup(
                 // where the journey's chapter 3 wants it green under its cap of cloud. Further
                 // off, the journey's own veil fades the world into the horizon. `AERIAL_MAX`)
                 aerial_view_lut_max_distance: env_or("AERIAL_MAX", if config.tahiti.is_some() { 14_000.0 } else { 3.2e4 }),
-                // (`targets/target_midday_ridge.jpg`: black shade in the forest below, a blue
-                // island 20 km off; physical air laid a pale blue curtain over everything from
-                // the first kilometre. `AERIAL_ONSET`, metres; 0 = physical)
-                // (measured against the user's photograph: at 4 km an island 25 km off was half
-                // as light again as it is there, and its slopes could not be told apart)
-                aerial_view_onset: env_or("AERIAL_ONSET", if config.tahiti.is_some() { 26_000.0 } else { 0.0 }),
-                // (a marine air's haze is mostly salt and water, near white; the air's own is blue,
-                // and the mountains' shade a few kilometres off was bluer than any photograph's.
-                // `AERIAL_BLUE`, 1 = physical)
-                aerial_view_saturation: env_or("AERIAL_BLUE", if config.tahiti.is_some() { 0.6 } else { 1.0 }),
-                aerial_view_horizon: env_or("AERIAL_HORIZON", if config.tahiti.is_some() { 110_000.0 } else { 0.0 }),
+                // (`targets/target_midday_ridge.jpg`: black shade in the forest below, blue shade on
+                // the hills behind, a dark blue island 30 km off. Physical air laid a pale curtain
+                // over everything from the first kilometre and made the island a ghost: so it
+                // comes in slowly, stops growing, and only towards the horizon goes into the
+                // sky's white. `AERIAL_ONSET`, `AERIAL_REACH`, `AERIAL_HORIZON`, metres, 0 =
+                // physical; `AERIAL_BLUE`, 1 = physical)
+                aerial_view_onset: env_or("AERIAL_ONSET", if config.tahiti.is_some() { 20_000.0 } else { 0.0 }),
+                aerial_view_reach: env_or("AERIAL_REACH", if config.tahiti.is_some() { 16_000.0 } else { 0.0 }),
+                aerial_view_saturation: env_or("AERIAL_BLUE", 1.0),
+                aerial_view_horizon: env_or("AERIAL_HORIZON", if config.tahiti.is_some() { 100_000.0 } else { 0.0 }),
                 ..default()
             },
         ));
@@ -1556,7 +1555,12 @@ fn setup(
             let paths = tahiti::FOLIAGE_TILES.map(|kind| format!("trade_wind/grown/tiles/{kind}_{map}.png"));
             images.add(texture_array_with_mips(&paths, map == "albedo"))
         });
-        let tiles = tahiti::FoliageTiles { albedo: tiles[0].clone(), normal: tiles[1].clone() };
+        let forms = ["a", "b"].map(|map| {
+            let paths = tahiti::GROWN.map(|name| format!("trade_wind/grown/forms/{name}_{map}.png"));
+            images.add(texture_array_with_mips(&paths, false))
+        });
+        let tiles =
+            tahiti::FoliageTiles { albedo: tiles[0].clone(), normal: tiles[1].clone(), forms, form_sizes: tahiti::form_sizes() };
         commands.insert_resource(tiles.clone());
         tahiti::spawn(
             &mut commands,
@@ -4044,6 +4048,9 @@ fn stream_grass(
                     tile_albedo: None,
                     tile_normal: None,
                     cloud_shades: crate::cumulus::SHADE_MAP,
+                    form_a: None,
+                    form_b: None,
+                    form_sizes: [Vec4::ONE; tahiti::GROWN.len()],
                 },
             })
         };
@@ -4528,6 +4535,11 @@ impl Material for CloudMaterial {
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Blend
     }
+
+    // (before the cumulus, which stand in front of the high layers)
+    fn depth_bias(&self) -> f32 {
+        -1.0e5
+    }
 }
 
 #[derive(Component)]
@@ -4546,7 +4558,11 @@ fn follow_clouds(
     };
     for mut transform in &mut clouds {
         let eye = camera.translation();
-        transform.translation = Vec3::new(eye.x, config.cloud_base, eye.z);
+        // (the high layers alone are wherever the eye looks up: at the cumulus' base they were
+        // gone as soon as the bird had climbed above it)
+        let high_only = config.tahiti.is_some() && cumulus::enabled();
+        let y = if high_only { eye.y + 900.0 } else { config.cloud_base };
+        transform.translation = Vec3::new(eye.x, y, eye.z);
     }
     for (mut transform, mut fog) in &mut around {
         transform.translation = camera.translation();

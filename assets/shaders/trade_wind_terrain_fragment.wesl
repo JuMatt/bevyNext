@@ -727,6 +727,49 @@ fn sunlit_crowns(to_eye: vec3<f32>, to_sun: vec3<f32>) -> f32 {
     return mix(FAR_SUN.x, FAR_SUN.y, t * t * (3.0 - 2.0 * t));
 }
 
+/// What water has cut into a wall at `q` (metres across it, and down): `out`, how far it stands
+/// out, 0 in the bed of a chute to 1 on the edge of a rib; `slope`, how that turns the surface
+/// aside; `pale`, the dry edges' lichen. Ribs of three widths, sharp between hollow chutes, that
+/// wander and merge on their way down; each fades to its mean where a pixel (`size`) outgrows it.
+struct Flutes {
+    out: f32,
+    slope: f32,
+    pale: f32,
+    tilt: vec3<f32>,
+}
+
+fn rib_heights(across: f32, down: f32) -> vec3<f32> {
+    let n = vec3<f32>(
+        value_noise(vec2<f32>(across / 13.0, down / 120.0)),
+        value_noise(vec2<f32>(across / 5.2 + 13.0, down / 58.0 + 5.0)),
+        value_noise(vec2<f32>(across / 2.1 + 31.0, down / 23.0 + 9.0)),
+    );
+    let r = 1.0 - abs(2.0 * n - 1.0);
+    return r * r * (1.6 - 0.6 * r);
+}
+
+fn flutes(q: vec2<f32>, size: f32) -> Flutes {
+    var f: Flutes;
+    let wander = (value_noise(vec2<f32>(q.x / 37.0, q.y / 43.0)) - 0.5) * 16.0 + (value_noise(vec2<f32>(q.x / 11.0 + 3.0, q.y / 17.0)) - 0.5) * 4.0;
+    let across = q.x + wander;
+    let keep = 1.0 - smoothstep(vec3<f32>(5.0, 2.0, 0.8), vec3<f32>(13.0, 5.2, 2.1), vec3<f32>(size));
+    let share = vec3<f32>(0.46, 0.34, 0.2);
+    let step = max(size * 0.7, 0.25);
+    let here = mix(vec3<f32>(0.42), rib_heights(across, q.y), keep);
+    let next = mix(vec3<f32>(0.42), rib_heights(across + step, q.y), keep);
+    f.out = saturate(dot(here, share) * 1.25 - 0.02);
+    // (the widest three and a half metres deep, the rest as deep for their width)
+    f.slope = -dot((next - here) / step, vec3<f32>(3.6, 1.5, 0.55));
+    f.pale = smoothstep(0.62, 0.95, f.out) * smoothstep(0.35, 0.75, value_noise(q / vec2<f32>(9.0, 14.0) + 17.0));
+    return f;
+}
+
+/// Where the rock runs down a wall and where plants have it.
+fn wall_runs(q: vec2<f32>) -> f32 {
+    return value_noise(q / vec2<f32>(9.0, 52.0)) * 0.55 + value_noise(q / vec2<f32>(3.1, 19.0) + 5.0) * 0.2
+        + value_noise(q / vec2<f32>(31.0, 8.5) + 11.0) * 0.1;
+}
+
 /// What covers the land at a point: plants, and rock where they cannot hold.
 struct LandCover {
     leaf: vec3<f32>,
@@ -794,9 +837,28 @@ fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, wood: f3
     out.open = colour.a * mound * deep * mix(1.05, mix(0.3, 0.95, alone), wood) * mix(0.5, 0.95, alone);
 
     // Rock: where the ground stands up, more of it the steeper, in runs down the slope
-    let along = dot(m, normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-4, 0.0)));
-    let runs = value_noise(vec2<f32>(along / 7.0, p.y / 46.0)) * 0.6 + value_noise(vec2<f32>(along / 2.3 + 5.0, p.y / 17.0)) * 0.25 + value_noise(m / 61.0 + 2.0) * 0.4;
-    let share = saturate((steep - 0.56) * 3.4 + (runs - 0.62) * 1.5);
+    // (measured across the wall on the plane it faces most. Along the slope's own level line, as
+    // it was, a hair's difference between two pixels' normals, over the tens of kilometres to the
+    // map's centre, was tens of metres of pattern: all of it came out as speckle)
+    let faces = abs(n.x) / max(abs(n.x) + abs(n.z), 1e-4);
+    let east = smoothstep(0.42, 0.58, faces);
+    var cut: Flutes;
+    var runs = 0.0;
+    if east > 0.0 {
+        cut = flutes(on_wall(p, 0u), size);
+        runs = wall_runs(on_wall(p, 0u));
+    }
+    if east < 1.0 {
+        let other = flutes(on_wall(p, 2u) + vec2<f32>(53.0, 0.0), size);
+        cut.out = mix(other.out, cut.out, east);
+        cut.tilt = plane_u(0u) * cut.slope * east + plane_u(2u) * other.slope * (1.0 - east);
+        cut.pale = mix(other.pale, cut.pale, east);
+        runs = mix(wall_runs(on_wall(p, 2u)), runs, east);
+    } else {
+        cut.tilt = plane_u(0u) * cut.slope;
+    }
+    runs += value_noise(m / 61.0 + 2.0) * 0.4;
+    let share = saturate((steep - 0.585) * 3.5 + (runs - 0.64) * 1.3);
     if share > 0.01 {
         let ribs = wall_texel(RIBS, p, dx, dy, 27.0, b, n);
         let broken = wall_texel(BROKEN, p + vec3<f32>(7.0, 3.0, 11.0), dx, dy, 7.6, b, n);
@@ -805,13 +867,16 @@ fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, wood: f3
         // (measured on the photograph: a face runs from the near black of its cracks and chutes
         // to the pale of its dry ribs, five times as light)
         let mean = 0.0575;
-        let form = pow(max(luminance(ribs.colour.rgb) / mean, 0.02), 1.5) * smoothstep(0.02, 0.4, ribs.colour.a);
+        let form = pow(max(luminance(ribs.colour.rgb) / mean, 0.02), 1.1) * smoothstep(0.02, 0.4, ribs.colour.a);
         let cracks = pow(max(luminance(broken.colour.rgb) / mean, 0.03), 1.1);
-        let blocks = pow(max(luminance(mossy.colour.rgb) / mean, 0.05), 0.7);
-        var rock = vec3<f32>(0.066, 0.060, 0.050) * form * mix(1.0, cracks, 0.8) * blocks;
-        rock *= 0.6 + 0.8 * value_noise(m / 33.0 + p.y / 41.0);
-        // (rust in places)
-        rock *= mix(vec3<f32>(1.0), vec3<f32>(1.28, 1.02, 0.74), smoothstep(0.5, 0.85, value_noise(m / 19.0 + p.y / 23.0 + 30.0)));
+        let blocks = pow(max(luminance(mossy.colour.rgb) / mean, 0.05), 0.6);
+        // (basalt: a dark, neutral grey; what stands out weathers pale, and down the chutes runs
+        // the black of what grows where water does)
+        var rock = vec3<f32>(0.047, 0.0455, 0.0415) * form * mix(1.0, cracks, 0.8) * blocks;
+        rock *= mix(0.3, 1.55, cut.out) * (1.0 + 0.7 * cut.pale);
+        rock *= 0.72 + 0.56 * value_noise(m / 33.0 + p.y / 41.0);
+        // (rust in places, few)
+        rock *= mix(vec3<f32>(1.0), vec3<f32>(1.3, 1.02, 0.76), 0.75 * smoothstep(0.66, 0.92, value_noise(m / 19.0 + p.y / 23.0 + 30.0)));
         let near = 1.0 - smoothstep(0.02, 0.12, size);
         var detail_tilt = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         if near > 0.0 {
@@ -819,17 +884,15 @@ fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, wood: f3
             rock *= mix(1.0, pow(max(luminance(grain.colour.rgb) / luminance(ROCK_MEAN), 0.05), 0.6), near);
             detail_tilt = mix(detail_tilt, grain.tilt, near);
         }
-        // (moss on it, as the scans have it and in the seeps)
-        let seep = smoothstep(0.6, 0.85, value_noise(vec2<f32>(along / 3.1 + 40.0, p.y / 60.0)));
-        let moss = saturate(mossy.green * 1.3 + seep * 0.35 + smoothstep(0.62, 0.35, steep) * 0.5);
-        rock = mix(rock, vec3<f32>(0.04, 0.055, 0.016) * (0.5 + ribs.colour.a), moss * 0.75);
-        rock *= 1.0 - 0.45 * seep * (1.0 - moss);
+        // (moss on it, as the scans have it and in the chutes)
+        let moss = saturate(mossy.green * 1.2 + smoothstep(0.42, 0.1, cut.out) * 0.4 + smoothstep(0.62, 0.35, steep) * 0.5);
+        rock = mix(rock, vec3<f32>(0.034, 0.050, 0.016) * (0.5 + ribs.colour.a), moss * 0.7);
         out.rock = rock;
-        out.rock_normal = normalize(n + ribs.tilt.xyz * 1.5 + broken.tilt.xyz * 0.7 + mossy.tilt.xyz * 1.0 + detail_tilt.xyz * 0.5);
-        out.rock_open = ribs.tilt.w * ribs.tilt.w * mix(1.0, broken.tilt.w, 0.8) * mix(1.0, mossy.tilt.w, 0.7) * detail_tilt.w;
-        // What stands out is bare, what lies in holds plants
-        let stands = ribs.colour.a * 0.5 + mossy.colour.a * 0.35 + broken.colour.a * 0.15;
-        out.bare = smoothstep(0.35, 0.6, share * 1.25 + (stands - 0.5) * 0.8 - colour.a * 0.0 - 0.15);
+        out.rock_normal = normalize(n + cut.tilt + ribs.tilt.xyz * 1.2 + broken.tilt.xyz * 0.7 + mossy.tilt.xyz * 0.8 + detail_tilt.xyz * 0.5);
+        out.rock_open = mix(0.3, 1.0, cut.out) * ribs.tilt.w * mix(1.0, broken.tilt.w, 0.8) * mix(1.0, mossy.tilt.w, 0.7) * detail_tilt.w;
+        // What stands out is bare, what lies in holds plants, and so does a ledge
+        let stands = cut.out * 0.6 + mossy.colour.a * 0.25 + broken.colour.a * 0.15;
+        out.bare = smoothstep(0.3, 0.56, share * 1.2 + (stands - 0.5) * 1.1 - 0.12);
     }
     return out;
 }

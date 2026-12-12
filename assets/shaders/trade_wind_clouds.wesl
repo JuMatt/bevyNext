@@ -349,7 +349,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let eye = view.world_position + shift;
     let base = slab.x;
     let top = slab.x + slab.y;
-    if eye.y >= base {
+    let high_only = slab.z > 0.0 && slab.z < 1.0;
+    if eye.y >= base && !high_only {
         discard;
     }
     let cirrus_ray = normalize(in.world_position.xyz + shift - eye);
@@ -406,7 +407,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // No march steps: the cheap flat layer. Cloud masses from the same coverage field, soft
     // edges eaten by finer noise, lit from a second sample towards the sun (denser there means
     // in shade) with grey-blue undersides; a few texture lookups instead of a volume march
-    let high_only = slab.z > 0.0 && slab.z < 1.0;
     if steps == 0 && !high_only {
         let drift = vec3<f32>(params.z, 0.0, params.w) * globals.time;
         // Sampled on a virtual plane well above the slab: at a grazing angle a low layer

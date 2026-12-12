@@ -3864,6 +3864,15 @@ pub struct TreeBakeExtension {
     /// The clouds' shade (`cumulus::SHADE_MAP`).
     #[texture(112, dimension = "2d_array")]
     pub cloud_shades: Handle<Image>,
+    /// The grown plants' crowns seen from all round, a layer a plant in `GROWN`'s order: which way
+    /// they face and how open; their tone, how far out they stand, heads and creases.
+    #[texture(113, dimension = "2d_array")]
+    pub form_a: Option<Handle<Image>>,
+    #[texture(114, dimension = "2d_array")]
+    pub form_b: Option<Handle<Image>>,
+    /// Each one's radius, its foot over the ground and its height over that.
+    #[uniform(115)]
+    pub form_sizes: [Vec4; GROWN.len()],
 }
 
 impl bevy::pbr::MaterialExtension for TreeBakeExtension {
@@ -4004,11 +4013,24 @@ pub const GROWN: [&str; 16] = [
 /// The kinds of leaf, in the order of their tiles' layers (`LAYERS` in `grow_trees.py`).
 pub const FOLIAGE_TILES: [&str; 5] = ["broad", "purau", "feather", "scrub", "fern"];
 
-/// The foliage tiles, for the grown trees' material.
+/// The foliage tiles and the crowns' forms, for the grown trees' material.
 #[derive(Resource, Clone)]
 pub struct FoliageTiles {
     pub albedo: Handle<Image>,
     pub normal: Handle<Image>,
+    pub forms: [Handle<Image>; 2],
+    pub form_sizes: [Vec4; GROWN.len()],
+}
+
+/// The sizes of the grown plants' crowns (`form_sizes` in `grow_trees.py`).
+pub fn form_sizes() -> [Vec4; GROWN.len()] {
+    let root = std::env::var("BEVY_ASSET_ROOT").unwrap_or_else(|_| ".".into());
+    let bytes = std::fs::read(format!("{root}/assets/trade_wind/grown/forms.bin")).unwrap_or_default();
+    let rows: Vec<Vec4> = bytes.chunks_exact(16).map(|row| Vec4::from_array(bytemuck::pod_read_unaligned(row))).collect();
+    if rows.len() != GROWN.len() {
+        warn!("assets/trade_wind/grown/forms.bin does not match the grown plants: run docs/trade_wind/grow_trees.py");
+    }
+    std::array::from_fn(|k| rows.get(k).copied().unwrap_or(Vec4::ONE))
 }
 
 /// The real trees around the camera, planted in blocks of [`BLOCK_CELLS`] by as many cells.
@@ -4313,6 +4335,9 @@ pub fn stream_trees(
                     tile_albedo: tiles.map(|t| t.albedo.clone()),
                     tile_normal: tiles.map(|t| t.normal.clone()),
                     cloud_shades: crate::cumulus::SHADE_MAP,
+                    form_a: tiles.map(|t| t.forms[0].clone()),
+                    form_b: tiles.map(|t| t.forms[1].clone()),
+                    form_sizes: tiles.map_or([Vec4::ONE; GROWN.len()], |t| t.form_sizes),
                 },
             })
         };

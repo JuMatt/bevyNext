@@ -351,6 +351,16 @@ pub struct AtmosphereSettings {
     /// units: m
     pub aerial_view_onset: f32,
 
+    /// Where the veil stops growing: what is at a distance `t` shows the air of
+    /// `t / (1 + t / reach)`, never more than `reach`. Zero is physical.
+    ///
+    /// On photographs of a clear day at sea the shade of a hill three kilometres off is already
+    /// blue, as the physical air has it, and an island at thirty is not ten times as veiled but two
+    /// or three: a dark blue, far from the white of the horizon it stands before.
+    ///
+    /// units: m
+    pub aerial_view_reach: f32,
+
     /// How saturated the light the air adds in front of things is: 1 is physical, 0 grey.
     pub aerial_view_saturation: f32,
 
@@ -383,6 +393,7 @@ impl Default for AtmosphereSettings {
             aerial_view_lut_samples: 10,
             aerial_view_lut_max_distance: 3.2e4,
             aerial_view_onset: 0.0,
+            aerial_view_reach: 0.0,
             aerial_view_saturation: 1.0,
             aerial_view_horizon: 0.0,
             sky_max_samples: 16,
@@ -405,6 +416,7 @@ pub struct GpuAtmosphereSettings {
     pub aerial_view_lut_samples: u32,
     pub aerial_view_lut_max_distance: f32,
     pub aerial_view_onset: f32,
+    pub aerial_view_reach: f32,
     pub aerial_view_saturation: f32,
     pub aerial_view_horizon: f32,
     pub sky_max_samples: u32,
@@ -431,6 +443,7 @@ impl From<AtmosphereSettings> for GpuAtmosphereSettings {
             aerial_view_lut_samples: s.aerial_view_lut_samples,
             aerial_view_lut_max_distance: s.aerial_view_lut_max_distance,
             aerial_view_onset: s.aerial_view_onset,
+            aerial_view_reach: s.aerial_view_reach,
             aerial_view_saturation: s.aerial_view_saturation,
             aerial_view_horizon: s.aerial_view_horizon,
             sky_max_samples: s.sky_max_samples,

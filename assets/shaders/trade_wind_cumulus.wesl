@@ -248,6 +248,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // samples on the near ones before they reached the far)
         let least = max(9.0, t * 0.0034);
         var d = 1e9;
+        // (and how far it is to where another summit's cloud may begin)
+        var ahead = 1e9;
         var nearest: Cloud;
         var capped = false;
         let off = textureSampleLevel(clear, clear_sampler, q.xz / TILE, 0.0).r;
@@ -287,8 +289,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                         continue;
                     }
                     if t < spans[k].x {
-                        // (not there yet: no further than to where it begins)
-                        d = min(d, spans[k].x - t + 130.0);
+                        ahead = min(ahead, spans[k].x - t + 0.5);
                         continue;
                     }
                     let c = cap(k);
@@ -304,7 +305,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // (past the reach of the noise, straight on: larger clouds' heads stand further out)
         let outward = select(75.0 + 228.0 * saturate((nearest.width - 1500.0) / 5000.0), 75.0, nearest.width <= 0.0);
         if d > outward + 40.0 {
-            t += (d - outward) * mix(0.9, 1.0, jitter);
+            t += min((d - outward) * mix(0.9, 1.0, jitter), ahead);
             continue;
         }
         let here = select(q, p, capped);
