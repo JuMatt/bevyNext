@@ -110,7 +110,8 @@ fn fragment(
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     if vertex_output.pixel_share < 1.0 && fract(52.9829189 * fract(0.06711056 * floor(vertex_output.position.x) + 0.00583715 * floor(vertex_output.position.y)) + f32(view.frame_count & 255u) * 0.618034) >= vertex_output.pixel_share { return; }
 
-    let depth = bitcast<u32>(vertex_output.position.z);
+    // (not below 0, past the far end of a shadow map: see the software rasterizer)
+    let depth = bitcast<u32>(max(vertex_output.position.z, 0.0));
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     let visibility = (u64(depth) << 32u) | u64(vertex_output.packed_ids);
     @else

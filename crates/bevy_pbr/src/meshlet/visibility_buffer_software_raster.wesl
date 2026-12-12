@@ -213,7 +213,11 @@ fn rasterize_cluster(
 fn write_visibility_buffer_pixel(x: f32, y: f32, z: f32, packed_ids: u32) {
     // (interleaved gradient noise, another value every frame: the temporal filter sees the share)
     if pixel_share < 1.0 && fract(52.9829189 * fract(0.06711056 * x + 0.00583715 * y) + f32(view.frame_count & 255u) * 0.618034) >= pixel_share { return; }
-    let depth = bitcast<u32>(z);
+    // (what lies past the far end of a shadow map is no caster in it. Its depth is below 0, and the
+    // sign's bit made that the greatest of all to the atomic below: wherever a tree crossed the
+    // far plane, everything between it and the sun lost its shadow, along a line that moved with the
+    // camera)
+    let depth = bitcast<u32>(max(z, 0.0));
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     let visibility = (u64(depth) << 32u) | u64(packed_ids);
     @else
