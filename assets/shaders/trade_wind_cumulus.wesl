@@ -115,8 +115,14 @@ fn carved(c: Cloud, p: vec3<f32>, still: vec3<f32>, d: f32, lod: f32, fine: bool
         let small = textureSampleLevel(noise, noise_sampler, still / 260.0 + vec3<f32>(0.3, 0.0, 0.7), lod + 1.2).g;
         e += (0.5 - small) * (14.0 + 26.0 * rise) + max(torn - 0.5, 0.0) * 46.0 * (1.0 - 0.6 * rise);
     }
-    // The flat base, hardly uneven
-    return vec2<f32>(max(e, -over * 0.9 + 14.0 * (heads - 0.5)), heads);
+    // The flat base: level from afar, uneven by some tens of metres, more under a large cloud,
+    // shreds hanging from it
+    var floor_here = 14.0 * (heads - 0.5);
+    if over < 220.0 {
+        let hang = textureSampleLevel(noise, noise_sampler, vec3<f32>(still.x, still.y * 0.4, still.z) / 1700.0, max(lod - 1.4, 0.0)).b;
+        floor_here += (hang - 0.5) * mix(70.0, 330.0, large);
+    }
+    return vec2<f32>(max(e, -over * 0.9 + floor_here), heads);
 }
 
 /// Sunlight at a point of the map, after the air above it: the radiance of a white surface facing
@@ -300,7 +306,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             continue;
         }
         let dt = max(11.0, pixel * 2.2) * mix(0.8, 1.2, jitter);
-        let density = saturate(-e.x / 34.0);
+        // (thinning out before what stands behind: a peak comes up through a cloud, it does not
+        // cut it)
+        let density = saturate(-e.x / 34.0) * smoothstep(0.0, 1.0, (t_scene - t) / (120.0 + t * 0.012));
 
         // Through how much cloud the sun comes: near samples with the heads, which shade each
         // other; further ones of the whole body
@@ -343,10 +351,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     met /= max(weight, 1e-4);
     var colour = light / max(alpha, 1e-4);
-    // Into the rock softly, not cut by it
-    if t_scene < 1e8 {
-        alpha *= 1.0 - 0.8 * smoothstep(220.0, 0.0, t_scene - met) * (1.0 - smoothstep(0.0, 1.0, alpha) * 0.5);
-    }
     // The air between
     let haze = 1.0 - exp(-met / 52000.0);
     let horizon = mix(sunlight, vec3<f32>(luminance), 0.5) * vec3<f32>(0.62, 0.74, 0.88);

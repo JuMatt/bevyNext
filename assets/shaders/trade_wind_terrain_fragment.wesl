@@ -700,8 +700,19 @@ fn far_forest(p: vec3<f32>, size: f32, n: vec3<f32>, tall: f32) -> LandCover {
     var colour = mix(vec3<f32>(0.047, 0.062, 0.022), vec3<f32>(0.083, 0.104, 0.035), pale);
     colour *= mix(1.0, 0.74 + 0.58 * own.x, w_one) * (0.84 + 0.32 * value_noise(m / 420.0 + 21.0));
     colour *= mix(vec3<f32>(0.92, 0.99, 1.03), vec3<f32>(1.1, 1.02, 0.92), value_noise(m / 310.0 + 2.0));
-    out.leaf = colour;
-    out.open = FAR_OPEN * height;
+    // Past where single crowns can be drawn the forest still has their grain: a pixel holds one or
+    // a few of them, some in the sun and some not, and never their mean. (Without it, from eight
+    // kilometres on, the mountains were mown lawns)
+    let cell = max(crown * 1.25, size * 1.35);
+    let octave = exp2(floor(log2(cell / crown)));
+    let part = fract(log2(cell / crown));
+    let g0 = hash2(floor((q + warp) / (crown * octave)) - 512.0 * floor((q + warp) / (crown * octave) / 512.0) + 3.0);
+    let g1 = hash2(floor((q + warp) / (crown * octave * 2.0)) - 512.0 * floor((q + warp) / (crown * octave * 2.0) / 512.0) + 9.0);
+    let grain = mix(g0, g1, part);
+    let w_grain = 1.0 - w_one * 0.7;
+    out.leaf = colour * mix(1.0, 0.62 + 0.76 * grain.y, w_grain);
+    out.leaf_normal = normalize(out.leaf_normal + (plane_u(b.major) * (grain.x - 0.5) + plane_v(b.major) * (fract(grain.x * 7.3) - 0.5)) * 0.75 * w_grain);
+    out.open = FAR_OPEN * height * mix(1.0, 0.55 + 0.9 * fract(grain.y * 5.7 + grain.x), w_grain);
     return out;
 }
 

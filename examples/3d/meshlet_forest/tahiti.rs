@@ -2759,6 +2759,13 @@ fn calm_texture(dem: &Dem, sun: &[u8]) -> Image {
 /// Spawns the FFT ocean's cascades; [`spawn_fft_surface`] adds the surface once they are ready.
 fn spawn_fft_ocean(commands: &mut Commands) {
     use bevy_fft::prelude::*;
+    // (few whitecaps, gone soon: at the defaults what lingers of them covered the open sea in fine
+    // white lines, from the air a pane of cracked glass. `SEA_FOAM`, how much lingers)
+    commands.insert_resource(bevy_fft::water::WaterFoamSettings {
+        residual_yield: super::env_or("SEA_FOAM", 0.7),
+        residual_half_life: 1.6,
+        ..Default::default()
+    });
     let n = 256u32;
     for (index, &tile) in FFT_CASCADE_TILES.iter().enumerate() {
         let (band_k_min, band_k_max) = fft_cascade_band(index);

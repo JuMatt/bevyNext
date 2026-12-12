@@ -63,6 +63,11 @@ fn main(in: FullscreenVertexOutput) -> RenderSkyOutput {
         let t = seen * seen / max(seen + settings.aerial_view_onset, 1.0);
         inscattering = sample_aerial_view_lut(in.uv, t);
         transmittance = sample_transmittance_lut_segment(r, mu, t);
+        // (The table gives a segment as a ratio of two whole rays', and for level ones both are
+        // next to nothing: a band at the eye's own height lost its blue, on rock a stone's throw
+        // off as on the horizon. No air is thicker than the sea's: its extinction, with some haze,
+        // is the least that gets through.)
+        transmittance = max(transmittance, exp(-vec3<f32>(5.8e-6, 13.6e-6, 33.1e-6) * 1.25 * t));
         if should_raymarch {
             let result = raymarch_atmosphere(world_pos, ray_dir_ws, t, max_samples, in.uv, false);
             inscattering = result.inscattering;
