@@ -222,7 +222,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // (white by day: what lights a cumulus is the sun and the whole sky together; the colours of a
     // low sun as they are)
     let cloud_sun = mix(sunlight, vec3<f32>(luminance) * vec3<f32>(1.0, 0.985, 0.955), 0.6 * smoothstep(0.1, 0.4, towards_sun.y));
-    let cloud_sky = mix(cloud_sun, vec3<f32>(luminance), 0.5) * vec3<f32>(0.60, 0.78, 1.08);
+    // (the sky keeps its light while the sun's goes: a low sun comes through forty times the air,
+    // and what a cloud turns away from it is lit by all the blue and rose overhead. Taken from the
+    // sun's own light alone, an evening cloud was one colour all over, salmon)
+    let low_sun = 1.0 - smoothstep(0.10, 0.42, towards_sun.y);
+    let above_air = dot(lights.directional_lights[0].color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * view.exposure / 3.14159 * sky.z;
+    let evening = above_air * 0.5 * saturate(towards_sun.y * 5.0 + 0.35) * vec3<f32>(0.62, 0.70, 1.04);
+    let cloud_sky = mix(mix(cloud_sun, vec3<f32>(luminance), 0.5) * vec3<f32>(0.60, 0.78, 1.08), evening, low_sun);
     let ground = cloud_sun * vec3<f32>(0.20, 0.25, 0.27);
     // Light straight from the sun goes on mostly forwards (the bright rim of a cloud before the
     // sun); what has bounced more often, less and less so
@@ -345,10 +351,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let height = saturate((here.y - nearest.centre.y) / 500.0);
         // (a crease between two heads is darker whatever the sun does: light leaves it by fewer ways)
         let crease = mix(0.72, 1.06, smoothstep(0.2, 0.62, e.y));
-        let sun = phase_0 * exp(-tau) + (0.36 * phase_1 * exp(-tau * 0.42) + 0.1 * exp(-tau * 0.14) * mix(0.2, 1.0, height)) * crease;
+        let once = phase_0 * exp(-tau) * mix(1.0, mix(0.62, 1.04, smoothstep(0.2, 0.6, e.y)), low_sun);
+        let sun = once + (0.36 * phase_1 * exp(-tau * 0.42) + 0.1 * exp(-tau * 0.14) * mix(0.2, 1.0, height)) * crease * mix(1.0, 0.7, low_sun);
         // (measured against the photograph: tops just under white, the body a tenth darker, the
         // shaded sides and the base a pale blue grey, two thirds as light to the eye)
-        let scattered = cloud_sun * sun * 0.37 + cloud_sky * open * 0.105 + ground * (1.0 - 0.75 * height) * 0.17;
+        // (and deep inside light still finds its way, from everywhere at once: a bird in a cloud is
+        // in a bright grey, not in the dark)
+        let deep = (cloud_sun * 0.062 + cloud_sky * 0.03) * smoothstep(-40.0, -260.0, e.x);
+        let scattered = cloud_sun * sun * 0.37 + cloud_sky * open * 0.105 + ground * (1.0 - 0.75 * height) * 0.17 + deep;
 
         let through = exp(-density * SIGMA * dt);
         let seen = transmittance * (1.0 - through);

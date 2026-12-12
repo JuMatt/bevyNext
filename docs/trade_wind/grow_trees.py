@@ -19,11 +19,14 @@ near and far are the same tree:
 - *wood*: a trunk, limbs to the lobes, branches to the sprigs' heads.
 
 A *foliage tile* per kind of leaf: some square metres of the same leaves, several deep, seen from
-straight above: albedo, how open each point is, normal, height. Seamless.
+straight above: albedo, how open each point is, normal, height. Seamless. And two *canopy tiles*, a
+patch of the island's wood (192 m) and one of its ferns and shrubs (48 m), planted with these same
+plants and seen from above: what the land is drawn with past the last real ones.
 
 Writes assets/trade_wind/grown/<name>.glb (wood, leaves), <name>.shell, forms/<name>_{a,b}.png,
 forms.bin (their sizes), tiles/*.png, atlas_*.png.
-Usage, from the repository's root: python3 docs/trade_wind/grow_trees.py [name ...]   (numpy, scipy, numba, scikit-image, Pillow)"""
+Usage, from the repository's root: python3 docs/trade_wind/grow_trees.py [name ...]   (numpy, scipy, numba, scikit-image, Pillow)
+(names: the plants', `tiles`, `canopy`; none: all)"""
 import json, os, struct, sys, time
 import numpy as np
 import numba as nb
@@ -741,15 +744,135 @@ def make_tile(kind, outlines, side=1024):
     print(f"tile {kind}: {len(stem)} leaves, covered {100 * (1 - bare.mean()):.0f} %, openness {open_.mean():.2f}, albedo {albedo.mean((0, 1)).round(3)}", flush=True)
 
 
+# ---- patches of wood and heath seen from above ----------------------------------------------------
+
+TEXEL = 0.1
+
+
+def from_above(name):
+    """A plant seen from straight above, every 10 cm: the height of its foliage over the ground (-9
+    where there is none), its normal, how open it is, its tone (the sprig's, and darker in creases)."""
+    spec = SPECIES[name]
+    c = crown_field(spec, np.random.default_rng(spec["seed"] * 7919 + 5))
+    field, lo, voxel = c["field"], c["lo"], c["voxel"]
+    smooth = ndimage.gaussian_filter(field, 0.11 / voxel)
+    half = spec["radius"] * 1.35 + 0.4
+    n = int(np.ceil(2 * half / TEXEL))
+    g = (np.arange(n) + 0.5) * TEXEL - n * TEXEL / 2
+    x, z = np.meshgrid(g, g); x, z = x.ravel(), z.ravel()
+    at = lambda f, p: ndimage.map_coordinates(f, ((p - lo) / voxel).T, order=1, mode="nearest")
+    y = np.full(len(x), -99.0); met = np.zeros(len(x), bool); before = np.full(len(x), 0.7)
+    step = 0.05
+    for h in np.arange(lo[1] + field.shape[1] * voxel - 0.3, -spec["under"] - 0.4, -step):
+        i = np.flatnonzero(~met)
+        f = at(smooth, np.c_[x[i], np.full(len(i), h), z[i]])
+        hit = f <= 0; j = i[hit]
+        y[j] = h + step * np.clip(-f[hit] / np.maximum(before[j] - f[hit], 1e-6), 0, 1); met[j] = True; before[i] = f
+    i = np.flatnonzero(met); p = np.c_[x[i], y[i], z[i]]
+    nrm = np.stack([at(a, p) for a in np.gradient(smooth)], -1); nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
+    sky = openness(field, lo, voxel, p, nrm, 7.0, spec["crown"] * 0.15 if spec["trunk"] > 1 else -9.0)
+    crease = np.clip(0.5 + 0.5 * np.clip(at(ndimage.gaussian_filter(field, 0.3 * spec["head"] / 0.8 / voxel), p) / (0.13 * spec["head"] / 0.8), -1, 1), 0, 1)
+    rng = np.random.default_rng(spec["seed"] * 31 + 7)
+    _, head = cKDTree(c["heads"]).query(p)
+    tone = np.exp(rng.normal(0, 0.16, len(c["heads"]))[head] + rng.normal(0, 0.12, len(c["lobes"]))[c["head_lobe"][head]])
+    out = np.zeros((n * n, 7), np.float32); out[:, 0] = -9.0; out[:, 2] = 1.0
+    out[i] = np.c_[y[i] + spec["trunk"], nrm, sky, crease, tone]
+    return out.reshape(n, n, 7)
+
+
+@nb.njit(fastmath=True)
+def stand(tile, metres, plant, x, z, turn, scale, tall, colour):
+    """Sets a plant into the patch: where it is the highest thing."""
+    side = tile.shape[0]; k = side / metres; n = plant.shape[0]
+    half = n * TEXEL / 2 * scale
+    c, s = np.cos(turn), np.sin(turn)
+    for j in range(int(np.floor((z - half) * k)), int(np.ceil((z + half) * k)) + 1):
+        for i in range(int(np.floor((x - half) * k)), int(np.ceil((x + half) * k)) + 1):
+            dx, dz = ((i + 0.5) / k - x) / scale, ((j + 0.5) / k - z) / scale
+            u, v = (dx * c + dz * s) / TEXEL + n / 2 - 0.5, (-dx * s + dz * c) / TEXEL + n / 2 - 0.5
+            a, b = int(np.floor(u)), int(np.floor(v))
+            if a < 0 or b < 0 or a >= n - 1 or b >= n - 1:
+                continue
+            near = plant[int(round(v)), int(round(u))]
+            h = near[0] * tall
+            q, r = j % side, i % side
+            if near[0] < -5 or h <= tile[q, r, 0]:
+                continue
+            tile[q, r, 0] = h
+            nx, ny, nz = near[1] / scale, near[2] / tall, near[3] / scale
+            l = (nx * nx + ny * ny + nz * nz) ** 0.5
+            tile[q, r, 1] = (nx * c - nz * s) / l; tile[q, r, 2] = ny / l; tile[q, r, 3] = (nx * s + nz * c) / l
+            tile[q, r, 4] = near[4] * (0.35 + 0.75 * near[5])
+            for w in range(3):
+                tile[q, r, 5 + w] = colour[w] * near[6]
+
+
+def make_canopy(kind, metres, plan, seed, side=1024):
+    """A patch `metres` across, repeating, of the plants of `plan`: for each size of them, the largest
+    first, their names, how far apart they stand, the range of their scale."""
+    rng = np.random.default_rng(seed); fine = side * 2
+    views = {name: from_above(name) for _, names, _, _, _ in plan for name in names}
+    tile = np.zeros((fine, fine, 8), np.float64); tile[..., 2] = 1; tile[..., 0] = -0.5
+    placed = np.zeros((0, 3)); count = 0
+    wrap = lambda d: d - metres * np.round(d / metres)
+    for size, names, gap, (least, most), chance in plan:
+        tries = int(metres ** 2 / gap ** 2 * 14)
+        own = np.zeros((0, 3))
+        for _ in range(tries):
+            p = rng.uniform(0, metres, 2)
+            # (stands of one age, as `planting.rs` has them)
+            age = 0.88 + 0.2 * np.sin(2 * np.pi * (p[0] + 0.6 * np.sin(2 * np.pi * p[1] / metres) * metres / 6) / metres) * np.sin(2 * np.pi * p[1] / metres + 1)
+            scale = rng.uniform(least, most) * age
+            name = names[rng.integers(len(names))]; radius = SPECIES[name]["radius"] * scale
+            if len(own) and (np.hypot(*wrap(own[:, :2] - p).T) < gap * np.clip((own[:, 2] + scale) / 2, 0.5, 1.15)).any():
+                continue
+            if len(placed) and (np.hypot(*wrap(placed[:, :2] - p).T) < placed[:, 2] * (0.86 if size == 3 else 0.74) + radius * 0.42).any():
+                continue
+            if rng.random() > chance:
+                continue
+            own = np.vstack([own, [p[0], p[1], scale]])
+            spec = SPECIES[name]; h, g = rng.random(2)
+            # (a tone of its own, as the trees' shader gives each)
+            green = np.array(LEAVES[spec["leaf"]]["green"]) * np.array([0.84 + 0.34 * h, 0.98 + 0.06 * h, 1.08 - 0.22 * h]) * (0.74 + 0.58 * (g * g * 0.6 + g * 0.4))
+            stand(tile, metres, views[name], p[0], p[1], rng.uniform(0, 2 * np.pi), scale, scale, green)
+            placed = np.vstack([placed, [p[0], p[1], radius]]); count += 1
+        placed = placed if len(placed) else placed
+    height = tile[..., 0]
+    bare = height <= -0.5
+    tile[bare, 5:8] = np.array([0.03, 0.035, 0.014]); tile[bare, 4] = 0.3
+    # What stands around takes of the sky too
+    k = fine / metres; open_ = np.clip(tile[..., 4], 0, 1)
+    for reach, deep in ((0.8, 0.9), (2.2, 2.2), (5.5, 4.6)):
+        if reach * 6 > metres:
+            continue
+        around = ndimage.gaussian_filter(np.maximum(height, 0), reach * k, mode="wrap")
+        open_ = open_ / (1 + np.clip(around - height, 0, None) / deep)
+    half = lambda a: a.reshape(side, 2, side, 2, *a.shape[2:]).mean((1, 3))
+    h = half(height); h = np.clip((h - np.percentile(h, 1)) / (np.percentile(h, 99) - np.percentile(h, 1)), 0, 1)
+    albedo, normal, open_ = half(tile[..., 5:8]), half(tile[..., 1:4]), half(open_)
+    to8 = lambda a: (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)
+    Image.fromarray(np.dstack([to8(to_srgb(np.clip(albedo, 0, 1))), to8(open_)])).save(f"{OUT}/tiles/{kind}_albedo.png")
+    Image.fromarray(np.dstack([to8(normal[..., [0, 2, 1]] * [0.5, 0.5, 1.0] + [0.5, 0.5, 0.0]), to8(h)])).save(f"{OUT}/tiles/{kind}_normal.png")
+    print(f"canopy {kind}: {count} plants on {metres:.0f} m, bare {100 * bare.mean():.1f} %, openness {open_.mean():.2f}, albedo {albedo.mean((0, 1)).round(3)}", flush=True)
+
+
+def make_canopies():
+    mape, small, scrub = ["Mape_A", "Mape_B", "Mape_C"], ["Small_A", "Small_B", "Small_C"], ["Scrub_A", "Scrub_B", "Scrub_C"]
+    make_canopy("wood", 192.0, [(0, mape * 3 + ["Albizia_A"], 7.4, (0.7, 1.25), 0.85), (1, ["Purau_A", "Purau_B", "Purau_C"], 5.0, (0.8, 1.3), 1.0), (2, small, 3.1, (0.75, 1.35), 1.0)], 77)
+    make_canopy("heath", 48.0, [(2, small, 9.0, (0.6, 0.9), 0.35), (3, ["Fern_A", "Fern_B"] * 2 + scrub, 2.1, (0.7, 1.3), 1.0)], 78)
+
+
 if __name__ == "__main__":
     os.makedirs(f"{OUT}/tiles", exist_ok=True)
-    names = sys.argv[1:] or list(SPECIES) + ["tiles"]
+    names = sys.argv[1:] or list(SPECIES) + ["tiles", "canopy"]
     outlines = leaf_outlines()
     if "tiles" in names:
         make_atlas()
         for kind in LAYERS:
             make_tile(kind, outlines)
     form_sizes()
+    if "canopy" in names:
+        make_canopies()
     for name in names:
-        if name != "tiles":
+        if name in SPECIES:
             grow(name, outlines)

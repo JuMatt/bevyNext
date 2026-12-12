@@ -4011,7 +4011,9 @@ pub const GROWN: [&str; 16] = [
     "Scrub_B", "Scrub_C", "Fern_A", "Fern_B",
 ];
 /// The kinds of leaf, in the order of their tiles' layers (`LAYERS` in `grow_trees.py`).
-pub const FOLIAGE_TILES: [&str; 5] = ["broad", "purau", "feather", "scrub", "fern"];
+/// (then the patches of wood and of ferns and shrubs seen from above, for the land past the last of
+/// them: `make_canopy`)
+pub const FOLIAGE_TILES: [&str; 7] = ["broad", "purau", "feather", "scrub", "fern", "wood", "heath"];
 
 /// The foliage tiles and the crowns' forms, for the grown trees' material.
 #[derive(Resource, Clone)]
