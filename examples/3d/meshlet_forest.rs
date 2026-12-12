@@ -1398,7 +1398,9 @@ fn setup(
     // Ambient occlusion: Bevy's screen-space pass is a visibility bitmask per pixel, the near
     // field of the design in TRADE_WIND.md. It darkens the sky ambient inside crowns, under
     // shrubs and between grass blades
-    if env_or("AO", if config.valley || config.tahiti.is_some() { 1u8 } else { 0 }) != 0 {
+    // (not on the island: its plants know how open they are, leaf by leaf, and from the branch to
+    // the air nothing was seen to change with it but the frame, by some milliseconds)
+    if env_or("AO", if config.valley { 1u8 } else { 0 }) != 0 {
         camera.insert(ScreenSpaceAmbientOcclusion {
             quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Medium,
             radius: env_or("AO_RADIUS", 2.0),
@@ -2831,8 +2833,10 @@ fn plant_forest(
             let far = tahiti::palm_far(seed);
             let bake = |mesh: &Mesh, two_sided: bool| {
                 let settings = MeshletBuildSettings { two_sided, drop_small_pieces: false };
-                // (as the grown trees' leaves give way to their shells)
-                let proxy = two_sided.then_some(MeshletProxy { mesh: &far, mesh_error: 0.04, error: 0.16, error_scale: 3.0, simplify: 0.06 });
+                // (as the grown trees' leaves give way to their shells; later than they do, some
+                // 150 m off: a palm is its fronds' combs against the sky, and a blade with a cut
+                // edge is a banana leaf)
+                let proxy = two_sided.then_some(MeshletProxy { mesh: &far, mesh_error: 0.035, error: 0.5, error_scale: 3.0, simplify: 0.06 });
                 MeshletMesh::from_mesh_with_proxy(mesh, proxy, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR, settings)
                     .expect("palm converts to a meshlet mesh")
             };

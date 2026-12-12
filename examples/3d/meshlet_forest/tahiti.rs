@@ -4691,7 +4691,7 @@ pub fn palm_far(seed: u32) -> Mesh {
         let length = 4.0 + (1.0 - (age - 0.45).abs()) * 1.9 + fh(2) * 0.8;
         let (rise, droop) = (1.45 - age * 1.9, 0.5 + age * 0.65);
         let point = |t: f32| crown + out * (length * t) + Vec3::Y * (length * (rise * t - droop * t * t));
-        const STATIONS: usize = 15;
+        const STATIONS: usize = 25;
         for side in [-1.0f32, 1.0] {
             let mut before: Option<[u32; 3]> = None;
             for k in 0..STATIONS {
@@ -4703,7 +4703,7 @@ pub fn palm_far(seed: u32) -> Mesh {
                 let frond_up = if frond_up.y < 0.0 { -frond_up } else { frond_up };
                 let lift = 0.4 - 1.2 * t - age * 0.55;
                 let dir = (across * side * lift.cos() + frond_up * lift.sin() + along * 0.42).normalize();
-                let feather = if k % 2 == 0 { 1.0 } else { 0.7 };
+                let feather = if k % 2 == 0 { 0.9 + 0.2 * fh(80 + k as u32) } else { 0.56 };
                 let size = 1.35 * (1.0 - (t - 0.35).powi(2) * 2.3).clamp(0.18, 1.0) * feather * if k == 0 { 0.35 } else { 1.0 };
                 let tone = 0.2 + 0.6 * fh(40 + k as u32);
                 let mut row = [0u32; 3];
