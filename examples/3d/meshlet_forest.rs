@@ -105,6 +105,8 @@ mod sea;
 #[cfg(target_os = "macos")]
 #[path = "meshlet_forest/metalfx.rs"]
 mod metalfx;
+#[path = "meshlet_forest/film.rs"]
+mod film;
 #[path = "meshlet_forest/sky_light.rs"]
 mod sky_light;
 #[path = "meshlet_forest/ssgi.rs"]
@@ -138,7 +140,8 @@ use bevy::{
     },
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
-        MeshletAabb, MeshletBuildSettings, MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin, MeshletProxy,
+        MeshletAabb, MeshletBuildSettings, MeshletCell, MeshletFoliage, MeshletLeafLevel, MeshletLodSettings, MeshletMesh, MeshletMesh3d,
+        MeshletPlugin, MeshletProxy,
         MeshletTwoSided, MeshletWind, MeshletWindSway,
         MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     },
@@ -1002,7 +1005,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             metalfx::MetalFxPlugin,
             MaterialPlugin::<CloudMaterial>::default(),
-            (cumulus::CumulusPlugin, sea::SeaPlugin),
+            (cumulus::CumulusPlugin, sea::SeaPlugin, film::FilmPlugin),
             MaterialPlugin::<tahiti::OceanMaterial>::default(),
             MaterialPlugin::<tahiti::TerrainMaterial>::default(),
             MaterialPlugin::<tahiti::TreeMaterial>::default(),
@@ -1665,7 +1668,7 @@ fn setup(
     let mut pending = Vec::new();
     let mut done = Vec::new();
     for (index, tree) in config.tree_paths.iter().enumerate() {
-        let [bark, leaves] = ["bark", "leaves"].map(|part| {
+        let [bark, leaves] = ["bark", leaf_part(tree)].map(|part| {
             File::open(config.cache_path_for(tree, part))
                 .ok()
                 .and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok())
@@ -1968,28 +1971,22 @@ fn bake_when_loaded(
         "expected both bark and leaf geometry in {tree}"
     );
 
-    // A grown tree's leaves give way to its crown's closed surface, from where a leaf is two or
-    // three pixels long
-    let shell = grown_name(&tree).map(crown_shell);
+    // A grown tree's leaves thin out over its crown's closed surface with distance
+    let grown = grown_name(&tree);
     let bake = |part: &str, soup: Soup| {
         let start = Instant::now();
         info!("Building the {part} cluster hierarchy, this is the slow step...");
-        // (leaves are drawn two-sided; twigs may go where they are too small to see)
-        let meshlet_mesh = MeshletMesh::from_mesh_with_proxy(
-            &soup.into_mesh(),
-            shell.as_ref().filter(|_| part == "leaves").map(|mesh| MeshletProxy {
-                mesh,
-                mesh_error: env_or("LEAF_ERROR", 0.05),
-                error: env_or("SHELL_ERROR", 0.22),
-                // (judged at the resolution that is rendered, they lost their lobes at 200 m;
-                // what is shown has twice that)
-                error_scale: env_or("SHELL_DETAIL", 3.0),
-                simplify: 0.04,
-            }),
-            MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
-            MeshletBuildSettings { two_sided: part == "leaves" && !config.back_faces, drop_small_pieces: part == "bark" },
-        )
-        .expect("mesh should convert to a meshlet mesh");
+        let meshlet_mesh = if part == FOLIAGE_PART {
+            grown_foliage(grown.unwrap())
+        } else {
+            // (leaves are drawn two-sided; twigs may go where they are too small to see)
+            MeshletMesh::from_mesh_with(
+                &soup.into_mesh(),
+                MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
+                MeshletBuildSettings { two_sided: part == "leaves" && !config.back_faces, drop_small_pieces: part == "bark" },
+            )
+            .expect("mesh should convert to a meshlet mesh")
+        };
         info!("  {part}: done in {:.1} s.", start.elapsed().as_secs_f32());
 
         let path = config.cache_path_for(&tree, part);
@@ -2010,7 +2007,7 @@ fn bake_when_loaded(
     };
     let bark = bake("bark", bark);
     // (a grown tree's leaves know how deep in the crown they are)
-    let leaves = bake("leaves", if shell.is_some() { leaves } else { leaves.shade_as_crown() });
+    let leaves = bake(leaf_part(&tree), if grown.is_some() { Soup::default() } else { leaves.shade_as_crown() });
     report_tree(&bark, &leaves);
 
     let Phase::Baking { pending, done } = &mut *phase else {
@@ -2451,23 +2448,88 @@ fn grown_name(path: &str) -> Option<&str> {
     path.strip_prefix("trade_wind/grown/")?.strip_suffix(".glb")
 }
 
+/// The part a tree's leaves are cached as: a grown plant's foliage is built in its own way (the
+/// number goes up whenever that changes what it gives).
+const FOLIAGE_PART: &str = "foliage1";
+
+fn leaf_part(tree: &str) -> &'static str {
+    if grown_name(tree).is_some() { FOLIAGE_PART } else { "leaves" }
+}
+
+/// A grown plant's foliage, from its leaves, its crown's core and its shell.
+///
+/// What happens at which distance hangs on how long its leaves are: they lose their fold where they
+/// are some twenty pixels long, their last corners at ten, and start to go at five (pixels of the
+/// picture as it is rendered, two of error allowed: `MeshletLodSettings`).
+fn grown_foliage(name: &str) -> MeshletMesh {
+    let file = grown_file(name, "leaves");
+    assert!(file.starts_with(b"TWLV"), "{name}.leaves: not a plant's leaves");
+    let mut at = 4;
+    let mut words = |count: usize| -> Vec<u32> {
+        let part = &file[at..at + count * 4];
+        at += count * 4;
+        part.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()
+    };
+    let vertices = |words: Vec<u32>| -> Vec<[f32; 8]> { words.chunks_exact(8).map(|v| std::array::from_fn(|k| f32::from_bits(v[k]))).collect() };
+    let [count, length, patches] = words(3)[..] else { unreachable!() };
+    let length = f32::from_bits(length);
+    let patches = words(patches as usize);
+    let mut levels: Vec<MeshletLeafLevel> = (0..words(1)[0])
+        .map(|_| {
+            let [points, triangles, _pieces] = words(3)[..] else { unreachable!() };
+            let triangles = words(triangles as usize * 3).chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+            MeshletLeafLevel { points: points as usize, triangles, vertices: vertices(words((count * points * 8) as usize)), until: 0.0 }
+        })
+        .collect();
+    let [core_points, core_indices] = words(2)[..] else { unreachable!() };
+    let core = vertices(words(core_points as usize * 8));
+    let core = plant_mesh(&core, words(core_indices as usize));
+    // (a frond is many blades: it keeps them longer, and is gone sooner than a leaf of its length)
+    let frond = levels.last().unwrap().points > 4;
+    let [fold, corners, first, last] = if frond { [0.07, 0.15, 0.25, 1.07] } else { [0.093, 0.2, 0.41, 1.76] }.map(|share| 0.025 + share * length);
+    levels[0].until = fold;
+    levels[1].until = corners;
+    let shell = crown_shell(name);
+    MeshletMesh::from_foliage(
+        &MeshletFoliage {
+            shell: &shell,
+            shell_in: [first * 0.6, first * 1.1],
+            shell_error_scale: 2.0,
+            shell_simplify: 0.04,
+            core: &core,
+            levels: &levels,
+            patches: &patches,
+            thin: [first, last],
+        },
+        MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
+    )
+    .expect("a plant's foliage converts to a meshlet mesh")
+}
+
+/// A file `grow_trees.py` made for a plant.
+fn grown_file(name: &str, kind: &str) -> Vec<u8> {
+    let root = std::env::var("BEVY_ASSET_ROOT").or_else(|_| std::env::var("CARGO_MANIFEST_DIR")).unwrap_or_else(|_| ".".into());
+    let path = PathBuf::from(root).join(format!("assets/trade_wind/grown/{name}.{kind}"));
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (run docs/trade_wind/grow_trees.py)", path.display()))
+}
+
+/// A mesh from points with their normals and texture coordinates.
+fn plant_mesh(vertices: &[[f32; 8]], indices: Vec<u32>) -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices.iter().map(|v| [v[0], v[1], v[2]]).collect::<Vec<_>>())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vertices.iter().map(|v| [v[3], v[4], v[5]]).collect::<Vec<_>>())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vertices.iter().map(|v| [v[6], v[7]]).collect::<Vec<_>>())
+        .with_inserted_indices(Indices::U32(indices))
+}
+
 /// The closed surface of a grown plant's crown (`grow_trees.py` describes the file).
 fn crown_shell(name: &str) -> Mesh {
-    let root = std::env::var("BEVY_ASSET_ROOT")
-        .or_else(|_| std::env::var("CARGO_MANIFEST_DIR"))
-        .unwrap_or_else(|_| ".".into());
-    let path = PathBuf::from(root).join(format!("assets/trade_wind/grown/{name}.shell"));
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (run docs/trade_wind/grow_trees.py)", path.display()));
-    assert!(bytes.starts_with(b"TWSH"), "{}: not a crown's shell", path.display());
+    let bytes = grown_file(name, "shell");
+    assert!(bytes.starts_with(b"TWSH"), "{name}.shell: not a crown's shell");
     let word = |i: usize| <[u8; 4]>::try_from(&bytes[i * 4..i * 4 + 4]).unwrap();
     let (vertices, indices) = (u32::from_le_bytes(word(1)) as usize, u32::from_le_bytes(word(2)) as usize);
-    let float = |i: usize| f32::from_le_bytes(word(3 + i));
-    let at = |v: usize, k: usize| float(v * 8 + k);
-    Mesh::new(PrimitiveTopology::TriangleList, default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, (0..vertices).map(|v| [at(v, 0), at(v, 1), at(v, 2)]).collect::<Vec<_>>())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, (0..vertices).map(|v| [at(v, 3), at(v, 4), at(v, 5)]).collect::<Vec<_>>())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, (0..vertices).map(|v| [at(v, 6), at(v, 7)]).collect::<Vec<_>>())
-        .with_inserted_indices(Indices::U32((0..indices).map(|i| u32::from_le_bytes(word(3 + vertices * 8 + i))).collect()))
+    let points: Vec<[f32; 8]> = (0..vertices).map(|v| std::array::from_fn(|k| f32::from_le_bytes(word(3 + v * 8 + k)))).collect();
+    plant_mesh(&points, (0..indices).map(|i| u32::from_le_bytes(word(3 + vertices * 8 + i))).collect())
 }
 
 /// The species of a tree of the island's kit, from its asset path: the file's name without its
@@ -3189,7 +3251,8 @@ fn run_sweep(
             }
         }
         // With a screenshot path: save one still from the starting viewpoint, then quit
-        if let (Some(path), Some(started)) = (&config.screenshot, sweep.stage_started) {
+        // (`FILM` keeps every frame of a flight instead: `film.rs`)
+        if let (Some(path), Some(started)) = (config.screenshot.as_ref().filter(|_| !film::on()), sweep.stage_started) {
             let elapsed = started.elapsed().as_secs_f32();
             if elapsed > config.warmup_secs && sweep.frame_ms.is_empty() {
                 sweep.frame_ms.push(0.0);

@@ -4056,6 +4056,10 @@ pub struct Forest {
     pending: HashMap<(i32, i32), (bool, Task<BlockTrees>)>,
     /// The kinds again, for those threads.
     shared: Arc<Vec<TreeKind>>,
+    /// What other entities have taken the place of, and for how many frames yet it is drawn all
+    /// the same: those take a frame or two to be drawn themselves, and the hillside was bare for
+    /// it (they are the same trees in the same places: two of one show as one).
+    leaving: Vec<(u32, Drawn)>,
 }
 
 /// A block's trees: for each of its cells, where they stand, by kind.
@@ -4108,7 +4112,7 @@ impl Drawn {
 impl Forest {
     pub fn new(kinds: Vec<TreeKind>) -> Self {
         let shared = Arc::new(kinds.clone());
-        Self { kinds, baked: Vec::new(), blocks: HashMap::default(), pending: HashMap::default(), shared }
+        Self { kinds, baked: Vec::new(), blocks: HashMap::default(), pending: HashMap::default(), shared, leaving: Vec::new() }
     }
 }
 
@@ -4134,6 +4138,11 @@ fn fine_plants() -> f32 {
 /// hidden under the canopy. Its trees are the same, where they were: a tree this far off is one
 /// cluster of a few dozen triangles, the coarsest voxels of its own leaves.
 const WHOLE_BLOCKS: f32 = 1000.0;
+/// Where the small trees, the shrubs and the ferns come in, each at its own distance
+/// ([`MeshletFade`]), and the trunks: nearer than what they are drawn with does
+/// ([`WHOLE_BLOCKS`], [`LEAVES_ONLY`]).
+const SMALL_IN: (f32, f32) = (600.0, 960.0);
+const BARK_IN: (f32, f32) = (520.0, 680.0);
 /// Trees stand within this many metres of the camera (`TREE_RADIUS`); the canopy the terrain
 /// draws carries the forest past them.
 ///
@@ -4317,7 +4326,7 @@ pub fn stream_trees(
     floor: Res<CloudFloor>,
     tiles: Option<Res<FoliageTiles>>,
 ) {
-    use bevy::pbr::experimental::meshlet::{MeshletCell, MeshletMesh3d, MeshletTwoSided, MeshletWindSway};
+    use bevy::pbr::experimental::meshlet::{MeshletCell, MeshletFade, MeshletMesh3d, MeshletTwoSided, MeshletWindSway};
     let (Some(mut forest), Some(island), Some(camera), Some(tree_bake)) =
         (forest, island, cameras.iter().next(), tree_bake)
     else {
@@ -4378,6 +4387,19 @@ pub fn stream_trees(
     };
     let (kinds, baked) = (&forest.kinds, &forest.baked);
     let root = origin.root;
+    let leaving = &mut forest.leaving;
+    leaving.retain_mut(|(frames, drawn)| {
+        *frames -= 1;
+        if *frames == 0 {
+            if stream_log() {
+                info!("STREAM_LOG: a block's former trees go");
+            }
+            drawn.despawn(&mut commands);
+        }
+        *frames > 0
+    });
+    // The forest's edge, tree by tree, over the canopy the terrain draws under it ([`canopy_fade`])
+    let edge = (tree_radius() * 0.86, tree_radius() * 0.99);
     let leaves = |commands: &mut Commands, kind: usize, trees: MeshletCell| {
         commands
             .spawn((
@@ -4386,6 +4408,11 @@ pub fn stream_trees(
                 MeshMaterial3d(baked[kind].1.clone()),
                 MeshletWindSway(super::TREE_SWAY * if kinds[kind].palm { 3.0 } else { 1.0 }),
                 MeshletTwoSided,
+                {
+                    let small = kinds[kind].grown.is_some_and(|grown| matches!(grown.sort, Sort::Small | Sort::Scrub | Sort::Fern));
+                    let (from, to) = if small { SMALL_IN } else { edge };
+                    MeshletFade { from, to }
+                },
                 trees,
             ))
             .id()
@@ -4397,6 +4424,7 @@ pub fn stream_trees(
                 MeshletMesh3d(kinds[kind].bark.clone()),
                 MeshMaterial3d(baked[kind].0.clone()),
                 MeshletWindSway(super::TREE_SWAY),
+                MeshletFade { from: BARK_IN.0, to: BARK_IN.1 },
                 trees,
             ))
             .id()
@@ -4442,8 +4470,11 @@ pub fn stream_trees(
         // (with 80 m of hysteresis)
         let whole = matches!(block.drawn, Drawn::Whole(_));
         if (whole && d < WHOLE_BLOCKS) || (!whole && d > WHOLE_BLOCKS + 80.0) {
-            block.drawn.despawn(&mut commands);
-            block.drawn = draw(&mut commands, &block.trees, !whole);
+            if stream_log() {
+                info!("STREAM_LOG: block {key:?} drawn {} from here on, {d:.0} m away", if whole { "cell by cell" } else { "as one" });
+            }
+            let drawn = draw(&mut commands, &block.trees, !whole);
+            leaving.push((4, std::mem::replace(&mut block.drawn, drawn)));
         }
         // Near by, the bark comes and goes with distance, cell by cell
         if let Drawn::Cells(cells) = &mut block.drawn {
@@ -4473,8 +4504,11 @@ pub fn stream_trees(
     for (key, fine, trees) in finished {
         forest.pending.remove(&key);
         // (its large trees again, where they were, and the small ones among them)
-        if let Some(mut coarse) = forest.blocks.remove(&key) {
-            coarse.drawn.despawn(&mut commands);
+        if stream_log() {
+            info!("STREAM_LOG: block {key:?} planted{}, {:.0} m away", if fine { " with its small plants" } else { "" }, distance(block_corner(key), BLOCK));
+        }
+        if let Some(coarse) = forest.blocks.remove(&key) {
+            leaving.push((4, coarse.drawn));
         }
         let drawn = draw(&mut commands, &trees, distance(block_corner(key), BLOCK) > WHOLE_BLOCKS);
         let top = trees.iter().flatten().flat_map(|(_, t)| t.instances.iter()).map(|t| t.translation.y).fold(f32::MIN, f32::max);

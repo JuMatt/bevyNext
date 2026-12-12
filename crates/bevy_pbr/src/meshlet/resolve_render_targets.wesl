@@ -1,5 +1,5 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import package::meshlet::bindings::InstancedOffset;
+import package::meshlet::bindings::{InstancedOffset, raster_instance};
 
 @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT && MESHLET_VISIBILITY_BUFFER_STORAGE)
 @group(0) @binding(0) var<storage, read> meshlet_visibility_buffer: array<u64>;
@@ -51,7 +51,7 @@ fn resolve_material_depth(in: FullscreenVertexOutput) -> @builtin(frag_depth) f3
     if depth == 0lu { discard; }
 
     let cluster_id = u32(visibility) >> 7u;
-    let instance_id = meshlet_raster_clusters[cluster_id].instance_id;
+    let instance_id = raster_instance(meshlet_raster_clusters[cluster_id]);
     let material_id = meshlet_instance_material_ids[instance_id];
     return f32(material_id) / 65535.0;
 }

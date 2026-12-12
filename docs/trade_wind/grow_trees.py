@@ -7,11 +7,14 @@ near and far are the same tree:
 
 - *leaves* (near): sprigs of leaves set on its surface, each a folded leaf of 8 triangles with
   the photograph of a real leaf (Poly Haven's island trees, CC0), or a frond; and behind them a
-  *core*, the same surface a forearm further in: what is seen between leaves is more foliage;
+  *core*, the same surface a forearm further in: what is seen between leaves is more foliage.
+  Each leaf also in 4 and in 2 triangles; and all in patches of a few hundred neighbours, in an
+  order drawn at random: with distance a patch loses its leaves one after the other from the end
+  of that order, each shrinking into its stem, and those left grow (`MeshletMesh::from_foliage`);
 - *shell* (far): its surface itself, closed, with the share of the sky each point sees baked in,
-  drawn with the foliage tile below. It takes the leaves' place in the meshlets' hierarchy once
-  they are a pixel or two across (`MeshletMesh::from_mesh_with_proxy`): no holes, no shards, and it
-  simplifies down to a few dozen triangles;
+  drawn with the foliage tile below. It comes in behind the leaves before the first of them goes,
+  and is all there is left once they are a pixel long: no holes, no shards, and it simplifies down
+  to a few dozen triangles;
 - *form* (far): two small pictures of that surface, seen from all sides at once from the crown's
   foot (a hemisphere unfolded on a square): which way each point of it faces and how open it is; and
   its own tone, how far out it stands and whether on a head or in a crease between two. Whatever is
@@ -23,7 +26,7 @@ straight above: albedo, how open each point is, normal, height. Seamless. And tw
 patch of the island's wood (192 m) and one of its ferns and shrubs (48 m), planted with these same
 plants and seen from above: what the land is drawn with past the last real ones.
 
-Writes assets/trade_wind/grown/<name>.glb (wood, leaves), <name>.shell, forms/<name>_{a,b}.png,
+Writes assets/trade_wind/grown/<name>.glb (wood, leaves), <name>.leaves, <name>.shell, forms/<name>_{a,b}.png,
 forms.bin (their sizes), tiles/*.png, atlas_*.png.
 Usage, from the repository's root: python3 docs/trade_wind/grow_trees.py [name ...]   (numpy, scipy, numba, scikit-image, Pillow)
 (names: the plants', `tiles`, `canopy`; none: all)"""
@@ -372,13 +375,11 @@ def broad_leaf_mesh(stem, direction, face, length, wide, band, outlines, rng):
 FROND = dict(foot=(0.32, 0.272), tip=(0.975, 0.205), half=[0.03, 0.13, 0.2, 0.21, 0.17, 0.06], at=[0.0, 0.18, 0.4, 0.62, 0.84, 1.0])
 
 
-def frond_mesh(stem, direction, face, length, wide, band, rng):
+def frond_blades(stem, direction, face, length, wide, band, curl, pairs, thick_share):
     """A compound frond as leaflets either side of its stalk: pairs of narrow blades, its gaps
-    real, two triangles each."""
-    pairs = 7
+    real, two triangles each. Points and texture coordinates a frond, and its triangles."""
     n = len(stem)
     across = np.cross(direction, face)
-    curl = rng.uniform(0.08, 0.3, n)
     foot, tip = np.array(FROND["foot"]), np.array(FROND["tip"])
     stalk = tip - foot; wide_uv = np.array([-stalk[1], stalk[0]])
     pts, uvs, tri = [], [], []
@@ -389,7 +390,7 @@ def frond_mesh(stem, direction, face, length, wide, band, rng):
         for side in (-1, 1):
             # (leaflets lean forward and hang a little)
             end = root + across * (side * half * wide * length)[:, None] + direction * (0.16 * length * (0.5 + half))[:, None] - face * (half * 0.35 * length)[:, None]
-            thick = direction * (length * 0.052)[:, None]
+            thick = direction * (length * thick_share)[:, None]
             mid = (root + end) / 2 + direction * (0.01 * length)[:, None]
             base = len(pts)
             pts += [root, mid - thick, end, mid + thick]
@@ -400,15 +401,111 @@ def frond_mesh(stem, direction, face, length, wide, band, rng):
             tri += [[base, base + 1, base + 2], [base, base + 2, base + 3]]
     pts, uvs = np.stack(pts, 1), np.stack(uvs, 1).copy()
     uvs[..., 0] = (uvs[..., 0] + band[:, None]) / BANDS
-    ids = np.arange(n)[:, None, None] * pts.shape[1] + np.array(tri)[None]
-    return pts.reshape(-1, 3), uvs.reshape(-1, 2), ids.reshape(-1, 3)
+    return pts, uvs, np.array(tri)
+
+
+def broad_leaf_levels(points, uvs):
+    """The leaves of `broad_leaf_mesh` again (8 points each), in 8, in 4 and in 2 triangles: flat,
+    with the outline it had; then its outline's rhombus, as large. Each level: points, texture
+    coordinates, normals, triangles, pieces a leaf."""
+    tri = np.array([[0, 2, 1], [0, 3, 2], [1, 2, 5], [1, 5, 4], [2, 3, 6], [2, 6, 5], [4, 5, 7], [5, 6, 7]])
+    p, u = points.reshape(-1, 8, 3), uvs.reshape(-1, 8, 2)
+    n = level_normals(p, tri)
+    flat = [0, 1, 3, 4, 6, 7]
+    levels = [(p, u, n, tri, 1), (p[:, flat], u[:, flat], n[:, flat], np.array([[0, 2, 1], [1, 2, 4], [1, 4, 3], [3, 4, 5]]), 1)]
+    # (half its width, to cover what the leaf did: 0.262 of `wide` at the middle, for 0.2)
+    side = lambda a, b, v: (v[:, a] + v[:, b]) / 2
+    mid = side(2, 5, p)
+    left, right = mid + (side(1, 4, p) - mid) * 1.38, mid + (side(3, 6, p) - mid) * 1.38
+    ul, ur = side(1, 4, u), side(3, 6, u)
+    q = np.stack([p[:, 0], right, p[:, 7], left], 1)
+    levels.append((q, np.stack([u[:, 0], ur, u[:, 7], ul], 1), unit(np.stack([n[:, 0], side(3, 6, n), n[:, 7], side(1, 4, n)], 1)), np.array([[0, 1, 2], [0, 2, 3]]), 1))
+    return levels
+
+
+def frond_levels(stem, direction, face, length, wide, band, curl):
+    """The fronds of `frond_mesh` in 14, in 6 and in 2 blades (28, 12 and 4 triangles)."""
+    levels = []
+    for pairs, thick, pieces in ((7, 0.052, 1), (3, 0.15, 1)):
+        p, u, tri = frond_blades(stem, direction, face, length, wide, band, curl, pairs, thick)
+        levels.append((p, u, level_normals(p, tri), tri, pieces))
+    across = np.cross(direction, face)
+    foot, tip = np.array(FROND["foot"]), np.array(FROND["tip"])
+    stalk = tip - foot; wide_uv = np.array([-stalk[1], stalk[0]])
+    pts, uvs = [], []
+    for side in (-1, 1):
+        for t, half in ((0.08, 0.0), (0.4, 0.14), (0.82, 0.11), (1.0, 0.0)):
+            pts.append(stem + direction * (length * (t + 0.1 * (half > 0)))[:, None] - face * (length * (curl * t * t + half * 0.35))[:, None] + across * (side * half * wide * length)[:, None])
+            uvs.append(np.broadcast_to(foot + stalk * t + wide_uv * side * half, (len(stem), 2)))
+    p, u = np.stack(pts, 1), np.stack(uvs, 1).copy()
+    u[..., 0] = (u[..., 0] + band[:, None]) / BANDS
+    tri = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]])
+    levels.append((p, u, level_normals(p, tri), tri, 2))
+    return levels
+
+
+def unit(v):
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
+
+
+def level_normals(p, tri):
+    """Each leaf's normals at its points: (leaves, points, 3), the same triangles in each."""
+    face = np.cross(p[:, tri[:, 1]] - p[:, tri[:, 0]], p[:, tri[:, 2]] - p[:, tri[:, 0]])
+    n = np.zeros_like(p)
+    for k in range(3):
+        for t in range(len(tri)):
+            n[:, tri[t, k]] += face[:, t]
+    return unit(n)
+
+
+def patches(at, size):
+    """The leaves' numbers in runs of about `size` neighbours, each run in an order drawn at random
+    (where `save_leaves` starts thinning them)."""
+    out = []
+
+    def split(i, parts):
+        if parts <= 1:
+            out.append(i)
+            return
+        axis = np.ptp(at[i], axis=0).argmax()
+        i = i[np.argsort(at[i, axis], kind="stable")]
+        left = parts // 2
+        cut = round(len(i) * left / parts)
+        split(i[:cut], left); split(i[cut:], parts - left)
+
+    split(np.arange(len(at)), max(1, int(np.ceil(len(at) / size))))
+    return out
+
+
+def save_leaves(path, at, levels, core, length, rng):
+    """`MeshletMesh::from_foliage`'s leaves: how many, how long on average, how many patches and
+    where each ends; then for each level the points and the triangles a leaf has, the pieces it
+    can lose one by one, its triangles, and every leaf's points (position, normal, texture
+    coordinates). Then the core: points, triangles."""
+    size = 512 // levels[-1][4]
+    runs = patches(at, size)
+    order = np.concatenate([rng.permutation(r) for r in runs])
+    with open(path, "wb") as h:
+        h.write(b"TWLV" + struct.pack("<IfI", len(at), float(length), len(runs)))
+        h.write(np.cumsum([len(r) for r in runs]).astype("<u4").tobytes())
+        h.write(struct.pack("<I", len(levels)))
+        for p, u, n, tri, pieces in levels:
+            h.write(struct.pack("<III", p.shape[1], len(tri), pieces) + tri.astype("<u4").tobytes())
+            h.write(np.concatenate([p, n, u], 2)[order].astype("<f4").tobytes())
+        cp, cn, cu, ct = core
+        h.write(struct.pack("<II", len(cp), ct.size) + np.c_[cp, cn, cu].astype("<f4").tobytes() + ct.astype("<u4").tobytes())
 
 
 def leaf_mesh(kind, stem, direction, face, length, band, outlines, rng):
+    """The leaves' mesh, and their levels of detail (`save_leaves`)."""
     L = LEAVES[kind]
     if L["source"] == "broad":
-        return broad_leaf_mesh(stem, direction, face, length, L["wide"], band, outlines, rng)
-    return frond_mesh(stem, direction, face, length, L["wide"], band, rng)
+        p, u, t = broad_leaf_mesh(stem, direction, face, length, L["wide"], band, outlines, rng)
+        return (p, u, t), broad_leaf_levels(p, u)
+    curl = rng.uniform(0.08, 0.3, len(stem))
+    p, u, tri = frond_blades(stem, direction, face, length, L["wide"], band, curl, 7, 0.052)
+    ids = np.arange(len(stem))[:, None, None] * p.shape[1] + tri[None]
+    return (p.reshape(-1, 3), u.reshape(-1, 2), ids.reshape(-1, 3)), frond_levels(stem, direction, face, length, L["wide"], band, curl)
 
 
 def tube(points, radii, sides, v_per_m=0.45):
@@ -602,7 +699,7 @@ def grow(name, outlines):
     # (how deep in the shade each leaf is picks its band of the atlas, the first the lightest)
     open_ = np.repeat(dark, count) * rng.uniform(0.75, 1.2, len(stem)) * (0.72 + 0.4 * np.tile(np.arange(count) / count, len(q)))
     band = np.clip(((0.72 - open_) / 0.72 * BANDS), 0, BANDS - 1).astype(int)
-    lp, lu, lt = leaf_mesh(spec["leaf"], stem, direction, face, length, band, outlines, rng)
+    (lp, lu, lt), levels = leaf_mesh(spec["leaf"], stem, direction, face, length, band, outlines, rng)
     wp, wu, wt = wood(spec, c, rng)
     up = np.array([0.0, spec["trunk"], 0.0])
     layer = LAYERS.index(spec["leaf"])
@@ -614,6 +711,11 @@ def grow(name, outlines):
     code = 8.0 * (1 + list(SPECIES).index(name)) + layer
     cu = np.c_[code + 0.02 + 0.93 * np.clip(reach(cp), 0, 1), cs]
     leaves_and_core = [np.vstack([lp, cp]) + up, np.vstack([vertex_normals(lp, lt), cn]), np.vstack([lu, cu]), np.vstack([lt, cf + len(lp)])]
+    # (each leaf says which plant it is on, for its crown's form: 2 a plant over its place in the
+    # atlas, which repeats)
+    plant = list(SPECIES).index(name)
+    place = lambda u: np.stack([u[..., 0], (u[..., 1] + layer) / len(LAYERS) + 2.0 * plant], -1)
+    save_leaves(f"{OUT}/{name}.leaves", stem, [(a + up, place(u), n_, t, k) for a, u, n_, t, k in levels], (cp + up, cn, cu, cf), length.mean(), rng)
     wp, p = wp + up, p + up
     save_glb(f"{OUT}/{name}.glb", name, [(wp, vertex_normals(wp, wt), wu, wt), leaves_and_core])
     # The shell: position, normal, and where a leaf has texture coordinates: 8 for each plant up to

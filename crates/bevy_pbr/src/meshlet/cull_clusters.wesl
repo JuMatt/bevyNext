@@ -1,7 +1,12 @@
 import package::meshlet::bindings::{
     InstancedOffset,
+    MESHLET_FADE_NONE,
+    MESHLET_FADE_PIXELS,
+    MESHLET_FADE_PIECES,
+    pack_raster_cluster,
     get_aabb,
     get_aabb_error,
+    get_aabb_child_offset,
     constants,
     view,
     meshlet_instance_uniforms,
@@ -19,6 +24,9 @@ import package::meshlet::cull_shared::{
     ScreenAabb,
     project_aabb,
     lod_error_is_imperceptible,
+    tolerated_error,
+    foliage_share,
+    instance_share,
     aabb_in_frustum,
     near_plane_w,
     should_occlusion_cull_aabb,
@@ -51,9 +59,44 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     let error = get_aabb_error(&aabb_error_offset);
     let lod_sphere = (*cull_data).lod_group_sphere;
 
-    let is_imperceptible = lod_error_is_imperceptible(lod_sphere, error, instance_id, constants.lod_pixel_error, vec4(constants.lod_camera_x, constants.lod_camera_y, constants.lod_camera_z, constants.lod_camera_scale));
+    let lod_camera = vec4(constants.lod_camera_x, constants.lod_camera_y, constants.lod_camera_z, constants.lod_camera_scale);
+    let is_imperceptible = lod_error_is_imperceptible(lod_sphere, error, instance_id, constants.lod_pixel_error, lod_camera);
     // Error and frustum cull, in both passes
     if !is_imperceptible || !aabb_in_frustum(aabb, instance_id) { return; }
+
+    // How much of it there is here: a plant's crown comes in pixel by pixel, its leaves go one by
+    // one (`MeshletFoliage`), and an instance as a whole may come in with distance (`MeshletFade`)
+    var fade = MESHLET_FADE_NONE;
+    var share = 1.0;
+    let code = get_aabb_child_offset(&aabb_error_offset);
+    if code != 0u {
+        fade = code >> 29u;
+        let between = vec2<f32>(f32(extractBits(code, 15u, 14u)), f32(extractBits(code, 0u, 15u))) / 2048.0;
+        let tolerated = tolerated_error(lod_sphere, instance_id, constants.lod_pixel_error, lod_camera);
+        if fade == MESHLET_FADE_PIXELS {
+            share = smoothstep(between.x, between.y, tolerated);
+        } else {
+            share = foliage_share(tolerated, between) * f32(1u << (fade - MESHLET_FADE_PIECES));
+        }
+    }
+    let eye = select(view.world_position, lod_camera.xyz, lod_camera.w > 0.0);
+    let here = instance_share(instance_id, distance(affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[3].xyz, eye));
+    if here < 1.0 {
+        share *= here;
+        fade = max(fade, MESHLET_FADE_PIXELS);
+    }
+    if share < 0.003 { return; }
+    if fade == MESHLET_FADE_PIXELS {
+        // (a shadow map has no frames to average a pattern over: there whole clusters come in, one
+        // after the other)
+        if view.clip_from_view[3][3] == 1.0 {
+            if share < 1.0 && fract(sin(f32(instanced_offset.offset % 4093u) * 12.9898 + f32(instance_id % 4093u) * 78.233) * 43758.5453) >= share { return; }
+            share = 1.0;
+        }
+        if share > 0.997 {
+            fade = MESHLET_FADE_NONE;
+        }
+    }
 
     // If we pass, try occlusion culling
     // If this node was occluded, push it's children to the second pass to check against this frame's HZB
@@ -111,5 +154,5 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
         }
         buffer_slot = constants.rightmost_slot - buffer_slot;
     }
-    meshlet_raster_clusters[buffer_slot] = InstancedOffset(instance_id, instanced_offset.offset);
+    meshlet_raster_clusters[buffer_slot] = pack_raster_cluster(instance_id, instanced_offset.offset, fade, share);
 }

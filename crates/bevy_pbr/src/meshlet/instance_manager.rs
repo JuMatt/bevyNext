@@ -1,6 +1,6 @@
 use super::{
-    meshlet_mesh_manager::MeshletMeshManager, MeshletCell, MeshletMesh, MeshletMesh3d,
-    MeshletTwoSided, MeshletWind, MeshletWindSway,
+    meshlet_mesh_manager::MeshletMeshManager, MeshletCell, MeshletFade, MeshletMesh,
+    MeshletMesh3d, MeshletTwoSided, MeshletWind, MeshletWindSway,
 };
 use crate::{
     meshlet::asset::MeshletAabb, MeshFlags, MeshTransforms, MeshUniform, PreviousGlobalTransform,
@@ -106,6 +106,8 @@ struct CellRecord {
     material_asset: Option<UntypedAssetId>,
     /// Wind displacement per square metre of height (see `MeshletWind`).
     wind: Vec2,
+    /// The distances its instances come in between ([`MeshletFade`]), packed for the shaders.
+    fade: u32,
     /// The entity moved when the cell was last written, so its instances still carry the
     /// previous transform and must be written again once it stops.
     moving: bool,
@@ -183,6 +185,7 @@ impl InstanceManager {
         flags: MeshFlags,
         material_id: u32,
         wind: Vec2,
+        fade: u32,
     ) -> MeshletAabb {
         let count = range.len();
         let mut uniforms = Vec::with_capacity(count);
@@ -213,6 +216,9 @@ impl InstanceManager {
                 None,
                 None,
             );
+            // Meshlets have no vertex buffer: this carries how the instance fades with distance
+            // (`instance_share` in `cull_shared.wesl`)
+            uniform.first_vertex_index = fade;
             if wind != Vec2::ZERO {
                 // Meshlets have no lightmaps or tags: these carry the wind and how far it can
                 // move a vertex, in local units, for culling (`meshlet_wind_offset`)
@@ -329,6 +335,7 @@ pub fn extract_meshlet_mesh_entities(
                     Has<MeshletTwoSided>,
                     &InheritedVisibility,
                     Option<&MeshletWindSway>,
+                    Option<&MeshletFade>,
                 )>,
                 Option<Res<MeshletWind>>,
                 Res<AssetServer>,
@@ -393,6 +400,7 @@ pub fn extract_meshlet_mesh_entities(
         two_sided,
         inherited_visibility,
         sway,
+        fade,
     ) in &instances_query
     {
         // Skip hidden cells; their slots are freed below
@@ -412,6 +420,10 @@ pub fn extract_meshlet_mesh_entities(
             flags
         };
         let wind = sway.map_or(Vec2::ZERO, |sway| wind_base * sway.0);
+        let fade = fade.map_or(0, |fade| {
+            u32::from(half::f16::from_f32(fade.from).to_bits())
+                | (u32::from(half::f16::from_f32(fade.to).to_bits()) << 16)
+        });
         if steady
             && !transform.is_changed()
             && !meshlet_mesh.is_changed()
@@ -421,6 +433,7 @@ pub fn extract_meshlet_mesh_entities(
             && record.mesh == meshlet_mesh.id()
             && record.flags == flags.bits()
             && record.wind == wind
+            && record.fade == fade
             && record.not_shadow_caster == not_shadow_caster
             && match render_layers {
                 Some(layers) => record.layers == *layers,
@@ -479,7 +492,11 @@ pub fn extract_meshlet_mesh_entities(
         let locals = cell.as_ref().map(|cell| &cell.instances[..]);
         let count = locals.map_or(1, <[Transform]>::len) as u32;
         let world = transform.affine();
-        let previous_world = previous_transform.map_or(world, |t| t.0);
+        // (a new entity's previous transform is not set before its second frame, and reads as no
+        // transform at all: for its first frame whatever stood under a parent far from the world's
+        // origin had come from there, and temporal upscaling drew something else in its place)
+        let known = instance_manager.records.contains_key(&entity);
+        let previous_world = previous_transform.filter(|_| known).map_or(world, |t| t.0);
         let moved = transform.is_changed() && previous_world != world;
         let layers = render_layers.cloned().unwrap_or_default();
 
@@ -497,6 +514,7 @@ pub fn extract_meshlet_mesh_entities(
                     || record.material_slot != material_slot
                     || record.flags != flags.bits()
                     || record.wind != wind
+                    || record.fade != fade
             }
         };
 
@@ -548,6 +566,7 @@ pub fn extract_meshlet_mesh_entities(
                 flags,
                 material_id,
                 wind,
+                fade,
             )
         } else {
             instance_manager.records[&entity].world_aabb
@@ -566,6 +585,7 @@ pub fn extract_meshlet_mesh_entities(
                 material_id,
                 material_asset,
                 wind,
+                fade,
                 moving,
                 layers,
                 not_shadow_caster,

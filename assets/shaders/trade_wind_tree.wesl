@@ -94,9 +94,21 @@ struct Foliage {
     bent: vec3<f32>,
 }
 
-/// The foliage of a grown plant: its leaves near by (texture coordinates in the leaves' atlas,
-/// the band they are in saying how open to the sky they are), its crown's closed surface further
-/// off (8 and more: 8 a plant, the foliage tile's layer, how high in the crown; how open).
+/// How long a leaf of each kind is, in metres, and how much of the light it gets that is not kept
+/// from it by the leaves over it (the mean of the tile's, whose leaves are the same).
+@if(MESHLET_MESH_MATERIAL_PASS)
+const LEAF_LENGTH: array<f32, 5> = array<f32, 5>(0.25, 0.2, 0.36, 0.12, 0.28);
+@if(MESHLET_MESH_MATERIAL_PASS)
+const LEAF_CLEAR: array<f32, 5> = array<f32, 5>(0.70, 0.71, 0.68, 0.76, 0.69);
+
+/// The foliage of a grown plant: its leaves (texture coordinates in the leaves' atlas, the band they
+/// are in saying how open to the sky they are, and 2 down it for each plant before theirs), or its
+/// crown's closed surface (8 and more across: 8 a plant, the foliage tile's layer, how high in the
+/// crown; how open).
+///
+/// Both are lit as the crown was grown, whatever is drawn of it at this distance: by the side of it
+/// they are on, read from its form. Leaves thin out over the surface as they get smaller on the
+/// screen (`MeshletFoliage`), and nothing may tell where one ends and the other starts.
 @if(MESHLET_MESH_MATERIAL_PASS)
 fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) -> Foliage {
     var out: Foliage;
@@ -106,17 +118,47 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
     let up = normalize(cross(az, ax));
     let rel = in.world_position.xyz - origin.xyz;
     let sun = lights.directional_lights[0].direction_to_light;
+    let wide = length(ax);
+    let leaf = in.uv.x < 4.0;
+    let plant = select(i32(floor(in.uv.x / 8.0)) - 1, i32(floor(in.uv.y * 0.5 + 0.25)), leaf);
+    let layer = select(i32(floor(in.uv.x - 8.0 * f32(plant + 1))), i32(floor((in.uv.y - 2.0 * f32(plant)) * 5.0)), leaf);
+    let distance = length(in.world_position.xyz - view.world_position.xyz);
+    let pixel = distance * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+
+    // The crown as it was grown: the side of it this point is on, from its foot, in the plant's own
+    // space
+    let p = vec3<f32>(dot(rel, ax) / (wide * wide), dot(rel, up) / origin.w, dot(rel, az) / dot(az, az));
+    let size = form_sizes[plant];
+    let q = vec3<f32>(p.x / size.x, max((p.y - size.y) / size.z, 0.0), p.z / size.x);
+    let side = q.xz / max(abs(q.x) + q.y + abs(q.z), 1e-4);
+    let on_form = clamp(vec2<f32>(side.x + side.y, side.x - side.y) * 0.5 + 0.5, vec2<f32>(0.003), vec2<f32>(0.997));
+    let form_lod = max(log2(pixel / (wide * size.x * FORM_TEXEL)) + view.mip_bias, 0.0);
+    let fa = textureSampleLevel(form_a, tile_sampler, on_form, plant, form_lod);
+    let fb = textureSampleLevel(form_b, tile_sampler, on_form, plant, form_lod);
+    // (what lies well under the outermost foliage on this side is another tier, or the core
+    // behind the leaves: shaded by what is left of its own shape, in the shade of the first)
+    let under = smoothstep(0.08, 0.3, fb.g * 2.0 - length(q));
+    let face = fa.rgb * 2.0 - 1.0;
+    let grown_n = normalize(ax * (face.x / (wide * wide)) + up * (face.y / origin.w) + az * (face.z / dot(az, az)));
+    let n_world = normalize(in.world_normal);
+    let form_n = normalize(mix(grown_n, n_world, under));
+    // (between two heads it is dark whatever the sky does over them)
+    let crease = mix(0.3, 1.12, smoothstep(0.15, 0.75, mix(fb.b, 0.4, under)));
+    let tone = mix(fb.r * 2.0, 1.0, under);
     var open = 0.0;
-    var bent = up;
-    if in.uv.x > 4.0 {
-        let plant = i32(floor(in.uv.x / 8.0)) - 1;
-        let layer = i32(floor(in.uv.x - 8.0 * f32(plant + 1)));
-        // In the plant's own space, so the leaves stay on it and grow with it
-        let wide = length(ax);
-        let p = vec3<f32>(dot(rel, ax) / (wide * wide), dot(rel, up) / origin.w, dot(rel, az) / dot(az, az));
-        let n_world = normalize(in.world_normal);
-        let n = vec3<f32>(dot(n_world, ax) / wide, dot(n_world, up), dot(n_world, az) / length(az));
+    var cavity = 0.0;
+    if leaf {
+        // (the first band is open, the last sees nothing: see `grow`)
+        let band = floor(fract(in.uv.x) * 8.0);
+        open = 0.81 * (1.0 - (band + 0.5) / 8.0);
+        cavity = crease * LEAF_CLEAR[layer];
+        out.albedo = leaf_albedo * 0.97 * tone;
+        // A leaf alone faces its own way; a few pixels long, it is part of what it grows on
+        let alone = smoothstep(4.0, 16.0, LEAF_LENGTH[layer] * wide / pixel);
+        out.normal = normalize(mix(form_n + leaf_normal * 0.85, leaf_normal, alone));
+    } else {
         // The tile from the side the surface faces most; where two are as good, in patches
+        let n = normalize(mix(face, vec3<f32>(dot(n_world, ax) / wide, dot(n_world, up), dot(n_world, az) / length(az)), under));
         let patchy = (value_noise(p.xz * 2.3 + p.y) - 0.5) * 0.3;
         let a = abs(n) + vec3<f32>(patchy, 0.0, -patchy);
         var at = p.xz;
@@ -131,49 +173,21 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
             tv = -up;
         }
         let metres = TILE_METRES[layer];
-        let distance = length(in.world_position.xyz - view.world_position.xyz);
-        let pixel = distance * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
-        // The crown as it was grown, whatever is left of its triangles at this distance: the side
-        // of it this point is on, from its foot
-        let size = form_sizes[plant];
-        let q = vec3<f32>(p.x / size.x, max((p.y - size.y) / size.z, 0.0), p.z / size.x);
-        let side = q.xz / max(abs(q.x) + q.y + abs(q.z), 1e-4);
-        let on_form = clamp(vec2<f32>(side.x + side.y, side.x - side.y) * 0.5 + 0.5, vec2<f32>(0.003), vec2<f32>(0.997));
-        let form_lod = max(log2(pixel / (wide * size.x * FORM_TEXEL)) + view.mip_bias, 0.0);
-        let fa = textureSampleLevel(form_a, tile_sampler, on_form, plant, form_lod);
-        let fb = textureSampleLevel(form_b, tile_sampler, on_form, plant, form_lod);
-        // (what lies well under the outermost foliage on this side is another tier, or the core
-        // behind the leaves: shaded by what is left of its own shape, in the shade of the first)
-        let under = smoothstep(0.08, 0.3, fb.g * 2.0 - length(q));
-        let face = fa.rgb * 2.0 - 1.0;
-        let grown_n = normalize(ax * (face.x / (wide * wide)) + up * (face.y / origin.w) + az * (face.z / dot(az, az)));
-        let form_n = normalize(mix(grown_n, n_world, under));
-        open = mix(fa.a, in.uv.y * 0.75, under);
-        let head = mix(fb.b, 0.4, under);
         let lod = max(log2(pixel / (metres * wide) * TILE_TEXELS) + view.mip_bias, 0.0);
         let uv = at / metres + vec2<f32>(hash2(floor(origin.xz + globals.origin) + 0.5), hash2(floor(origin.zx + globals.origin.yx) + 0.5));
         let t = textureSampleLevel(tile_albedo, tile_sampler, uv, layer, lod);
         let m = textureSampleLevel(tile_normal, tile_sampler, uv, layer, lod);
-        out.albedo = t.rgb * mix(fb.r * 2.0, 1.0, under);
+        open = mix(fa.a, in.uv.y * 0.75, under);
+        cavity = t.a * crease;
+        out.albedo = t.rgb * tone;
         out.normal = normalize(form_n * (m.b + 0.25) + tu * (m.r * 2.0 - 1.0) + tv * (m.g * 2.0 - 1.0));
-        bent = normalize(n_world + up * 0.6);
-        // (between two heads it is dark whatever the sky does over them)
-        let cavity = t.a * mix(0.3, 1.12, smoothstep(0.15, 0.75, head));
-        out.sky = open * cavity;
-        // The sun gets in where it stands in the part of the sky this point sees: a cone round
-        // the way out, as wide as the point is open; and to the leaves that others do not cover
-        let edge = sqrt(1.0 - min(open * 1.1, 1.0));
-        out.sun = smoothstep(edge - 0.3, edge + 0.2, dot(bent, sun)) * mix(cavity, 1.0, 0.1);
-    } else {
-        // (see `grow`: the first band is open, the last sees nothing)
-        let band = floor(fract(in.uv.x) * 8.0);
-        // (as light in sum as the crown's surface that takes its place: measured on the same trees)
-        open = 0.86 * (1.0 - (band + 0.5) / 8.0);
-        out.albedo = leaf_albedo * 1.18;
-        out.normal = leaf_normal;
-        out.sky = open;
-        out.sun = smoothstep(0.0, 0.3, open);
     }
+    let bent = normalize(form_n + up * 0.6);
+    out.sky = open * cavity;
+    // The sun gets in where it stands in the part of the sky this point sees: a cone round the way
+    // out, as wide as the point is open; and to the leaves that others do not cover
+    let edge = sqrt(1.0 - min(open * 1.1, 1.0));
+    out.sun = smoothstep(edge - 0.3, edge + 0.2, dot(bent, sun)) * mix(cavity, 1.0, 0.1);
     // Each plant a tone of its own, between a yellow and a blue green, lighter or darker; and
     // some in flush, the new leaves paler and redder
     let at = origin.xz + globals.origin;

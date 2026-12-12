@@ -14,6 +14,8 @@ import package::meshlet::bindings::{
     MeshletAabb,
     MESHLET_CELL_CHUNK_SIZE,
     constants,
+    view,
+    meshlet_instance_uniforms,
     meshlet_cells,
     meshlet_view_cell_visibility,
     meshlet_instance_aabbs,
@@ -39,7 +41,9 @@ import package::meshlet::cull_shared::{
     world_aabb_in_frustum,
     should_occlusion_cull_aabb,
     should_occlusion_cull_world_aabb,
+    instance_share,
 };
+import bevy_render::maths::affine3_to_square;
 
 fn cell_count() -> u32 {
     @if(MESHLET_FIRST_CULLING_PASS)
@@ -116,6 +120,13 @@ fn cull_instance_chunks(
 
     let aabb = meshlet_instance_aabbs[instance_id];
     if !aabb_in_frustum(aabb, instance_id) { return; }
+
+    // Not there yet at this distance (`MeshletFade`; a shadow view's camera is not known here: its
+    // clusters are judged one by one)
+    if view.clip_from_view[3][3] != 1.0 {
+        let at = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[3].xyz;
+        if instance_share(instance_id, distance(at, view.world_position)) <= 0.0 { return; }
+    }
 
     // If this instance was occluded, push it to the second pass to check against this frame's HZB
     if should_occlusion_cull_aabb(aabb, instance_id) {

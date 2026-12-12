@@ -11,7 +11,14 @@ import package::{
         get_meshlet_vertex_position,
         get_meshlet_vertex_normal,
         get_meshlet_vertex_uv,
+        get_meshlet_triangle_count,
         meshlet_wind_offset,
+        MESHLET_FADE_PIECES,
+        raster_instance,
+        raster_meshlet,
+        raster_fade,
+        raster_share,
+        meshlet_piece_scale,
     },
     render::{
         mesh_view_bindings::view,
@@ -118,18 +125,26 @@ fn resolve_vertex_output(frag_coord: vec4<f32>) -> VertexOutput {
     @else
     let packed_ids = u32(textureLoad(meshlet_visibility_buffer, vec2<u32>(frag_coord.xy)).r);
     let cluster_id = packed_ids >> 7u;
-    let instanced_offset = meshlet_raster_clusters[cluster_id];
-    let meshlet_id = instanced_offset.offset;
+    let cluster = meshlet_raster_clusters[cluster_id];
+    let meshlet_id = raster_meshlet(cluster);
     var meshlet = meshlets[meshlet_id];
 
     let triangle_id = extractBits(packed_ids, 0u, 7u);
     let index_ids = meshlet.start_index_id + (triangle_id * 3u) + vec3(0u, 1u, 2u);
     let vertex_ids = vec3(get_meshlet_vertex_id(index_ids[0]), get_meshlet_vertex_id(index_ids[1]), get_meshlet_vertex_id(index_ids[2]));
-    let vertex_0 = load_vertex(&meshlet, vertex_ids[0]);
-    let vertex_1 = load_vertex(&meshlet, vertex_ids[1]);
-    let vertex_2 = load_vertex(&meshlet, vertex_ids[2]);
+    var vertex_0 = load_vertex(&meshlet, vertex_ids[0]);
+    var vertex_1 = load_vertex(&meshlet, vertex_ids[1]);
+    var vertex_2 = load_vertex(&meshlet, vertex_ids[2]);
+    // (a leaf on its way out or grown for the others, as the rasterizer drew it)
+    if raster_fade(cluster) >= MESHLET_FADE_PIECES {
+        let scale = meshlet_piece_scale(raster_fade(cluster), raster_share(cluster), triangle_id >> 1u, get_meshlet_triangle_count(&meshlet) / 2u);
+        let stem = get_meshlet_vertex_position(&meshlet, vertex_ids[0] & ~3u);
+        vertex_0.position = stem + (vertex_0.position - stem) * scale;
+        vertex_1.position = stem + (vertex_1.position - stem) * scale;
+        vertex_2.position = stem + (vertex_2.position - stem) * scale;
+    }
 
-    let instance_id = instanced_offset.instance_id;
+    let instance_id = raster_instance(cluster);
     var instance_uniform = meshlet_instance_uniforms[instance_id];
 
     let world_from_local = affine3_to_square(instance_uniform.world_from_local);

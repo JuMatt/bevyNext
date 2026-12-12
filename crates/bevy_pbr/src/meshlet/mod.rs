@@ -25,7 +25,8 @@ pub use self::asset::{
 };
 #[cfg(feature = "meshlet_processor")]
 pub use self::from_mesh::{
-    MeshToMeshletMeshConversionError, MeshletBuildSettings, MeshletProxy,
+    MeshToMeshletMeshConversionError, MeshletBuildSettings, MeshletFoliage, MeshletLeafLevel,
+    MeshletProxy,
     MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
 };
 use self::{
@@ -370,6 +371,19 @@ impl Default for MeshletWind {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component, Default, Clone, PartialEq)]
 pub struct MeshletWindSway(pub f32);
+
+/// Lets each instance of a [`MeshletMesh3d`] come in with distance, instead of appearing.
+///
+/// Each has its own distance from the camera between the two, in world units, from which on it is
+/// not drawn; over the last tenth of the way there it thins out pixel by pixel (in shadow maps
+/// cluster by cluster). The place is taken from which way the instance is turned, so that it is the
+/// same whichever entity draws it.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Component, Debug, Clone, PartialEq)]
+pub struct MeshletFade {
+    pub from: f32,
+    pub to: f32,
+}
 
 /// Draws many copies of a [`MeshletMesh3d`] from one entity: a cell of instances that the GPU
 /// culls as a unit before it looks at any instance inside.

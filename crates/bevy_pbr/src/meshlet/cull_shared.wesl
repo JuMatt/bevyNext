@@ -57,6 +57,53 @@ fn lod_error_is_imperceptible(lod_sphere: vec4<f32>, simplification_error: f32, 
     }
 }
 
+/// The largest simplification error, in the mesh's units, that `lod_error_is_imperceptible` lets
+/// pass for `lod_sphere`: what a mesh that changes with distance measures the distance by.
+fn tolerated_error(lod_sphere: vec4<f32>, instance_id: u32, max_pixel_error: f32, lod_camera: vec4<f32>) -> f32 {
+    let world_from_local = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local);
+    let world_scale = max(length(world_from_local[0]), max(length(world_from_local[1]), length(world_from_local[2])));
+    let world_sphere_center = (world_from_local * vec4<f32>(lod_sphere.xyz, 1.0)).xyz;
+    let radius = lod_sphere.w * world_scale;
+    var world_error = 0.0;
+    if lod_camera.w > 0.0 {
+        world_error = max(distance(world_sphere_center, lod_camera.xyz) - radius, 0.05) / lod_camera.w;
+    }
+    let projection = view.clip_from_view;
+    if projection[3][3] == 1.0 {
+        world_error = max(world_error, max_pixel_error * 2.0 / (projection[1][1] * view.viewport.w));
+    } else {
+        let d = max(distance(world_sphere_center, view.world_position) - radius, projection[3][2]);
+        world_error = max(world_error, max_pixel_error * d * 2.0 / (projection[1][1] * view.viewport.w));
+    }
+    return (world_error + MESHLET_ERROR_FLOOR) / world_scale;
+}
+
+/// The share of a run's leaves still drawn where `error` is tolerated (over 1.43 all of them):
+/// `foliage_share` in `from_mesh.rs`.
+fn foliage_share(error: f32, thin: vec2<f32>) -> f32 {
+    if error <= thin.x {
+        return 1.4286;
+    }
+    let t = saturate((error - thin.x) / (thin.y - thin.x));
+    let out = saturate((t - 0.35) / 0.65);
+    let near = thin.x / error;
+    return 1.4286 * near * near * (1.0 - out * out * (3.0 - 2.0 * out));
+}
+
+/// How much of an instance is drawn `distance` metres from the camera (`MeshletFade`): all of it
+/// nearer than its own place between the two distances, nothing from there on, pixel by pixel
+/// over the last tenth.
+fn instance_share(instance_id: u32, distance: f32) -> f32 {
+    let packed = meshlet_instance_uniforms[instance_id].first_vertex_index;
+    if packed == 0u { return 1.0; }
+    let between = unpack2x16float(packed);
+    // (its own place from which way it is turned: the same wherever the render origin is, and
+    // whichever entity draws it)
+    let turned = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[0].xyz;
+    let end = mix(between.x, between.y, fract(atan2(turned.z, turned.x) * 7.0));
+    return saturate((end - distance) / (end * 0.1));
+}
+
 fn normalize_plane(p: vec4<f32>) -> vec4<f32> {
     return p / length(p.xyz);
 }

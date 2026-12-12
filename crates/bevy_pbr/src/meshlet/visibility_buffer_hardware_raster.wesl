@@ -16,6 +16,13 @@ import package::{
         get_meshlet_vertex_id,
         get_meshlet_vertex_position,
         meshlet_wind_offset,
+        MESHLET_FADE_PIXELS,
+        MESHLET_FADE_PIECES,
+        raster_instance,
+        raster_meshlet,
+        raster_fade,
+        raster_share,
+        meshlet_piece_scale,
     },
     render::{
         mesh_functions::mesh_position_local_to_world,
@@ -33,23 +40,39 @@ struct VertexOutput {
     /// 1 where both faces of the instance are drawn.
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     @location(1) @interpolate(flat) two_sided: u32,
+    /// The share of its pixels the cluster is drawn with.
+    @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
+    @location(2) @interpolate(flat) pixel_share: f32,
 }
 
 @vertex
 fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     let cluster_in_draw = meshlet_previous_raster_counts[1] + instance_index;
     let cluster_id = raster_immediates.rightmost_slot - cluster_in_draw;
-    let instanced_offset = meshlet_raster_clusters[cluster_id];
-    var meshlet = meshlets[instanced_offset.offset];
+    let cluster = meshlet_raster_clusters[cluster_id];
+    var meshlet = meshlets[raster_meshlet(cluster)];
+    let fade = raster_fade(cluster);
+    let share = raster_share(cluster);
 
     let triangle_id = vertex_index / 3u;
-    if triangle_id >= get_meshlet_triangle_count(&meshlet) { return dummy_vertex(); }
+    let triangle_count = get_meshlet_triangle_count(&meshlet);
+    if triangle_id >= triangle_count { return dummy_vertex(); }
+    // (a leaf on its way out shrinks into its stem, as in the software rasterizer)
+    var scale = 1.0;
+    if fade >= MESHLET_FADE_PIECES {
+        scale = meshlet_piece_scale(fade, share, triangle_id >> 1u, triangle_count / 2u);
+        if scale <= 0.0 { return dummy_vertex(); }
+    }
     let index_id = vertex_index;
     let vertex_id = get_meshlet_vertex_id(meshlet.start_index_id + index_id);
 
-    let instance_uniform = meshlet_instance_uniforms[instanced_offset.instance_id];
+    let instance_uniform = meshlet_instance_uniforms[raster_instance(cluster)];
 
-    let vertex_position = get_meshlet_vertex_position(&meshlet, vertex_id);
+    var vertex_position = get_meshlet_vertex_position(&meshlet, vertex_id);
+    if fade >= MESHLET_FADE_PIECES {
+        let stem = get_meshlet_vertex_position(&meshlet, vertex_id & ~3u);
+        vertex_position = stem + (vertex_position - stem) * scale;
+    }
     let world_from_local = affine3_to_square(instance_uniform.world_from_local);
     let still_position = mesh_position_local_to_world(world_from_local, vec4(vertex_position, 1.0)).xyz;
     let world_position = still_position
@@ -61,6 +84,7 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
         clip_position,
         (cluster_id << 7u) | triangle_id,
         u32((instance_uniform.flags & MESH_FLAGS_MESHLET_TWO_SIDED_BIT) != 0u),
+        select(1.0, share, fade == MESHLET_FADE_PIXELS),
     );
     @else
     return VertexOutput(
@@ -78,6 +102,8 @@ fn fragment(
     // showed theirs, lit the wrong way round, until their cluster was small enough for software
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     if !is_front && vertex_output.two_sided == 0u { return; }
+    @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
+    if vertex_output.pixel_share < 1.0 && fract(52.9829189 * fract(0.06711056 * floor(vertex_output.position.x) + 0.00583715 * floor(vertex_output.position.y)) + f32(view.frame_count & 255u) * 0.618034) >= vertex_output.pixel_share { return; }
 
     let depth = bitcast<u32>(vertex_output.position.z);
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
@@ -96,6 +122,7 @@ fn dummy_vertex() -> VertexOutput {
         vec4(divide(0.0, 0.0)), // NaN vertex position
         0u,
         0u,
+        1.0,
     );
     @else
     return VertexOutput(

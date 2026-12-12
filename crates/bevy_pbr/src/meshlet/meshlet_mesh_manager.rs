@@ -169,6 +169,16 @@ pub fn perform_pending_meshlet_mesh_writes(
 /// culling, which is what walking the whole hierarchy would have picked, without the walk
 /// (the "coarsest-level shortcut" of TRADE_WIND.md). Distant trees then cost one node test.
 fn bvh_with_coarsest_shortcut(mesh: &MeshletMesh) -> Arc<[BvhNode]> {
+    // Where everything that has a coarser level has given way to it. (That is never past a coarsest
+    // cluster's own error, but for what goes without one, as a foliage's leaves do)
+    let mut gone = 0.0f32;
+    for node in mesh.bvh.iter() {
+        for i in 0..8 {
+            if node.child_counts[i] != u8::MAX && node.child_counts[i] != 0 && node.aabbs[i].error < f32::MAX {
+                gone = gone.max(node.aabbs[i].error);
+            }
+        }
+    }
     let mut groups = Vec::new();
     for node in mesh.bvh.iter() {
         for i in 0..8 {
@@ -179,7 +189,7 @@ fn bvh_with_coarsest_shortcut(mesh: &MeshletMesh) -> Arc<[BvhNode]> {
             let start = node.aabbs[i].child_offset as usize;
             let clusters = &mesh.meshlet_cull_data[start..start + count as usize];
             let mut entry = node.aabbs[i];
-            entry.error = clusters.iter().map(|c| c.aabb.error).fold(0.0, f32::max);
+            entry.error = clusters.iter().map(|c| c.aabb.error).fold(gone, f32::max);
             groups.push((entry, clusters[0].lod_group_sphere, count));
         }
     }

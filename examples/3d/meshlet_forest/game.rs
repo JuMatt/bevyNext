@@ -1731,7 +1731,8 @@ fn start_flight(
             warn!("GAME_REST: no beach ahead of the start");
         }
     }
-    *visibility = Visibility::Inherited;
+    // (a film of what the land does as it comes nearer has nobody in front of it: `FILM_BIRD=1`)
+    *visibility = if crate::film::on() && env_or("FILM_BIRD", 0u8) == 0 { Visibility::Hidden } else { Visibility::Inherited };
     if let Ok(mut camera) = cameras.single_mut() {
         camera.translation = transform.translation - transform.forward() * 8.0 + Vec3::Y * 2.0;
         camera.look_at(transform.translation, Vec3::Y);
@@ -2590,13 +2591,14 @@ fn bird_clips(
 /// `GAME_AUTO=height,km/h`: the bird flies itself straight ahead at that height over the ground
 /// and the canopy and at that speed, whatever the controls say: a low, fast flight over the
 /// forest that can be repeated, for stills of what only shows in motion (with `SCREENSHOT` and
-/// `FRAMES`).
+/// `FRAMES`). `GAME_AUTO=level,km/h[,sink]`: at the height it starts from, sinking so many metres a
+/// second, for a film (`FILM`) whose picture only changes because of what is in it.
 ///
 /// `GAME_HOLD=1`: the bird stays where it is put (`GAME_POSE`), gliding, while the world goes on:
 /// the views the look is judged by, the same from one run to the next.
 fn autopilot(
     time: Res<Time>,
-    mut auto: Local<Option<Option<(f32, f32)>>>,
+    mut auto: Local<Option<Option<(f32, f32, f32)>>>,
     mut held: Local<Option<(Vec3, Quat)>>,
     island: Option<Res<tahiti::Island>>,
     origin: Res<MapOrigin>,
@@ -2604,10 +2606,10 @@ fn autopilot(
 ) {
     let auto = *auto.get_or_insert_with(|| {
         let text = std::env::var("GAME_AUTO").ok()?;
-        let mut parts = text.split(',').map(|p| p.trim().parse::<f32>().ok());
-        Some((parts.next()??, parts.next()?? / 3.6))
+        let mut parts = text.split(',').map(|p| if p.trim() == "level" { Some(f32::NAN) } else { p.trim().parse::<f32>().ok() });
+        Some((parts.next()??, parts.next()?? / 3.6, parts.next().flatten().unwrap_or(0.0)))
     });
-    if env_or("GAME_HOLD", 0u8) != 0
+    if (env_or("GAME_HOLD", 0u8) != 0 || crate::film::waiting())
         && let Ok((mut bird, mut t)) = birds.single_mut()
     {
         let (at, facing) = *held.get_or_insert((origin.map(t.translation), t.rotation));
@@ -2616,9 +2618,17 @@ fn autopilot(
         bird.speed = 22.0;
         return;
     }
-    let (Some((height, speed)), Some(island), Ok((mut bird, mut t))) = (auto, island, birds.single_mut()) else {
+    let (Some((height, speed, sink)), Some(island), Ok((mut bird, mut t))) = (auto, island, birds.single_mut()) else {
         return;
     };
+    if height.is_nan() {
+        let (at, facing) = held.get_or_insert((origin.map(t.translation), t.rotation));
+        *at += (*facing * Vec3::NEG_Z).with_y(0.0).normalize_or(Vec3::NEG_Z) * speed * time.delta_secs() - Vec3::Y * sink * time.delta_secs();
+        t.translation = origin.render(*at);
+        t.rotation = *facing;
+        bird.speed = speed;
+        return;
+    }
     if !matches!(bird.perch, Perch::Flying) {
         return;
     }

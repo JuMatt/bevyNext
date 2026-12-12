@@ -77,10 +77,56 @@ struct DrawIndirectArgs {
 /// Refers to BVH nodes in `meshlet_bvh_cull_queue` and `meshlet_second_pass_bvh_queue`, where `offset` is the index into `meshlet_bvh_nodes`.
 /// Refers to meshlets in `meshlet_meshlet_cull_queue` and `meshlet_raster_clusters`.
 /// In `meshlet_meshlet_cull_queue`, `offset` is the index into `meshlet_cull_data`.
-/// In `meshlet_raster_clusters`, `offset` is the index into `meshlets`.
+/// In `meshlet_raster_clusters`, `offset` is the index into `meshlets`, and both carry how much of
+/// the cluster is drawn besides (`pack_raster_cluster`).
 struct InstancedOffset {
     instance_id: u32,
     offset: u32,
+}
+
+/// What a cluster does as it comes or goes (`fade_code` in `from_mesh.rs`): nothing; it is drawn
+/// pixel by pixel; or, from here on, leaf by leaf.
+const MESHLET_FADE_NONE: u32 = 0u;
+const MESHLET_FADE_PIXELS: u32 = 1u;
+const MESHLET_FADE_PIECES: u32 = 2u;
+
+/// An entry of `meshlet_raster_clusters`: a cluster of an instance, what it does (`MESHLET_FADE_`),
+/// and how far it is: the share of its pixels, or of its pieces, 1.5 times over at most.
+fn pack_raster_cluster(instance_id: u32, meshlet_id: u32, kind: u32, share: f32) -> InstancedOffset {
+    let scale = select(255.0, 170.0, kind >= MESHLET_FADE_PIECES);
+    return InstancedOffset(
+        instance_id | (u32(clamp(round(share * scale), 0.0, 255.0)) << 24u),
+        meshlet_id | (kind << 29u),
+    );
+}
+
+fn raster_instance(cluster: InstancedOffset) -> u32 {
+    return cluster.instance_id & 0x00ffffffu;
+}
+
+fn raster_meshlet(cluster: InstancedOffset) -> u32 {
+    return cluster.offset & 0x1fffffffu;
+}
+
+fn raster_fade(cluster: InstancedOffset) -> u32 {
+    return cluster.offset >> 29u;
+}
+
+fn raster_share(cluster: InstancedOffset) -> f32 {
+    let scale = select(255.0, 170.0, raster_fade(cluster) >= MESHLET_FADE_PIECES);
+    return f32(cluster.instance_id >> 24u) / scale;
+}
+
+/// How large piece `piece` of the `pieces` of a cluster of foliage is drawn: the pieces go one
+/// after the other from the last, each shrinking into its first point while the next ones start
+/// to, and those left grow, so that a leaf stays as large on the screen. 0: it is gone.
+/// (`foliage_share` in `from_mesh.rs` gives the share)
+fn meshlet_piece_scale(kind: u32, share: f32, piece: u32, pieces: u32) -> f32 {
+    let rank = (f32(piece) + 0.5) / f32(pieces);
+    let left = saturate((1.0 - rank / max(share, 1.0e-4)) / 0.3);
+    // (of all the pieces of its run: a cluster holds the first half of them, the first quarter...)
+    let of_all = share / f32(1u << (kind - MESHLET_FADE_PIECES));
+    return left * left * (3.0 - 2.0 * left) * clamp(sqrt(1.4286 / max(of_all, 1.0e-4)), 1.0, 2.0);
 }
 
 const CENTIMETERS_PER_METER = 100.0;

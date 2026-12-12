@@ -18,6 +18,13 @@ import package::{
         get_meshlet_vertex_id,
         get_meshlet_vertex_position,
         meshlet_wind_offset,
+        MESHLET_FADE_PIXELS,
+        MESHLET_FADE_PIECES,
+        raster_instance,
+        raster_meshlet,
+        raster_fade,
+        raster_share,
+        meshlet_piece_scale,
     },
     render::{
         mesh_functions::mesh_position_local_to_world,
@@ -33,6 +40,9 @@ var<immediate> meshlet_wind_time: f32;
 // TODO: Fixed-point math and top-left rule
 
 var<workgroup> viewport_vertices: array<vec3f, 256>;
+
+/// The share of its pixels the cluster is drawn with (`MESHLET_FADE_PIXELS`).
+var<private> pixel_share: f32 = 1.0;
 
 @compute
 @workgroup_size(128, 1, 1) // 128 threads per workgroup, 1-2 vertices per thread, 1 triangle per thread, 1 cluster per workgroup
@@ -50,17 +60,27 @@ fn rasterize_cluster(
 }
 
     let cluster_id = workgroup_id_1d + meshlet_previous_raster_counts[0];
-    let instanced_offset = meshlet_raster_clusters[cluster_id];
-    var meshlet = meshlets[instanced_offset.offset];
+    let cluster = meshlet_raster_clusters[cluster_id];
+    var meshlet = meshlets[raster_meshlet(cluster)];
+    let fade = raster_fade(cluster);
+    let share = raster_share(cluster);
+    let pieces = get_meshlet_triangle_count(&meshlet) / 2u;
 
-    let instance_uniform = meshlet_instance_uniforms[instanced_offset.instance_id];
+    let instance_uniform = meshlet_instance_uniforms[raster_instance(cluster)];
     let world_from_local = affine3_to_square(instance_uniform.world_from_local);
 
     // Load and project 1 vertex per thread, and then again if there are more than 128 vertices in the meshlet
     for (var i = 0u; i <= 128u; i += 128u) {
         let vertex_id = local_invocation_index + i;
         if vertex_id < get_meshlet_vertex_count(&meshlet) {
-            let vertex_position = get_meshlet_vertex_position(&meshlet, vertex_id);
+            var vertex_position = get_meshlet_vertex_position(&meshlet, vertex_id);
+            if fade >= MESHLET_FADE_PIECES {
+                // A leaf on its way out shrinks into its stem, its first point
+                let scale = meshlet_piece_scale(fade, share, vertex_id >> 2u, pieces);
+                if scale <= 0.0 { continue; }
+                let stem = get_meshlet_vertex_position(&meshlet, vertex_id & ~3u);
+                vertex_position = stem + (vertex_position - stem) * scale;
+            }
 
             // Project vertex to viewport space
             let local_world_position = mesh_position_local_to_world(world_from_local, vec4(vertex_position, 1.0)).xyz;
@@ -79,6 +99,8 @@ fn rasterize_cluster(
     // Load 1 triangle's worth of vertex data per thread
     let triangle_id = local_invocation_index;
     if triangle_id >= get_meshlet_triangle_count(&meshlet) { return; }
+    if fade >= MESHLET_FADE_PIECES && meshlet_piece_scale(fade, share, triangle_id >> 1u, pieces) <= 0.0 { return; }
+    if fade == MESHLET_FADE_PIXELS { pixel_share = share; }
     let index_ids = meshlet.start_index_id + (triangle_id * 3u) + vec3(0u, 1u, 2u);
     let vertex_ids = vec3(get_meshlet_vertex_id(index_ids[0]), get_meshlet_vertex_id(index_ids[1]), get_meshlet_vertex_id(index_ids[2]));
     let vertex_0 = viewport_vertices[vertex_ids[2]];
@@ -183,6 +205,8 @@ fn rasterize_cluster(
 }
 
 fn write_visibility_buffer_pixel(x: f32, y: f32, z: f32, packed_ids: u32) {
+    // (interleaved gradient noise, another value every frame: the temporal filter sees the share)
+    if pixel_share < 1.0 && fract(52.9829189 * fract(0.06711056 * x + 0.00583715 * y) + f32(view.frame_count & 255u) * 0.618034) >= pixel_share { return; }
     let depth = bitcast<u32>(z);
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     let visibility = (u64(depth) << 32u) | u64(packed_ids);
