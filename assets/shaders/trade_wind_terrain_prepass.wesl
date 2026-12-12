@@ -12,12 +12,11 @@ import bevy_pbr::{
         io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     },
 };
+import super::trade_wind_ground::{ground_level, ground_point};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fade: vec4<f32>;
 /// The fine patch's inner rectangle (min x, min z, max x, max z).
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var<uniform> fine_patch: vec4<f32>;
-/// Added to the sand share of the fine patch's vertices.
-const PATCH_MARK: f32 = 4.0;
 
 const UNDER: f32 = 0.0;
 
@@ -30,7 +29,10 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // Shadow views see the canopy as the main camera does: distance to the main camera is not
     // known here, so the canopy sinks around the shadow view's own centre (close enough for
     // the camera-centred cascades)
-    let canopy = vertex.uv_b.x;
+    let level = ground_level(mesh_functions::get_tag(vertex_in.instance_index), world.xyz, view.world_position);
+    let ground = ground_point(vertex.uv, vertex.uv_b, level);
+    world = vec4<f32>(world.xyz + ground.shift, 1.0);
+    let canopy = ground.canopy;
     let distance = length(world.xz - view.world_position.xz);
     // (statement for statement as in `trade_wind_terrain.wesl`: see the note there)
     let under_canopy = smoothstep(fade.z, fade.w, distance);
@@ -38,7 +40,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     world.y -= canopy * (1.0 - rise);
     // Chunk vertices under the fine patch go well below it, out of sight
     let in_patch = all(world.xz > fine_patch.xy) && all(world.xz < fine_patch.zw);
-    if in_patch && vertex.uv_b.y < PATCH_MARK * 0.5 + 0.5 {
+    if in_patch && !ground.of_patch {
         world.y -= 60.0;
     }
     out.world_position = world;
@@ -50,7 +52,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     @if(VERTEX_UVS_A)
     out.uv = vertex.uv;
     @if(VERTEX_UVS_B)
-    out.uv_b = vertex.uv_b;
+    out.uv_b = vec2<f32>(canopy, ground.share);
     @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS)
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
     @if(VERTEX_COLORS)

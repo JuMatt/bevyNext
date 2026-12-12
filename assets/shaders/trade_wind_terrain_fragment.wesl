@@ -850,7 +850,7 @@ fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, to_eye: 
     out.leaf_normal = normalize(n + mound_tilt - n * dot(mound_tilt, n) + tilt * 0.55);
     // (between the shrubs and ferns that stand on it the ground is in their shade, and under trees
     // in theirs)
-    out.open = colour.a * mound * mix(1.05, 0.3, wood) * 0.5;
+    out.open = colour.a * mound * mix(1.05, 0.5, wood) * 0.5;
     // Further off none stand on it: a patch of them seen from above in their place (`make_canopy`),
     // more fern here, more shrub there
     if alone > 0.01 {
@@ -964,7 +964,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // its own: from where the mesh's triangles get wider than that)
     let relief = relief_at(in.world_position.xz + globals.origin, relief_near, relief_far, relief_sampler);
     let coarse = mix(pbr_input.world_normal, baked_normal, far);
-    pbr_input.world_normal = normalize(mix(coarse, relief.normal, relief.weight * smoothstep(160.0, 450.0, distance)));
+    // (from where the fine patch round the camera has become the chunks' surface on: what the land is
+    // made of hangs on how steep it is, and has to be the same whichever mesh draws it)
+    pbr_input.world_normal = normalize(mix(coarse, relief.normal, relief.weight * smoothstep(55.0, 110.0, length(in.world_position.xyz - view.world_position.xyz))));
     pbr_input.N = pbr_input.world_normal;
     // Past the shadow maps (450 m), where the forest is drawn, the bake that counts the
     // neighbouring crowns too (the bounce bake's alpha), as the shadow maps do nearer
@@ -997,8 +999,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // catch the sun, the glitter of a beach; grains sized to the pixel, so the glitter holds
     // with distance instead of turning to noise. Wet at the waterline, dark and glossy, the
     // edge moving with the swash. And what the bird leaves in it (`sand_marks`).
-    // (the fine patch adds 4 to it, to tell itself apart; shares run from -1 to 1)
-    let share = select(in.uv_b.y, in.uv_b.y - 4.0, in.uv_b.y > 2.5);
+    // (shares run from -1 to 1)
+    let share = in.uv_b.y;
     let sand_share = max(share, 0.0);
     // (a lake delta's mud is carried as a negative share)
     let mud_share = max(-share, 0.0);

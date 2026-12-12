@@ -10,14 +10,13 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
     mesh_view_bindings::view,
 };
+import super::trade_wind_ground::{ground_level, ground_point, ground_colour};
 
 /// x, y: distances where the canopy rises from the under-canopy to full height; z, w: where it
 /// rises from the ground to the under-canopy, in metres.
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fade: vec4<f32>;
 /// The fine patch's inner rectangle (min x, min z, max x, max z).
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var<uniform> fine_patch: vec4<f32>;
-/// Added to the sand share of the fine patch's vertices.
-const PATCH_MARK: f32 = 4.0;
 
 /// Height share of the canopy kept among the real trees: none. (Half of it, to close the gaps
 /// between the trees, stood over the small plants and drew scales on every steep slope; the
@@ -34,14 +33,17 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
     var world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
-    let canopy = vertex.uv_b.x;
+    let level = ground_level(mesh_functions::get_tag(vertex_in.instance_index), world.xyz, view.world_position);
+    let ground = ground_point(vertex.uv, vertex.uv_b, level);
+    world = vec4<f32>(world.xyz + ground.shift, 1.0);
+    let canopy = ground.canopy;
     let distance = length(world.xz - view.world_position.xz);
     let under_canopy = smoothstep(fade.z, fade.w, distance);
     let rise = mix(under_canopy * UNDER, 1.0, smoothstep(fade.x, fade.y, distance));
     world.y -= canopy * (1.0 - rise);
     // Chunk vertices under the fine patch go well below it, out of sight
     let in_patch = all(world.xz > fine_patch.xy) && all(world.xz < fine_patch.zw);
-    if in_patch && vertex.uv_b.y < PATCH_MARK * 0.5 + 0.5 {
+    if in_patch && !ground.of_patch {
         world.y -= 60.0;
     }
     out.world_position = world;
@@ -59,17 +61,18 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // of the sand the fragment shader draws with them
     let anchor = round(view.world_position.xz / 64.0) * 64.0;
     out.uv = (world.xz - anchor) / 32.0;
-    out.uv_b = vertex.uv_b;
+    out.uv_b = vec2<f32>(canopy, ground.share);
+    let painted = ground_colour(vertex.color, level);
     // Near by: the forest floor, undergrowth a little darker and yellower than the canopy it
     // replaces; among the trees, the lower canopy, in the crowns' shade
-    let floor = vertex.color.rgb * vec3<f32>(1.05, 1.0, 0.8);
-    let shaded = vertex.color.rgb * UNDER_LIGHT;
+    let floor = painted.rgb * vec3<f32>(1.05, 1.0, 0.8);
+    let shaded = painted.rgb * UNDER_LIGHT;
     var colour = mix(floor, shaded, under_canopy);
-    colour = mix(colour, vertex.color.rgb, smoothstep(fade.x, fade.y, distance));
+    colour = mix(colour, painted.rgb, smoothstep(fade.x, fade.y, distance));
     // (as the canopy rises, not wherever it is above nothing: the fine patch's border lies 3 cm
     // over the ground, and was shaded as the forest's, a dark band on beaches and through the
     // water that followed the bird)
-    out.color = vec4<f32>(mix(vertex.color.rgb, colour, smoothstep(0.3, 2.5, canopy)), vertex.color.a);
+    out.color = vec4<f32>(mix(painted.rgb, colour, smoothstep(0.3, 2.5, canopy)), painted.a);
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_in.instance_index;
     return out;

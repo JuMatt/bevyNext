@@ -21,7 +21,7 @@ use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension},
     image::{ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
-    mesh::{Indices, PrimitiveTopology},
+    mesh::{Indices, MeshTag, PrimitiveTopology},
     platform::collections::HashMap,
     prelude::*,
     render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat},
@@ -1877,77 +1877,196 @@ fn chunk_mesh(dem: &Dem, cx: usize, cz: usize, lod: usize) -> Mesh {
         (cz * CHUNK) as f32 * dem.south - half.y,
     );
     let size = Vec2::new(CHUNK as f32 * dem.east, CHUNK as f32 * dem.south);
-    let spacing = lod_spacing(dem, lod);
-    grid_mesh(dem, origin, size, LOD_QUADS[lod], 0.0, &|x, z| surface(dem, x, z, lod, spacing))
+    let points = |lod: usize| {
+        let (quads, spacing) = (LOD_QUADS[lod], lod_spacing(dem, lod));
+        ground_points(dem, origin, size / quads as f32, quads + 1, &|x, z| surface(dem, x, z, lod, spacing))
+    };
+    let fine = points(lod);
+    let quads = LOD_QUADS[lod];
+    // What the next level has at each of these points: every other one is its own, the rest lie on
+    // its triangles' edges (each quad split along its b-c diagonal)
+    let next = if lod + 1 < LOD_QUADS.len() {
+        let coarse = points(lod + 1);
+        let row = LOD_QUADS[lod + 1] + 1;
+        let at = |i: usize, j: usize| coarse[j * row + i];
+        (0..fine.len())
+            .map(|k| {
+                let (i, j) = (k % (quads + 1), k / (quads + 1));
+                let (a, b) = (i / 2, j / 2);
+                match (i % 2, j % 2) {
+                    (0, 0) => at(a, b),
+                    (1, 0) => at(a, b).towards(&at(a + 1, b), 0.5),
+                    (0, _) => at(a, b).towards(&at(a, b + 1), 0.5),
+                    _ => at(a + 1, b).towards(&at(a, b + 1), 0.5),
+                }
+            })
+            .collect()
+    } else {
+        fine.clone()
+    };
+    grid_mesh(&fine, &next, quads, size / quads as f32, false)
+}
+
+/// What says to the terrain's vertex shader how a mesh goes over into the next level of detail
+/// (`ground_level` in `trade_wind_ground.wesl`): the distance by which it has, in metres (0: there
+/// is none), and how high its chunk's middle stands, as [`stream_terrain`] measures the distance.
+fn level_tag(lod: usize, centre: f32) -> MeshTag {
+    let until = LOD_DISTANCE.get(lod).map_or(0, |&d| d as u32);
+    MeshTag::new(until | (((centre + 1000.0).clamp(1.0, 65_535.0) as u32) << 16))
 }
 
 /// Side of the fine terrain patch around the camera, in metres, and its vertex spacing.
-const PATCH_SIZE: f32 = 320.0;
-const PATCH_QUADS: usize = 320;
-/// Width of the patch's border band, where it blends into the coarse terrain's surface.
-const PATCH_BLEND: f32 = 28.0;
-/// Added to the patch's sand share (second UV set, y) so the shaders can tell it apart.
-const PATCH_MARK: f32 = 4.0;
+const PATCH_SIZE: f32 = 400.0;
+const PATCH_QUADS: usize = 400;
+/// Width of the patch's border, over the chunks it lies among.
+const PATCH_BORDER: f32 = 14.0;
+/// How far from the camera the patch has gone over into the chunks' surface, in metres: nearer than
+/// its border ever is (see [`update_patch`]).
+const PATCH_UNTIL: u32 = 112;
 
-/// The surface the finest chunk level draws at `x`, `z`: its triangles over the level-0
-/// lattice, so the fine patch can meet it exactly.
-fn coarse_surface(dem: &Dem, x: f32, z: f32) -> Surface {
-    let half = dem.half_extent();
-    let step = Vec2::new(dem.east, dem.south) * (CHUNK as f32 / LOD_QUADS[0] as f32);
-    let spacing = lod_spacing(dem, 0);
-    let g = (Vec2::new(x, z) + half) / step;
-    let cell = g.floor();
-    let f = g - cell;
-    let at = |i: f32, j: f32| {
-        let p = (cell + Vec2::new(i, j)) * step - half;
-        surface(dem, p.x, p.y, 0, spacing)
-    };
-    let (a, b, c, d) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0));
-    // The chunks split each quad along its b-c diagonal
-    let mix3 = |p: Surface, q: Surface, r: Surface, u: f32, v: f32| -> Surface {
-        std::array::from_fn(|k| p[k] + (q[k] - p[k]) * u + (r[k] - p[k]) * v)
-    };
-    if f.x + f.y <= 1.0 {
-        mix3(a, b, c, f.x, f.y)
-    } else {
-        mix3(d, c, b, 1.0 - f.x, 1.0 - f.y)
+/// The surface the finest chunk level draws, at points of the fine patch: its triangles over the
+/// level-0 lattice, so the patch can meet it exactly.
+struct Lattice {
+    /// The lattice's first point (in its own steps) and how many there are along a side.
+    first: Vec2,
+    side: usize,
+    points: Vec<Ground>,
+}
+
+impl Lattice {
+    fn new(dem: &Dem, origin: Vec2) -> Self {
+        let half = dem.half_extent();
+        let step = Vec2::new(dem.east, dem.south) * (CHUNK as f32 / LOD_QUADS[0] as f32);
+        let first = ((origin + half) / step).floor() - 1.0;
+        let side = (PATCH_SIZE / step.min_element()).ceil() as usize + 4;
+        let spacing = lod_spacing(dem, 0);
+        let points = ground_points(dem, first * step - half, step, side, &|x, z| surface(dem, x, z, 0, spacing));
+        Self { first, side, points }
+    }
+
+    fn at(&self, dem: &Dem, p: Vec2) -> Ground {
+        let step = Vec2::new(dem.east, dem.south) * (CHUNK as f32 / LOD_QUADS[0] as f32);
+        let g = (p + dem.half_extent()) / step - self.first;
+        let cell = g.floor();
+        let f = g - cell;
+        let at = |i: usize, j: usize| self.points[(cell.y as usize + j) * self.side + cell.x as usize + i];
+        // The chunks split each quad along its b-c diagonal
+        if f.x + f.y <= 1.0 {
+            at(0, 0).between(&at(1, 0), &at(0, 1), f.x, f.y)
+        } else {
+            at(1, 1).between(&at(0, 1), &at(1, 0), 1.0 - f.x, 1.0 - f.y)
+        }
     }
 }
 
-/// The fine patch: the full surface at a metre's spacing, blending into the coarse surface
-/// across its border band.
-fn patch_mesh(dem: &Dem, origin: Vec2) -> Mesh {
-    let size = Vec2::splat(PATCH_SIZE);
-    let spacing = PATCH_SIZE / PATCH_QUADS as f32;
-    grid_mesh(dem, origin, size, PATCH_QUADS, PATCH_MARK, &|x, z| {
-        let edge = (x - origin.x).min(origin.x + PATCH_SIZE - x).min(z - origin.y).min(origin.y + PATCH_SIZE - z);
-        let t = (edge / PATCH_BLEND).clamp(0.0, 1.0);
-        let t = t * t * (3.0 - 2.0 * t);
-        if t >= 1.0 {
-            return surface(dem, x, z, 0, spacing);
-        }
-        let (fine, coarse) = (surface(dem, x, z, 0, spacing), coarse_surface(dem, x, z));
-        // A couple of centimetres up at the very edge, where it overlaps the coarse surface
-        let lift = 0.03 * (1.0 - t);
-        let mut blended: Surface = std::array::from_fn(|k| coarse[k] + (fine[k] - coarse[k]) * t);
-        blended[0] += lift;
-        blended
-    })
+/// The ground over a square of the map as the chunks' two finest levels draw it. Their triangles
+/// cut a narrow crest off, and what stands on it stood in the air beside it from a few hundred
+/// metres on.
+pub struct DrawnGround {
+    /// For each level: the steps between its points, the first one (in steps), how many there are
+    /// along a side, and their heights.
+    levels: [(Vec2, Vec2, usize, Vec<f32>); 2],
+    half: Vec2,
 }
 
-/// A terrain grid of `quads` x `quads` over `size` metres from `origin`; `sample` gives the
-/// surface height, the canopy's share of the colour and the ground under it; `mark` is added
-/// to the sand share in the second UV set.
-fn grid_mesh(
-    dem: &Dem,
-    origin: Vec2,
-    size: Vec2,
-    quads: usize,
-    mark: f32,
-    sample: &dyn Fn(f32, f32) -> Surface,
-) -> Mesh {
-    let step = size / quads as f32;
-    let row = quads + 1;
+impl DrawnGround {
+    pub fn new(dem: &Dem, corner: Vec2, side: f32) -> Self {
+        let half = dem.half_extent();
+        let levels = [0, 1].map(|lod| {
+            let step = Vec2::new(dem.east, dem.south) * (CHUNK as f32 / LOD_QUADS[lod] as f32);
+            let first = ((corner + half) / step).floor();
+            let count = (side / step.min_element()).ceil() as usize + 2;
+            let spacing = lod_spacing(dem, lod);
+            let heights = (0..count * count)
+                .map(|k| {
+                    let p = (first + Vec2::new((k % count) as f32, (k / count) as f32)) * step - half;
+                    dem.ground_at(p.x, p.y, spacing)
+                })
+                .collect();
+            (step, first, count, heights)
+        });
+        Self { levels, half }
+    }
+
+    /// The lower of the two at `p`.
+    pub fn lowest(&self, p: Vec2) -> f32 {
+        let at = |(step, first, count, heights): &(Vec2, Vec2, usize, Vec<f32>)| {
+            let g = ((p + self.half) / *step - *first).clamp(Vec2::ZERO, Vec2::splat(*count as f32 - 1.001));
+            let (i, j) = (g.x as usize, g.y as usize);
+            let f = g - Vec2::new(i as f32, j as f32);
+            let h = |a: usize, b: usize| heights[(j + b) * count + i + a];
+            // (each quad split along its b-c diagonal)
+            if f.x + f.y <= 1.0 {
+                h(0, 0) + (h(1, 0) - h(0, 0)) * f.x + (h(0, 1) - h(0, 0)) * f.y
+            } else {
+                h(1, 1) + (h(0, 1) - h(1, 1)) * (1.0 - f.x) + (h(1, 0) - h(1, 1)) * (1.0 - f.y)
+            }
+        };
+        at(&self.levels[0]).min(at(&self.levels[1]))
+    }
+}
+
+/// The fine patch: the full surface at a metre's spacing, and the chunks' under it, which it has
+/// become by some hundred metres from the camera.
+fn patch_mesh(dem: &Dem, origin: Vec2) -> Mesh {
+    let step = Vec2::splat(PATCH_SIZE / PATCH_QUADS as f32);
+    let mut fine = ground_points(dem, origin, step, PATCH_QUADS + 1, &|x, z| surface(dem, x, z, 0, step.x));
+    let lattice = Lattice::new(dem, origin);
+    let mut next = Vec::with_capacity(fine.len());
+    for (k, point) in fine.iter_mut().enumerate() {
+        let (i, j) = (k % (PATCH_QUADS + 1), k / (PATCH_QUADS + 1));
+        let mut coarse = lattice.at(dem, origin + Vec2::new(i as f32, j as f32) * step);
+        // A couple of centimetres up at the border, where it overlaps the coarse surface
+        let edge = i.min(j).min(PATCH_QUADS - i).min(PATCH_QUADS - j) as f32 * step.x;
+        let lift = 0.03 * (1.0 - edge / PATCH_BORDER).clamp(0.0, 1.0);
+        point.at.y += lift;
+        coarse.at.y += lift;
+        next.push(coarse);
+    }
+    grid_mesh(&fine, &next, PATCH_QUADS, step, true)
+}
+
+/// A point of the terrain as a mesh draws it.
+#[derive(Clone, Copy, Default)]
+struct Ground {
+    at: Vec3,
+    /// How far the canopy drawn on it stands over the ground.
+    canopy: f32,
+    /// How much of it is beach sand, or sediment (below 0).
+    share: f32,
+    colour: Vec4,
+    normal: Vec3,
+}
+
+impl Ground {
+    fn towards(&self, other: &Self, t: f32) -> Self {
+        Self {
+            at: self.at.lerp(other.at, t),
+            canopy: self.canopy + (other.canopy - self.canopy) * t,
+            share: self.share + (other.share - self.share) * t,
+            colour: self.colour.lerp(other.colour, t),
+            normal: self.normal.lerp(other.normal, t),
+        }
+    }
+
+    /// A point of the triangle of these three, `u` of the way to the second and `v` to the third.
+    fn between(&self, second: &Self, third: &Self, u: f32, v: f32) -> Self {
+        let sum = |a: Vec3, b: Vec3, c: Vec3| a + (b - a) * u + (c - a) * v;
+        let one = |a: f32, b: f32, c: f32| a + (b - a) * u + (c - a) * v;
+        Self {
+            at: sum(self.at, second.at, third.at),
+            canopy: one(self.canopy, second.canopy, third.canopy),
+            share: one(self.share, second.share, third.share),
+            colour: self.colour + (second.colour - self.colour) * u + (third.colour - self.colour) * v,
+            normal: sum(self.normal, second.normal, third.normal),
+        }
+    }
+}
+
+/// The terrain at `row` x `row` points `step` metres apart from `origin`; `sample` gives the
+/// surface height, the canopy's share of the colour, the ground under it and how far the point is
+/// moved sideways.
+fn ground_points(dem: &Dem, origin: Vec2, step: Vec2, row: usize, sample: &dyn Fn(f32, f32) -> Surface) -> Vec<Ground> {
     // Heights with a one-sample border, for normals
     let border = row + 2;
     let mut heights = vec![[0.0f32; 5]; border * border];
@@ -1957,13 +2076,11 @@ fn grid_mesh(
             heights[j * border + i] = sample(p.x, p.y);
         }
     }
-    let at = |i: usize, j: usize| heights[(j + 1) * border + (i + 1)];
-    let (mut positions, mut normals, mut colours, mut uvs, mut canopies) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut points = Vec::with_capacity(row * row);
     for j in 0..row {
         for i in 0..row {
             let p = origin + Vec2::new(i as f32, j as f32) * step;
-            let [y, canopy, ground, shift_x, shift_z] = at(i, j);
+            let [y, canopy, ground, shift_x, shift_z] = heights[(j + 1) * border + (i + 1)];
             // How far the canopy stands above the ground, for the shader to sink it near by,
             // and how much of the ground is beach sand, for the shader's sand detail
             // (mud as a negative share: sand and mud never meet)
@@ -1973,18 +2090,17 @@ fn grid_mesh(
             let sand = floor.map_or_else(|| dem.sand(p.x, p.y), |f| f.1);
             let mud = dem.mud(p.x, p.y);
             let share = if mud > sand { -mud } else { sand };
-            canopies.push([y - ground, share + mark]);
             // The normal from the points as they are drawn, moved sideways or not (see `flutes`)
+            // (of the ground: with the canopy drawn on it, whose bumps are for far away, the
+            // floor of the forest was lit as a field of domes, and their steep sides were rock)
             let point = |ii: usize, jj: usize| {
                 let s = heights[jj * border + ii];
-                Vec3::new((ii as f32 - 1.0) * step.x + s[3], s[0], (jj as f32 - 1.0) * step.y + s[4])
+                Vec3::new((ii as f32 - 1.0) * step.x + s[3], s[2], (jj as f32 - 1.0) * step.y + s[4])
             };
             let east = point(i + 2, j + 1) - point(i, j + 1);
             let south = point(i + 1, j + 2) - point(i + 1, j);
             let normal = south.cross(east).normalize_or(Vec3::Y);
             let normal = if normal.y < 0.0 { -normal } else { normal };
-            positions.push([p.x + shift_x, y, p.y + shift_z]);
-            normals.push(normal.to_array());
             let mut c = floor.map_or_else(|| dem.colour(p.x, p.y, normal), |f| f.0);
             // Canopy: crowns lit on top, gaps dark, as much as there is forest (`canopy` is cover
             // times the crowns' bumps: at the forest's edge, where cover thins out and light
@@ -2008,19 +2124,46 @@ fn grid_mesh(
             }
             // Alpha (unused by the opaque material): height above the water a fan of sediment
             // runs into, over 1.5 m, for the shader's wet line
-            let mut colour = Color::srgb(c.x, c.y, c.z).to_linear().to_f32_array();
+            let mut colour = Vec4::from_array(Color::srgb(c.x, c.y, c.z).to_linear().to_f32_array());
             if share < 0.0 {
                 if let (_, Some((fan, _))) = dem.rivers.fan_at(p) {
-                    colour[3] = ((ground - fan.level) / 1.5).clamp(0.0, 1.0);
+                    colour.w = ((ground - fan.level) / 1.5).clamp(0.0, 1.0);
                 }
             }
             // (on sand: how hard the sea breaks on this shore, for the shader's shore break)
             if share > 0.0 {
-                colour[3] = dem.surf(p.x, p.y);
+                colour.w = dem.surf(p.x, p.y);
             }
-            colours.push(colour);
-            uvs.push([p.x / 32.0, p.y / 32.0]);
+            points.push(Ground { at: Vec3::new(p.x + shift_x, y, p.y + shift_z), canopy: y - ground, share, colour, normal });
         }
+    }
+    points
+}
+
+/// Two numbers from 0 to 1 in one, 12 bits each, which an `f32` holds exactly: what something is
+/// at a mesh's level of detail, and at the next (`here` and `next` in `trade_wind_ground.wesl`).
+fn pair(here: f32, next: f32) -> f32 {
+    let fixed = |v: f32| (v.clamp(0.0, 1.0) * 4095.0).round();
+    fixed(here) + fixed(next) * 4096.0
+}
+
+/// A terrain mesh of `quads` x `quads` from its points and what the next level of detail has at
+/// each of them, for the vertex shader to go over into it with distance: no level is ever
+/// exchanged for another that looks different. (`patch`: the fine patch around the camera)
+fn grid_mesh(here: &[Ground], next: &[Ground], quads: usize, step: Vec2, patch: bool) -> Mesh {
+    let row = quads + 1;
+    let (mut positions, mut normals, mut colours, mut uvs, mut covers) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (a, b) in here.iter().zip(next) {
+        positions.push(a.at.to_array());
+        normals.push(a.normal.to_array());
+        colours.push([0, 1, 2, 3].map(|k| pair((a.colour[k] * 0.5).max(0.0).sqrt(), (b.colour[k] * 0.5).max(0.0).sqrt())));
+        // (sideways 32 m each way at most: `flutes`)
+        let aside = (b.at - a.at) / 64.0 + 0.5;
+        uvs.push([b.at.y - a.at.y, pair(aside.x, aside.z)]);
+        // (below 0: the patch)
+        let canopy = pair(a.canopy / 32.0, b.canopy / 32.0) + 1.0;
+        covers.push([if patch { -canopy } else { canopy }, pair(a.share * 0.5 + 0.5, b.share * 0.5 + 0.5)]);
     }
     let mut indices = Vec::with_capacity(quads * quads * 6 + quads * 24);
     for j in 0..quads {
@@ -2046,7 +2189,7 @@ fn grid_mesh(
             normals.push(normals[v]);
             colours.push(colours[v]);
             uvs.push(uvs[v]);
-            canopies.push(canopies[v]);
+            covers.push(covers[v]);
         }
         for k in 0..edge.len() - 1 {
             let (top_a, top_b) = (edge[k] as u32, edge[k + 1] as u32);
@@ -2060,7 +2203,7 @@ fn grid_mesh(
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, canopies)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, covers)
         .with_inserted_indices(Indices::U32(indices))
 }
 
@@ -2369,7 +2512,13 @@ struct Patch {
     /// North-west corner of the patch shown, if any.
     shown: Option<Vec2>,
     pending: Option<(Vec2, Task<Mesh>)>,
+    /// Where the camera was last, and how far it goes a frame.
+    eye: Vec2,
+    pace: Vec2,
 }
+
+/// How far from the patch's centre the camera may get before it is laid out again, in metres.
+const PATCH_STRAY: f32 = 36.0;
 
 struct Chunk {
     cx: usize,
@@ -3458,6 +3607,7 @@ pub fn spawn(
                 ChildOf(root),
                 Mesh3d(chunk_meshes[coarsest].clone().unwrap()),
                 MeshMaterial3d(material.clone()),
+                level_tag(coarsest, centre.y),
                 NotShadowCaster,
             ))
             .id();
@@ -3528,17 +3678,19 @@ if fft_ocean() {
     );
     let patch = Patch {
         entity: commands
-            .spawn((ChildOf(root), MeshMaterial3d(material.clone()), NotShadowCaster, Visibility::Hidden))
+            .spawn((ChildOf(root), MeshMaterial3d(material.clone()), MeshTag::new(PATCH_UNTIL), NotShadowCaster, Visibility::Hidden))
             .id(),
         shown: None,
         pending: None,
+        eye: Vec2::ZERO,
+        pace: Vec2::ZERO,
     };
     commands.insert_resource(Island { dem, chunks, material, patch });
 }
 
-/// Keeps the fine patch around the camera: rebuilt in the background once the camera has
-/// moved a fifth of its side from its centre, hidden from high up (where a metre is far below
-/// a pixel), and the chunks told where to bury themselves under it.
+/// Keeps the fine patch around the camera: rebuilt in the background once the camera has moved
+/// [`PATCH_STRAY`] from its centre, hidden from high up (where it is the chunks' surface all over:
+/// [`PATCH_UNTIL`]), and the chunks told where to bury themselves under it.
 fn update_patch(
     commands: &mut Commands,
     island: &mut Island,
@@ -3582,8 +3734,8 @@ fn update_patch(
             .entity(island.patch.entity)
             .insert((Mesh3d(meshes.add(mesh)), Visibility::Visible));
         island.patch.shown = Some(origin);
-        // The chunks bury what lies inside the band where the patch is its own surface
-        let inner = PATCH_BLEND * 0.5;
+        // The chunks bury what lies inside the patch's border
+        let inner = PATCH_BORDER;
         set_rect(
             materials,
             &island.material,
@@ -3592,21 +3744,25 @@ fn update_patch(
     }
     // (again every frame: the render origin may have moved)
     if let Some(origin) = island.patch.shown {
-        let inner = PATCH_BLEND * 0.5;
+        let inner = PATCH_BORDER;
         set_rect(
             materials,
             &island.material,
             Vec4::new(origin.x + inner, origin.y + inner, origin.x + PATCH_SIZE - inner, origin.y + PATCH_SIZE - inner),
         );
     }
+    // (laid out round where the camera will be when it is ready: it goes on meanwhile)
+    let gone = eye.xz() - island.patch.eye;
+    island.patch.eye = eye.xz();
+    if gone.length() < 10.0 {
+        island.patch.pace = island.patch.pace.lerp(gone, 0.1);
+    }
+    let ahead = eye.xz() + (island.patch.pace * 30.0).clamp_length_max(40.0);
     let centre = |origin: Vec2| origin + Vec2::splat(PATCH_SIZE * 0.5);
-    let far = island
-        .patch
-        .shown
-        .is_none_or(|origin| centre(origin).distance(eye.xz()) > PATCH_SIZE * 0.2);
+    let far = island.patch.shown.is_none_or(|origin| centre(origin).distance(ahead) > PATCH_STRAY);
     if far && island.patch.pending.is_none() {
         // Snapped, so small moves back and forth reuse the same patch
-        let origin = ((eye.xz() - Vec2::splat(PATCH_SIZE * 0.5)) / 16.0).round() * 16.0;
+        let origin = ((ahead - Vec2::splat(PATCH_SIZE * 0.5)) / 8.0).round() * 8.0;
         let dem = dem.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move { patch_mesh(&dem, origin) });
         island.patch.pending = Some((origin, task));
@@ -3799,19 +3955,27 @@ pub fn stream_terrain(
             in_flight -= 1;
             chunk.meshes[lod] = Some(meshes.add(mesh));
         }
-        // Start the wanted level if it is missing
-        if chunk.meshes[wanted].is_none() && !chunk.pending.contains_key(&wanted) && in_flight < 6 {
-            let dem = dem.clone();
-            let (cx, cz) = (chunk.cx, chunk.cz);
-            chunk
-                .pending
-                .insert(wanted, pool.spawn(async move { chunk_mesh(&dem, cx, cz, wanted) }));
-            in_flight += 1;
+        // Start the wanted level if it is missing, and the one wanted a little nearer: it is the
+        // same as this one where it takes over, and no longer some way on
+        for lod in [wanted, wanted_lod(distance * 0.86)] {
+            if chunk.meshes[lod].is_none() && !chunk.pending.contains_key(&lod) && in_flight < 6 {
+                let dem = dem.clone();
+                let (cx, cz) = (chunk.cx, chunk.cz);
+                chunk
+                    .pending
+                    .insert(lod, pool.spawn(async move { chunk_mesh(&dem, cx, cz, lod) }));
+                in_flight += 1;
+            }
         }
-        // Show the finest ready level not finer than wanted
-        let best = (wanted..LOD_QUADS.len())
-            .find(|&lod| chunk.meshes[lod].is_some())
-            .unwrap_or(LOD_QUADS.len() - 1);
+        // Show the finest ready level not finer than wanted, or the finer one shown until it is
+        // (it has become the next one by this distance)
+        let best = if chunk.meshes[wanted].is_none() && chunk.shown < wanted {
+            chunk.shown
+        } else {
+            (wanted..LOD_QUADS.len())
+                .find(|&lod| chunk.meshes[lod].is_some())
+                .unwrap_or(LOD_QUADS.len() - 1)
+        };
         if best != chunk.shown {
             if stream_log() {
                 info!("STREAM_LOG: chunk {k} level {} to {best}, {distance:.0} m away", chunk.shown);
@@ -3819,6 +3983,7 @@ pub fn stream_terrain(
             if let Ok(mut mesh) = shown.get_mut(chunk.entity) {
                 mesh.0 = chunk.meshes[best].clone().unwrap();
             }
+            commands.entity(chunk.entity).insert(level_tag(best, chunk.centre.y));
             // Only near terrain casts shadows: a cascade full of distant mountains costs
             // more than the whole forest, and the far slopes are shaded by their normals
             if best <= SHADOW_LOD && SHADOW_LOD_ENABLED {

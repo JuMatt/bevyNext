@@ -192,6 +192,7 @@ const fn lod(camera: f32, shadow_texels: f32, shadow_camera: f32) -> MeshletLodS
         camera_pixel_error: camera,
         shadow_pixel_error: shadow_texels,
         shadow_camera_pixel_error: shadow_camera,
+        shadow_camera_cascades: usize::MAX,
         shadow_caster_distance: 0.0,
     }
 }
@@ -3244,6 +3245,8 @@ fn run_sweep(
                 let elevation = if config.sun_pitch.is_nan() { 0.7 } else { config.sun_pitch.to_radians().abs().max(0.03) };
                 let reach = (30.0 / elevation.tan()).min(600.0);
                 lod_settings.shadow_caster_distance = env_or("SHADOW_CASTERS", reach);
+                // (the far cascades are kept for hundreds of frames: `HeldShadowCascades`)
+                lod_settings.shadow_camera_cascades = env_or("SHADOW_CAMERA_CASCADES", 2);
             }
 
             for mut light in &mut lights {

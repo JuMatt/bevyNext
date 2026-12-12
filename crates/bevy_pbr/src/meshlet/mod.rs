@@ -312,6 +312,13 @@ pub struct MeshletLodSettings {
     /// caster they cover, which is by far the largest cost of shadows on dense geometry.
     /// Zero disables this and leaves [`Self::shadow_pixel_error`] alone in charge.
     pub shadow_camera_pixel_error: f32,
+    /// How many of a directional light's cascades [`Self::shadow_camera_pixel_error`] counts for,
+    /// from the nearest. A cascade kept from frame to frame
+    /// ([`HeldShadowCascades`](bevy_light::HeldShadowCascades)) has to come out the same whenever
+    /// it is drawn again, wherever the camera has got to: judged by its own texels alone it does,
+    /// and instances come in with distance ([`MeshletFade`]) all at once, where they are some two
+    /// texels wide.
+    pub shadow_camera_cascades: usize,
     /// Cells further from the camera than a shadow map reaches, and this much more, cast no
     /// shadows in it, in world units.
     ///
@@ -330,6 +337,7 @@ impl Default for MeshletLodSettings {
             camera_pixel_error: 1.0,
             shadow_pixel_error: 1.0,
             shadow_camera_pixel_error: 0.0,
+            shadow_camera_cascades: usize::MAX,
             shadow_caster_distance: 0.0,
         }
     }

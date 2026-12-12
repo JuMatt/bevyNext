@@ -195,6 +195,11 @@ pub struct Cascade {
     pub stale: bool,
     /// Frames since its shadow map was rendered, if it is held ([`HeldShadowCascades`]).
     pub age: u32,
+    /// It lies around the camera, not in front of it ([`HeldShadowCascades`]): its far bound is a
+    /// distance, not a depth. (By depth, what stood at the sides of a wide view was further from
+    /// the camera than a map laid out some way back still reached, and its shadows came in all at
+    /// once when it was laid out again)
+    pub around: bool,
 }
 
 /// Makes the far shadow cascades of a [`DirectionalLight`] cover a square around the camera,
@@ -419,6 +424,7 @@ fn calculate_cascade(
         texel_size: cascade_texel_size,
         stale: false,
         age: 0,
+        around: false,
     }
 }
 
@@ -464,5 +470,6 @@ fn held_cascade(
         texel_size,
         stale: false,
         age: 0,
+        around: true,
     }
 }

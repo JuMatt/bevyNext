@@ -277,6 +277,8 @@ pub struct MetalFxImages {
     pub shown: Option<Handle<Image>>,
     pub input_size: UVec2,
     pub output_size: UVec2,
+    /// The temporal scaler's, and never the spatial one's.
+    pub temporal: bool,
 }
 
 /// Shows the upscaled picture, sharpened at its own resolution (`trade_wind_present.wesl`;
@@ -389,6 +391,7 @@ pub fn setup(
         shown: shown.clone(),
         input_size,
         output_size,
+        temporal,
     });
     let mut display = commands.spawn((
         Camera2d,
@@ -426,8 +429,12 @@ pub fn setup(
         Presented,
     ));
     info!(
-        "MetalFX spatial upscaling: {}x{} to {}x{}.",
-        input_size.x, input_size.y, output_size.x, output_size.y
+        "MetalFX {} upscaling: {}x{} to {}x{}.",
+        if temporal { "temporal" } else { "spatial" },
+        input_size.x,
+        input_size.y,
+        output_size.x,
+        output_size.y
     );
     RenderTarget::Image(input.into())
 }
@@ -590,7 +597,12 @@ fn upscale(
     let sizes = (images.input_size, images.output_size);
     // What the temporal scaler needs besides the colour, all of this frame's size
     let camera = cameras.iter().next();
-    let temporal = camera.is_some();
+    let temporal = images.temporal;
+    // (a frame whose motion or depth is not there yet is left as the last one was: it used to go
+    // through the spatial scaler)
+    if temporal && camera.is_none() {
+        return;
+    }
     if let Some((motion, depth, _, _)) = camera {
         let fits = |t: &Texture| UVec2::new(t.width(), t.height()) == sizes.0;
         if !fits(&motion.0.texture) || !fits(&depth.attachment.texture.texture) || !fits(&input.texture) {
@@ -605,6 +617,9 @@ fn upscale(
             return;
         };
         let create = if temporal { new_temporal_scaler } else { new_scaler };
+        if !temporal {
+            info!("MetalFX: a spatial scaler, {} to {}.", sizes.0, sizes.1);
+        }
         match create(object(&**hal_device.raw_device()), sizes.0, sizes.1) {
             Ok(created) => *scaler = Some(Scaler { scaler: created, sizes, temporal, eye: None }),
             Err(why) => {

@@ -3520,7 +3520,9 @@ fn wind_shown(
                 let middle = origin.render(Vec3::new(snap.x, here.y, snap.y));
                 m.lift_grid = Vec4::new(middle.x, b.translation.y, middle.z, cell);
             }
-            m.more = Vec4::new(sea, swell.speed, if blind { 0.0 } else { 0.022 }, if lift_on { 1.0 } else if mist_on { 0.5 } else { 0.0 });
+            // (the streaks, faint unasked, are the story's, which they point the way of: in free flight
+            // they were scratches on the picture)
+            m.more = Vec4::new(sea, swell.speed, if blind || !journey { 0.0 } else { 0.022 }, if lift_on { 1.0 } else if mist_on { 0.5 } else { 0.0 });
         }
     }
 }

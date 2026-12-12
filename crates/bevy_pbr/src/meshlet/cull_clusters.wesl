@@ -79,8 +79,14 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
             share = foliage_share(tolerated, between) * f32(1u << (fade - MESHLET_FADE_PIECES));
         }
     }
+    // (an orthographic view without a camera to judge by is a shadow map that is kept: what is in
+    // it may not hang on where the camera is)
+    let orthographic_view = view.clip_from_view[3][3] == 1.0;
     let eye = select(view.world_position, lod_camera.xyz, lod_camera.w > 0.0);
-    let here = instance_share(instance_id, distance(affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[3].xyz, eye));
+    var here = 1.0;
+    if !orthographic_view || lod_camera.w > 0.0 {
+        here = instance_share(instance_id, distance(affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[3].xyz, eye));
+    }
     if here < 1.0 {
         share *= here;
         fade = max(fade, MESHLET_FADE_PIXELS);
@@ -89,13 +95,20 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     if fade == MESHLET_FADE_PIXELS {
         // (a shadow map has no frames to average a pattern over: there whole clusters come in, one
         // after the other)
-        if view.clip_from_view[3][3] == 1.0 {
+        if orthographic_view {
             if share < 1.0 && fract(sin(f32(instanced_offset.offset % 4093u) * 12.9898 + f32(instance_id % 4093u) * 78.233) * 43758.5453) >= share { return; }
             share = 1.0;
         }
         if share > 0.997 {
             fade = MESHLET_FADE_NONE;
         }
+    }
+    // A caster drawn with some error is that much further from the light in a shadow map: its
+    // surface, as far over the true one as that, would lie in its own shade, another part of it
+    // at each level of detail
+    if orthographic_view && fade == MESHLET_FADE_NONE {
+        let world_scale = length(affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[1].xyz);
+        share = saturate(error * world_scale * 0.5);
     }
 
     // If we pass, try occlusion culling

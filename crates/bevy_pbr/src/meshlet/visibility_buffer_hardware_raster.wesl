@@ -16,6 +16,7 @@ import package::{
         get_meshlet_vertex_id,
         get_meshlet_vertex_position,
         meshlet_wind_offset,
+        MESHLET_FADE_NONE,
         MESHLET_FADE_PIXELS,
         MESHLET_FADE_PIECES,
         raster_instance,
@@ -77,7 +78,11 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
     let still_position = mesh_position_local_to_world(world_from_local, vec4(vertex_position, 1.0)).xyz;
     let world_position = still_position
         + meshlet_wind_offset(instance_uniform, still_position, raster_immediates.wind_time);
-    let clip_position = view.clip_from_world * vec4(world_position, 1.0);
+    var clip_position = view.clip_from_world * vec4(world_position, 1.0);
+    // (in a shadow map: as far from the light as its error, as in the software rasterizer)
+    if fade == MESHLET_FADE_NONE && view.clip_from_view[3][3] == 1.0 {
+        clip_position.z -= share * 2.0 * view.clip_from_view[2][2];
+    }
 
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     return VertexOutput(

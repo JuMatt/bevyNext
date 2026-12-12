@@ -123,9 +123,14 @@ fn cull_instance_chunks(
 
     // Not there yet at this distance (`MeshletFade`; a shadow view's camera is not known here: its
     // clusters are judged one by one)
+    let world_from_local = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local);
     if view.clip_from_view[3][3] != 1.0 {
-        let at = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[3].xyz;
-        if instance_share(instance_id, distance(at, view.world_position)) <= 0.0 { return; }
+        if instance_share(instance_id, distance(world_from_local[3].xyz, view.world_position)) <= 0.0 { return; }
+    } else if meshlet_instance_uniforms[instance_id].first_vertex_index != 0u {
+        // Plants that come in with distance are left out of a shadow map that has them some two
+        // texels wide or less: there only where the camera has been near, and not to be seen
+        let half_side = max(aabb.half_extent.x * length(world_from_local[0]), aabb.half_extent.z * length(world_from_local[2]));
+        if half_side * view.clip_from_view[0][0] * view.viewport.z * 0.5 < 1.1 { return; }
     }
 
     // If this instance was occluded, push it to the second pass to check against this frame's HZB

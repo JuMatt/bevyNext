@@ -132,10 +132,17 @@ fn fetch_spot_shadow(
 }
 
 fn get_cascade_index(light_id: u32, view_z: f32) -> u32 {
+    return get_cascade_index_at(light_id, view_z, -view_z);
+}
+
+/// The first cascade that reaches a point `view_z` deep in the view and `range` from the camera
+/// (a far bound below 0 is of a cascade that lies around the camera: `Cascade::around`).
+fn get_cascade_index_at(light_id: u32, view_z: f32, range: f32) -> u32 {
     let light = &view_bindings::lights.directional_lights[light_id];
 
     for (var i: u32 = 0u; i < (*light).num_cascades; i = i + 1u) {
-        if (-view_z < (*light).cascades[i].far_bound) {
+        let bound = (*light).cascades[i].far_bound;
+        if (select(-view_z, range, bound < 0.0) < abs(bound)) {
             return i;
         }
     }
@@ -227,7 +234,8 @@ fn fetch_directional_shadow(
     frag_coord_xy: vec2<f32>,
 ) -> f32 {
     let light = &view_bindings::lights.directional_lights[light_id];
-    let cascade_index = get_cascade_index(light_id, view_z);
+    let range = distance(frag_position.xyz, view_bindings::view.world_position);
+    let cascade_index = get_cascade_index_at(light_id, view_z, range);
 
     if (cascade_index >= (*light).num_cascades) {
         return 1.0;
@@ -243,10 +251,12 @@ fn fetch_directional_shadow(
 
     // Blend with the next cascade, if there is one.
     let next_cascade_index = cascade_index + 1u;
+    let bound = (*light).cascades[cascade_index].far_bound;
+    let this_far_bound = abs(bound);
+    let reached = select(-view_z, range, bound < 0.0);
+    let next_near_bound = (1.0 - (*light).cascades_overlap_proportion) * this_far_bound;
     if (next_cascade_index < (*light).num_cascades) {
-        let this_far_bound = (*light).cascades[cascade_index].far_bound;
-        let next_near_bound = (1.0 - (*light).cascades_overlap_proportion) * this_far_bound;
-        if (-view_z >= next_near_bound) {
+        if (reached >= next_near_bound) {
             let next_shadow = sample_directional_cascade(
                 light_id,
                 next_cascade_index,
@@ -254,8 +264,11 @@ fn fetch_directional_shadow(
                 surface_normal,
                 frag_coord_xy,
             );
-            shadow = mix(shadow, next_shadow, (-view_z - next_near_bound) / (this_far_bound - next_near_bound));
+            shadow = mix(shadow, next_shadow, (reached - next_near_bound) / (this_far_bound - next_near_bound));
         }
+    } else if (bound < 0.0) {
+        // The last one's shadows thin out instead of ending
+        shadow = mix(shadow, 1.0, smoothstep(next_near_bound, this_far_bound, reached));
     }
     return shadow;
 }

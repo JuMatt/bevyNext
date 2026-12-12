@@ -18,6 +18,7 @@ import package::{
         get_meshlet_vertex_id,
         get_meshlet_vertex_position,
         meshlet_wind_offset,
+        MESHLET_FADE_NONE,
         MESHLET_FADE_PIXELS,
         MESHLET_FADE_PIECES,
         raster_instance,
@@ -65,6 +66,11 @@ fn rasterize_cluster(
     let fade = raster_fade(cluster);
     let share = raster_share(cluster);
     let pieces = get_meshlet_triangle_count(&meshlet) / 2u;
+    // (in a shadow map: how far from the light the cluster is put for its error, 2 m at most)
+    var caster_offset = 0.0;
+    if fade == MESHLET_FADE_NONE && view.clip_from_view[3][3] == 1.0 {
+        caster_offset = share * 2.0 * view.clip_from_view[2][2];
+    }
 
     let instance_uniform = meshlet_instance_uniforms[raster_instance(cluster)];
     let world_from_local = affine3_to_square(instance_uniform.world_from_local);
@@ -91,7 +97,7 @@ fn rasterize_cluster(
             let viewport_position_xy = ndc_to_uv(ndc_position.xy) * view.viewport.zw;
 
             // Write vertex to workgroup shared memory
-            viewport_vertices[vertex_id] = vec3(viewport_position_xy, ndc_position.z);
+            viewport_vertices[vertex_id] = vec3(viewport_position_xy, ndc_position.z - caster_offset);
         }
     }
     workgroupBarrier();

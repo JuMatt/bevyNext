@@ -1,7 +1,7 @@
 use super::{
     instance_manager::InstanceManager, meshlet_mesh_manager::MeshletMeshManager, MeshletLodSettings,
 };
-use crate::ShadowView;
+use crate::{LightEntity, ShadowView};
 use bevy_camera::{visibility::RenderLayers, Camera3d};
 use bevy_core_pipeline::{
     mip_generation::experimental::depth::{self, ViewDepthPyramid},
@@ -626,6 +626,7 @@ pub fn prepare_meshlet_per_frame_resources(
         &ExtractedView,
         Option<&RenderLayers>,
         AnyOf<(&Camera3d, &ShadowView)>,
+        Option<&LightEntity>,
     )>,
     mut texture_cache: ResMut<TextureCache>,
     render_queue: Res<RenderQueue>,
@@ -703,11 +704,11 @@ pub fn prepare_meshlet_per_frame_resources(
     // Where the camera is, for the shadow views' caster distance
     let camera_position = views
         .iter()
-        .find(|(_, _, _, (camera, _))| camera.is_some())
+        .find(|(_, _, _, (camera, _), _)| camera.is_some())
         .map(|(_, view, ..)| view.world_from_view.translation());
     let caster_distance = lod_settings.shadow_caster_distance;
 
-    for (view_entity, view, render_layers, (_, shadow_view)) in &views {
+    for (view_entity, view, render_layers, (_, shadow_view), light) in &views {
         let not_shadow_view = shadow_view.is_none();
 
         let cell_visibility = resource_manager
@@ -1003,10 +1004,14 @@ pub fn prepare_meshlet_per_frame_resources(
                 lod_settings.shadow_pixel_error
             }
             .max(0.01),
-            lod_camera_pixel_error: if not_shadow_view {
-                0.0
-            } else {
-                lod_settings.shadow_camera_pixel_error.max(0.0)
+            lod_camera_pixel_error: match light {
+                _ if not_shadow_view => 0.0,
+                Some(LightEntity::Directional { cascade_index, .. })
+                    if *cascade_index >= lod_settings.shadow_camera_cascades =>
+                {
+                    0.0
+                }
+                _ => lod_settings.shadow_camera_pixel_error.max(0.0),
             },
             not_shadow_view,
         });

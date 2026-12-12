@@ -1951,7 +1951,8 @@ pub fn prepare_lights(
                     GpuDirectionalCascade {
                         clip_from_world: cascade.clip_from_world,
                         texel_size: cascade.texel_size,
-                        far_bound: *bound,
+                        // (below 0: a distance from the camera, not a depth: `Cascade::around`)
+                        far_bound: if cascade.around { -*bound } else { *bound },
                     };
 
                 let depth_texture_view =
