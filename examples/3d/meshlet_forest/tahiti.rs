@@ -1817,9 +1817,9 @@ type Surface = [f32; 5];
 /// island). So the mesh's points are pushed out and in along the fall line's horizontal, by
 /// the same ribbing the gullies use, at two sizes.
 ///
-/// Only where nothing is planted (the trees stand on the height field), and fading to nothing
-/// at a chunk's edges, where neighbours at other levels of detail must meet.
-fn flutes(dem: &Dem, x: f32, z: f32, spacing: f32) -> Vec2 {
+/// What is planted there moves with it (`planting.rs`). Fading to nothing at a chunk's edges, where
+/// neighbours at other levels of detail must meet.
+pub fn flutes(dem: &Dem, x: f32, z: f32, spacing: f32) -> Vec2 {
     // (`FLUTES=0` turns them off)
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| super::env_or("FLUTES", 1u8) != 0) {
@@ -1842,6 +1842,13 @@ fn flutes(dem: &Dem, x: f32, z: f32, spacing: f32) -> Vec2 {
         return Vec2::ZERO;
     }
     let out = dem.downhill(x, z);
+    // (not where the ground falls the other way close behind: the two sides of a thin crest were
+    // carved through each other, and stood as spikes beside it)
+    let behind = Vec2::new(x, z) - out * 26.0;
+    let weight = weight * smooth(0.1, 0.7, dem.downhill(behind.x, behind.y).dot(out));
+    if weight <= 0.0 {
+        return Vec2::ZERO;
+    }
     let ribs = (gully(x, z, out, 90.0, 51) + 0.45) * 12.0 * keep(90.0) + (gully(x, z, out, 34.0, 67) + 0.45) * 5.0 * keep(34.0);
     out * ribs * weight
 }

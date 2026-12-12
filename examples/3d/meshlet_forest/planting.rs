@@ -11,7 +11,7 @@
 //! block, so a block comes out the same whichever is planted first, and its large trees the same
 //! whether or not the small plants are wanted too.
 
-use super::tahiti::{BlockTrees, Dem, DrawnGround, Sort, TreeKind, BLOCK, BLOCK_CELLS, TREE_CELL, dry_foot, fbm, palm_density};
+use super::tahiti::{BlockTrees, Dem, DrawnGround, Sort, TreeKind, BLOCK, BLOCK_CELLS, TREE_CELL, dry_foot, fbm, flutes, palm_density};
 use bevy::{pbr::experimental::meshlet::MeshletCell, prelude::*};
 
 /// The ground is sampled this many metres apart, and what grows there every other sample.
@@ -337,10 +337,20 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
         };
         // (and as deep as the ground is drawn from afar, where that cuts a crest off: a tree by some
         // of its trunk at most, what is low by a hand or two)
+        // (on a wall deeper: that is hardly further into it)
         let ground = dem.ground(p.x, p.y);
-        let sink = if low { 0.12 } else { 0.3 } + (ground - drawn.lowest(p)).clamp(0.0, if low { 0.5 } else { 5.0 * plant.scale });
+        let wall = smooth(1.2, 2.6, lay.place(p).slope);
+        let deepest = if low { 0.5 + 6.0 * wall } else { (5.0 + 7.0 * wall) * plant.scale };
+        // (nothing on a blade of rock too thin to be drawn at all from afar)
+        let missing = ground - drawn.lowest(p);
+        if missing > deepest + 1.5 {
+            continue;
+        }
+        let sink = if low { 0.12 } else { 0.3 } + missing.clamp(0.0, deepest);
+        // (a wall's ribs and chutes are carved sideways, and what grows on it goes with them)
+        let aside = if wall > 0.0 { flutes(dem, p.x, p.y, 7.5) } else { Vec2::ZERO };
         out[(cell.y * BLOCK_CELLS + cell.x) as usize][plant.kind].push(
-            Transform::from_xyz(p.x, ground - sink, p.y)
+            Transform::from_xyz(p.x + aside.x, ground - sink, p.y + aside.y)
                 .with_rotation(Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(turn))
                 .with_scale(Vec3::splat(plant.scale)),
         );
