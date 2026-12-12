@@ -29,7 +29,7 @@ use bevy::{
     tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
 };
 use std::{path::PathBuf, sync::Arc};
-use super::origin::{Anchor, MapOrigin, STEP};
+use super::origin::MapOrigin;
 
 #[path = "rivers.rs"]
 pub mod rivers;
@@ -3329,7 +3329,7 @@ pub fn spawn(
     river_materials: &mut Assets<RiverMaterial>,
     origin: &mut MapOrigin,
 ) {
-    origin.anchors = anchors(&dem);
+    origin.ready = true;
     let root = origin.root;
     // (`RIVERS=0` leaves them out, to tell their pixels from others)
     if super::env_or("RIVERS", 1u8) != 0 {
@@ -3601,63 +3601,6 @@ fn update_patch(
         let task = AsyncComputeTaskPool::get().spawn(async move { patch_mesh(&dem, origin) });
         island.patch.pending = Some((origin, task));
     }
-}
-
-/// One anchor per island for the moving origin (`origin.rs`): the land in blocks of about
-/// 4 km, each under a disc, joined into islands where discs come within 2.5 km of each other
-/// (an atoll's islets are one island; Tahiti and Moorea, 13 km apart, are two). Tahiti's anchor is zero; the others are the multiple of `STEP` nearest their middle.
-fn anchors(dem: &Dem) -> Vec<Anchor> {
-    let block = 128usize;
-    let (bw, bh) = (dem.width.div_ceil(block), dem.height.div_ceil(block));
-    // Per block: the land cells' mean position and the disc that covers them
-    let mut discs: Vec<Option<(Vec2, f32)>> = vec![None; bw * bh];
-    for bj in 0..bh {
-        for bi in 0..bw {
-            let mut cells = Vec::new();
-            for j in (bj * block..((bj + 1) * block).min(dem.height)).step_by(4) {
-                for i in (bi * block..((bi + 1) * block).min(dem.width)).step_by(4) {
-                    if dem.data[j * dem.width + i] > 0.5 {
-                        cells.push(Vec2::new((i as f32 + 0.5) * dem.east, (j as f32 + 0.5) * dem.south) + dem.corner);
-                    }
-                }
-            }
-            if !cells.is_empty() {
-                let centre = cells.iter().sum::<Vec2>() / cells.len() as f32;
-                let radius = cells.iter().map(|c| c.distance(centre)).fold(0.0, f32::max) + 200.0;
-                discs[bj * bw + bi] = Some((centre, radius));
-            }
-        }
-    }
-    let discs: Vec<(Vec2, f32)> = discs.into_iter().flatten().collect();
-    let mut island = vec![usize::MAX; discs.len()];
-    let mut anchors: Vec<Anchor> = Vec::new();
-    for start in 0..discs.len() {
-        if island[start] != usize::MAX {
-            continue;
-        }
-        let id = anchors.len();
-        let mut found = Vec::new();
-        let mut queue = vec![start];
-        island[start] = id;
-        while let Some(k) = queue.pop() {
-            found.push(discs[k]);
-            for n in 0..discs.len() {
-                if island[n] == usize::MAX && discs[n].0.distance(discs[k].0) - discs[n].1 - discs[k].1 < 2500.0 {
-                    island[n] = id;
-                    queue.push(n);
-                }
-            }
-        }
-        let middle = found.iter().map(|d| d.0).sum::<Vec2>() / found.len() as f32;
-        // Tahiti is the island the world's origin lies on
-        let home = found.iter().any(|&(c, r)| c.length() < r + 8000.0);
-        let offset = if home { Vec2::ZERO } else { (middle / STEP).round() * STEP };
-        anchors.push(Anchor { offset, discs: found });
-    }
-    for a in &anchors {
-        info!("Tahiti: island anchored at {} ({} blocks of land).", a.offset, a.discs.len());
-    }
-    anchors
 }
 
 /// Tells the materials where the render origin is, when it moved (see `origin.rs`).

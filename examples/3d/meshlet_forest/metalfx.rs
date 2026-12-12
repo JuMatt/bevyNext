@@ -150,7 +150,7 @@ fn prepare_motion(
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rg16Float,
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
                 view_formats: &[],
             },
         );
@@ -171,6 +171,7 @@ fn complete_motion(
     views: Res<ViewUniforms>,
     previous: Res<PreviousViewUniforms>,
     device: Res<RenderDevice>,
+    mut dump: Local<MotionDump>,
     mut ctx: RenderContext,
 ) {
     let (motion, depth, prepass, view_offset, previous_offset) = view.into_inner();
@@ -206,6 +207,64 @@ fn complete_motion(
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, &bind_group, &[view_offset.offset, previous_offset.offset]);
     pass.draw(0..3, 0..1);
+    drop(pass);
+    dump.take(&motion.0.texture, &device, ctx.command_encoder());
+}
+
+/// `MOTION_DUMP=path,frame`: the motion vectors of that frame and the three after it, written to
+/// `path.0` to `path.3`: the width and height (u32), then two half floats a pixel, in UV. To see
+/// what a moving thing really hands the scaler.
+#[derive(Default)]
+struct MotionDump {
+    frame: u32,
+    taken: Vec<(Buffer, UVec2, u32)>,
+}
+
+impl MotionDump {
+    fn take(&mut self, texture: &Texture, device: &RenderDevice, encoder: &mut CommandEncoder) {
+        static WANTED: std::sync::OnceLock<Option<(String, u32)>> = std::sync::OnceLock::new();
+        let wanted = WANTED.get_or_init(|| {
+            let text = std::env::var("MOTION_DUMP").ok()?;
+            let (path, frame) = text.rsplit_once(',')?;
+            Some((path.to_string(), frame.parse().ok()?))
+        });
+        let Some((path, first)) = wanted else { return };
+        self.frame += 1;
+        let size = UVec2::new(texture.width(), texture.height());
+        let stride = (size.x * 4).next_multiple_of(256);
+        if (*first..*first + 4).contains(&self.frame) {
+            let buffer = device.create_buffer(&BufferDescriptor {
+                label: Some("motion_dump"),
+                size: (stride * size.y) as u64,
+                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
+                },
+                Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
+            );
+            self.taken.push((buffer, size, stride));
+        } else if self.frame == *first + 12 {
+            for (k, (buffer, size, stride)) in self.taken.drain(..).enumerate() {
+                let slice = buffer.slice(..);
+                slice.map_async(MapMode::Read, |_| {});
+                let _ = device.poll(PollType::wait_indefinitely());
+                let Ok(data) = slice.get_mapped_range() else { continue };
+                let mut out = [size.x.to_le_bytes(), size.y.to_le_bytes()].concat();
+                for row in data.chunks(stride as usize) {
+                    out.extend_from_slice(&row[..(size.x * 4) as usize]);
+                }
+                if let Err(e) = std::fs::write(format!("{path}.{k}"), out) {
+                    error!("MOTION_DUMP: {e}");
+                }
+            }
+            info!("Motion vectors written to {path}.0 to .3.");
+        }
+    }
 }
 
 /// The images the scaler reads and writes, with their sizes.
@@ -541,11 +600,17 @@ fn upscale(
         }
     }
     let state = scaler.as_mut().unwrap();
-    // A jump of the camera (a chapter's start, the world's origin moved) leaves nothing to build on
+    // A jump of the camera (a chapter's start) leaves nothing to build on
+    // (the origin moving is not one: every frame's coordinates are its own, and the motion
+    // vectors take it into account)
     let reset = camera.is_some_and(|(_, _, _, view)| {
         let eye = view.world_from_view.translation();
         let before = state.eye.replace(eye);
-        before.is_none_or(|b| b.distance(eye) > 150.0)
+        before.is_none_or(|b| {
+            let d = eye - b;
+            let steps = (d / crate::origin::STEP).round() * crate::origin::STEP;
+            (d - steps.with_y(0.0)).length() > 150.0
+        })
     });
     let scaler = &state.scaler;
     // (the scaler wants the way back to the unjittered picture: the other pair smears. Found by

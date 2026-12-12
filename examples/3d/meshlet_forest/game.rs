@@ -2491,6 +2491,10 @@ fn animate_bird(
         return;
     };
     let dt = time.delta_secs();
+    // (`BIRD_STILL=1`: its limbs held, to tell what their motion does to the picture)
+    if time.elapsed_secs() > 8.0 && env_or("BIRD_STILL", 0u8) != 0 {
+        return;
+    }
     // About four beats a second flapping; a slow, shallow sway gliding
     // (a tropicbird's beats are steady and fairly shallow, about three a second)
     // (a landing's braking beats are quicker and deeper)

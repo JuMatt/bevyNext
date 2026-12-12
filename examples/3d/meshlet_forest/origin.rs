@@ -17,13 +17,15 @@
 //! - Shaders that look the map up by world position get the offset as a uniform; textures
 //!   and other fine patterns stay in render coordinates, which keeps them sharp.
 //!
-//! The offset is one of a few anchors, one per island (Tahiti's is zero, so on Tahiti render
-//! and map coordinates are the same numbers, as they always were). [`rebase`] switches to the
-//! anchor of the nearest island with a margin of 2 km, which puts the switch in the channel
-//! between two islands, kilometres from any land. A switch moves every transform by the
-//! same whole number of [`STEP`]s in one frame, before anything else runs: nothing on screen
-//! moves. `STEP` is a multiple of every period the sea's waves repeat over, so they do not
-//! jump either.
+//! The offset is the point of a grid of [`STEP`]s nearest the camera, with a margin, so that
+//! nothing near the eye is more than some 8 km from the origin, where a float steps by half a
+//! millimetre. (It was one anchor an island, and Tahiti is 60 km long: on its coasts the bird,
+//! a metre from the camera, was drawn to the nearest 2 mm, three pixels. Its wings' edges were
+//! torn and what it handed the temporal scaler as its motion was noise.) A switch moves every
+//! transform by the same whole number of steps in one frame, before anything else runs: nothing
+//! on screen moves. `STEP` is a multiple of every period the sea's waves repeat over, so they do
+//! not jump either, and patterns on the land are laid in map coordinates, or repeat in a whole
+//! part of it.
 
 use bevy::prelude::*;
 
@@ -31,19 +33,9 @@ use bevy::prelude::*;
 /// tiles (1024, 256, 48 and 9 m) and of twice its coarsest texel (512 m).
 pub const STEP: f32 = 9216.0;
 
-/// An island's anchor: the offset used near it, and discs (centre, radius, in map coordinates)
-/// that cover its land.
-pub struct Anchor {
-    pub offset: Vec2,
-    pub discs: Vec<(Vec2, f32)>,
-}
-
-impl Anchor {
-    /// Metres from `p` (map coordinates) to the island's discs, negative inside one.
-    fn margin(&self, p: Vec2) -> f32 {
-        self.discs.iter().map(|&(c, r)| c.distance(p) - r).fold(f32::INFINITY, f32::min)
-    }
-}
+/// How far the camera goes from the origin, along either axis, before the origin follows it: a
+/// little more than half a step, so that a bird flying along the middle does not move it twice.
+const REACH: f32 = STEP * 0.65;
 
 #[derive(Resource)]
 pub struct MapOrigin {
@@ -51,13 +43,14 @@ pub struct MapOrigin {
     pub offset: Vec2,
     /// Parent of everything fixed to the map.
     pub root: Entity,
-    pub anchors: Vec<Anchor>,
+    /// Whether there is a map to be anywhere on.
+    pub ready: bool,
 }
 
 impl FromWorld for MapOrigin {
     fn from_world(world: &mut World) -> Self {
         let root = world.spawn((Transform::IDENTITY, Visibility::Inherited, MapRoot)).id();
-        Self { offset: Vec2::ZERO, root, anchors: Vec::new() }
+        Self { offset: Vec2::ZERO, root, ready: false }
     }
 }
 
@@ -90,7 +83,7 @@ pub struct Unplaced;
 #[derive(Message, Clone, Copy)]
 pub struct OriginShifted(pub Vec2);
 
-/// Switches the origin to the nearest island's anchor (`ORIGIN=0`: never).
+/// Moves the origin after the camera (`ORIGIN=0`: never).
 ///
 /// Runs in `PostUpdate` before the transforms are propagated: this frame's systems have all
 /// run in the old coordinates, the frame is drawn in the new ones, and what Bevy keeps of the
@@ -104,40 +97,29 @@ pub fn rebase(
     mut frames: Local<u32>,
 ) {
     let enabled = *enabled.get_or_insert_with(|| !std::env::var("ORIGIN").is_ok_and(|v| v == "0"));
-    if !enabled || origin.anchors.is_empty() {
+    if !enabled || !origin.ready {
         return;
     }
     let Some(camera) = roots.iter().find(|(_, camera)| *camera).map(|(t, _)| t.translation) else {
         return;
     };
     let eye = (camera + origin.vec3()).xz();
-    let current = origin
-        .anchors
-        .iter()
-        .find(|a| a.offset == origin.offset)
-        .map_or(f32::INFINITY, |a| a.margin(eye));
-    let Some((best, margin)) = origin
-        .anchors
-        .iter()
-        .map(|a| (a.offset, a.margin(eye)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-    else {
-        return;
-    };
-    // `ORIGIN_FLIP=n` (a test): every n frames, to and fro between the nearest anchor and the
-    // one before, whatever the distances. With a still camera, no frame may differ from the last
+    // `ORIGIN_BESIDE=x,z` (a test): that many steps beside the nearest point. The same view from
+    // two origins may not differ. `ORIGIN_FLIP=n`: every n frames, to and fro between the two.
+    let beside = beside();
+    let nearest = (eye / STEP).round() * STEP;
     *frames += 1;
-    let flip: u32 = std::env::var("ORIGIN_FLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let flip: u32 = crate::env_or("ORIGIN_FLIP", 0);
     let best = if flip > 0 {
         if *frames % flip != 0 {
             return;
         }
-        let other = origin.anchors.iter().map(|a| a.offset).find(|&o| o != best).unwrap_or(best);
-        if origin.offset == best { other } else { best }
-    } else if best == origin.offset || margin + 2000.0 > current {
+        let other = nearest + if beside == Vec2::ZERO { Vec2::X * STEP } else { beside };
+        if origin.offset == nearest { other } else { nearest }
+    } else if (eye + beside - origin.offset).abs().max_element() < REACH {
         return;
     } else {
-        best
+        nearest + beside
     };
     let delta = best - origin.offset;
     let delta3 = Vec3::new(delta.x, 0.0, delta.y);
@@ -150,6 +132,15 @@ pub fn rebase(
     }
     shifted.write(OriginShifted(delta));
     info!("Origin moved to {best} (map coordinates).");
+}
+
+fn beside() -> Vec2 {
+    static STEPS: std::sync::OnceLock<Vec2> = std::sync::OnceLock::new();
+    *STEPS.get_or_init(|| {
+        let text = std::env::var("ORIGIN_BESIDE").unwrap_or_default();
+        let mut parts = text.split(',').filter_map(|v| v.trim().parse::<f32>().ok());
+        Vec2::new(parts.next().unwrap_or(0.0), parts.next().unwrap_or(0.0)) * STEP
+    })
 }
 
 /// Keeps the planet under the camera. Bevy's atmosphere is a sphere round its entity's
