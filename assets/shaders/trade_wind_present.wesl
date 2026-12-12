@@ -18,7 +18,7 @@ fn root(c: vec3<f32>) -> vec3<f32> {
 }
 
 /// The curve a photograph of a bright day is printed with, over the tone mapper's: what is darker
-/// than a middle grey goes down by up to a third, and what is nearly white becomes white. The
+/// than a middle grey goes down by up to three tenths, and what is nearly white becomes white. The
 /// tone mapper keeps a sky blue, and whites under nine tenths: a forest came out half as light
 /// again as on the photograph the island is held against, sunlit foam and the sun's glitter a pale
 /// paint. By the light of a pixel, its colour kept; whites a little cooler, as a camera set to
@@ -26,7 +26,7 @@ fn root(c: vec3<f32>) -> vec3<f32> {
 fn print(c: vec3<f32>) -> vec3<f32> {
     let light = max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5);
     let x = pow(light, 1.0 / 2.2);
-    let y = x * mix(0.66, 1.0, smoothstep(0.08, 0.55, x)) + 0.05 * smoothstep(0.885, 0.95, x);
+    let y = x * mix(0.71, 1.0, smoothstep(0.08, 0.55, x)) + 0.05 * smoothstep(0.885, 0.95, x);
     let cool = mix(vec3<f32>(1.0), vec3<f32>(0.972, 1.0, 1.04), smoothstep(0.75, 0.92, x));
     return min(c * (pow(y, 2.2) / light) * cool, vec3<f32>(1.0));
 }

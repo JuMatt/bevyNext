@@ -1131,13 +1131,34 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // (coral rubble, grey-brown, each piece its own shade; not black)
         let rubble_colour = vec3<f32>(0.1, 0.09, 0.07) * (0.6 + 0.8 * h.y);
         sand_floor = mix(sand_floor, rubble_colour, rubble * 0.9);
-        var coral = pbr_input.material.base_color.rgb;
+        // Coral: heads and patches of three sizes, each with its edge. The map says only how
+        // thickly they stand, on cells of some twenty metres (drawn as it is, every one was a
+        // blurred black smudge)
+        let much = 1.0 - saturate(sand_share);
+        let sway = (vec2<f32>(value_noise(pm / 3.7 + 51.0), value_noise(pm / 3.7 + 83.0)) - 0.5) * 3.2;
+        let wide = crowns(q * 0.5 + sway, 13.0);
+        let some = crowns(r * pm + sway * 0.8, 5.2);
+        let few = crowns(pm + sway * 0.4 + 17.0, 1.9);
+        let w_some = 1.0 - smoothstep(1.6, 4.6, size);
+        let w_few = 1.0 - smoothstep(0.6, 1.7, size);
+        let stands = 0.5 * wide.z + 0.3 * mix(0.6, some.z, w_some) + 0.2 * mix(0.6, few.z, w_few)
+            + (value_noise(pm / 27.0 + 7.0) - 0.5) * 0.5 + (mix(0.5, value_noise(pm / 1.1 + 3.0), w_few) - 0.5) * 0.16;
+        let line = mix(0.98, 0.14, pow(much, 0.8));
+        let soft = 0.025 + 0.05 * saturate(size / 2.0);
+        let living = smoothstep(line - soft, line + soft, stands) * step(0.02, much);
+        // (brown, ochre and olive, some in a dusky violet; their tops lit, their feet dark)
+        let kind = value_noise(pm / 8.0 + 61.0) * 0.6 + value_noise(pm / 2.7 + 33.0) * 0.4;
+        var coral = mix(vec3<f32>(0.060, 0.050, 0.024), vec3<f32>(0.135, 0.098, 0.042), smoothstep(0.3, 0.62, kind));
+        coral = mix(coral, vec3<f32>(0.072, 0.056, 0.062), smoothstep(0.66, 0.8, value_noise(pm / 5.3 + 91.0)) * 0.7);
+        let top = saturate((stands - line) / 0.35);
+        coral *= (0.5 + 0.75 * top) * (0.62 + 0.76 * mix(0.5, value_noise(pm / 0.55 + 29.0), close));
+        // (the outer slope's rock, going down into the blue, as the map has it)
 @if(VERTEX_COLORS) {
-        coral = in.color.rgb;
+        coral = mix(in.color.rgb, coral, smoothstep(-26.0, -13.0, in.world_position.y));
 }
-        let lumps = value_noise(r * q / 2.3 + 23.0) * 0.6 + mix(0.5, value_noise(q / 0.8 + 29.0), close) * 0.4;
-        coral *= 0.55 + 0.9 * mix(0.5, lumps, mix(0.6, 1.0, close));
-        let floor_colour = mix(coral, sand_floor, sand_w);
+        let floor_colour = mix(sand_floor, coral, living);
+        let rounded = (clamp(wide.xy, vec2<f32>(-1.0), vec2<f32>(1.0)) * 0.3 + clamp(some.xy, vec2<f32>(-1.0), vec2<f32>(1.0)) * 0.45 * w_some + clamp(few.xy, vec2<f32>(-1.0), vec2<f32>(1.0)) * 0.4 * w_few) * living * sea_floor;
+        pbr_input.N = normalize(pbr_input.N + vec3<f32>(rounded.x, 0.0, rounded.y));
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, floor_colour, sea_floor), 1.0);
     }
 

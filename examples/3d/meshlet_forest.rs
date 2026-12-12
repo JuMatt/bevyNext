@@ -2828,9 +2828,12 @@ fn plant_forest(
         });
         for seed in 0..5 {
             let (trunk, fronds) = tahiti::palm_meshes(seed);
+            let far = tahiti::palm_far(seed);
             let bake = |mesh: &Mesh, two_sided: bool| {
                 let settings = MeshletBuildSettings { two_sided, drop_small_pieces: false };
-                MeshletMesh::from_mesh_with(mesh, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR, settings)
+                // (as the grown trees' leaves give way to their shells)
+                let proxy = two_sided.then_some(MeshletProxy { mesh: &far, mesh_error: 0.04, error: 0.16, error_scale: 3.0, simplify: 0.06 });
+                MeshletMesh::from_mesh_with_proxy(mesh, proxy, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR, settings)
                     .expect("palm converts to a meshlet mesh")
             };
             kinds.push(tahiti::TreeKind {

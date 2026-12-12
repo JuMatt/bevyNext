@@ -4313,7 +4313,7 @@ pub fn stream_trees(
     };
     let forest = &mut *forest;
     if forest.baked.is_empty() {
-        let mut make = |h: &Handle<StandardMaterial>, crown: Vec4, leaf: bool, grown: bool| {
+        let mut make = |h: &Handle<StandardMaterial>, crown: Vec4, leaf: bool, grown: bool, palm: bool| {
             let tiles = tiles.as_deref().filter(|_| grown);
             tree_materials.add(TreeMaterial {
                 base: standard.get(h).cloned().unwrap_or_default(),
@@ -4325,7 +4325,8 @@ pub fn stream_trees(
                     // (a grown tree's own surfaces say how open they are: it has no crown)
                     crown: if grown { Vec4::ZERO } else { crown },
                     flags: Vec4::new(
-                        if leaf && super::env_or("CROWNS", 1u8) != 0 { 1.0 } else { 0.0 },
+                        // (2: a palm, whose fronds stand clear of each other: no dome)
+                        if leaf && super::env_or("CROWNS", 1u8) != 0 { if palm { 2.0 } else { 1.0 } } else { 0.0 },
                         0.0,
                         0.0,
                         if grown && leaf { 1.0 } else { 0.0 },
@@ -4350,7 +4351,7 @@ pub fn stream_trees(
                 made.entry(k.leaf_material.id())
                     .or_insert_with(|| {
                         let grown = k.grown.is_some();
-                        (make(&k.bark_material, k.crown, false, grown), make(&k.leaf_material, k.crown, true, grown))
+                        (make(&k.bark_material, k.crown, false, grown, k.palm), make(&k.leaf_material, k.crown, true, grown, k.palm))
                     })
                     .clone()
             })
@@ -4666,6 +4667,60 @@ fn palm_frond(b: &mut super::MeshBuilder, crown: Vec3, azimuth: f32, age: f32, d
             }
         }
     }
+}
+
+/// The same palm's fronds from further off, where a leaflet is thinner than a pixel: each frond a
+/// folded blade along its rib, its edge cut into feathers. It takes the leaflets' place in the
+/// meshlets' hierarchy (as the grown trees' shells do): simplified on their own, eight hundred
+/// threads a frond became a few triangles between their ends, and the palms of every shore were
+/// maple leaves.
+pub fn palm_far(seed: u32) -> Mesh {
+    let h = |k: u32| hash2(seed as i32 * 31 + k as i32, k as i32 * 7 - seed as i32);
+    let mut b = super::MeshBuilder::default();
+    let height = palm_height(seed);
+    let crown = Vec3::new(height * palm_lean(seed) * 0.8, height, 0.0);
+    let count = 24 + (h(4) * 9.0) as u32;
+    for f in 0..count {
+        let fh = |k: u32| h(100 + f * 13 + k);
+        let azimuth = f as f32 * 2.399963 + fh(1) * 0.3;
+        let age = (f as f32 + fh(3) * 2.0) / count as f32;
+        // (the rib and the leaflets' way out, as `palm_frond` has them)
+        let out = Vec3::new(azimuth.cos(), 0.0, azimuth.sin());
+        let length = 4.0 + (1.0 - (age - 0.45).abs()) * 1.9 + fh(2) * 0.8;
+        let (rise, droop) = (1.45 - age * 1.9, 0.5 + age * 0.65);
+        let point = |t: f32| crown + out * (length * t) + Vec3::Y * (length * (rise * t - droop * t * t));
+        const STATIONS: usize = 15;
+        for side in [-1.0f32, 1.0] {
+            let mut before: Option<[u32; 3]> = None;
+            for k in 0..STATIONS {
+                let t = 0.07 + 0.93 * k as f32 / (STATIONS - 1) as f32;
+                let p = point(t);
+                let along = (point((t + 0.01).min(1.0)) - point(t - 0.01)).normalize();
+                let across = along.cross(Vec3::Y).normalize_or(Vec3::X);
+                let frond_up = across.cross(along).normalize_or(Vec3::Y);
+                let frond_up = if frond_up.y < 0.0 { -frond_up } else { frond_up };
+                let lift = 0.4 - 1.2 * t - age * 0.55;
+                let dir = (across * side * lift.cos() + frond_up * lift.sin() + along * 0.42).normalize();
+                let feather = if k % 2 == 0 { 1.0 } else { 0.7 };
+                let size = 1.35 * (1.0 - (t - 0.35).powi(2) * 2.3).clamp(0.18, 1.0) * feather * if k == 0 { 0.35 } else { 1.0 };
+                let tone = 0.2 + 0.6 * fh(40 + k as u32);
+                let mut row = [0u32; 3];
+                for (slot, f) in [0.0f32, 0.42, 0.86].into_iter().enumerate() {
+                    let at = p + dir * (size * f) - Vec3::Y * (size * 0.65 * f * f);
+                    let flat = (dir - Vec3::Y * f).normalize().cross(along).normalize_or(Vec3::Y);
+                    let flat = if flat.y < 0.0 { -flat } else { flat };
+                    row[slot] = b.vertex(at, (flat + Vec3::Y * 0.3).normalize(), [tone, f * 0.9]);
+                }
+                if let Some(last) = before {
+                    for s in 0..2 {
+                        b.indices.extend_from_slice(&[last[s], row[s], last[s + 1], last[s + 1], row[s], row[s + 1]]);
+                    }
+                }
+                before = Some(row);
+            }
+        }
+    }
+    b.into_mesh()
 }
 
 /// The fronds' colour (sRGB, 64 x 64): columns are leaflet tones (yellow-green to deep green, a

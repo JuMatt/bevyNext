@@ -36,7 +36,7 @@ const BOUNCE_LIGHT: f32 = 1.0;
 
 /// The crown in the model's space: centre x, y, z and horizontal radius.
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var<uniform> crown: vec4<f32>;
-/// x: 1 for leaves; y: 1 for a rock; z: 1 for what stands on the ground; w: 1 for the foliage of
+/// x: 1 for leaves, 2 for a palm's; y: 1 for a rock; z: 1 for what stands on the ground; w: 1 for the foliage of
 /// the grown trees (`docs/trade_wind/grow_trees.py`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> tree_flags: vec4<f32>;
 
@@ -254,7 +254,14 @@ fn fragment(
             let way = max((sqrt(max(b * b - a * (dot(inside, inside) - 1.0), 0.0)) - b) / a, 0.0);
             crown_sun = mix(1.0, 0.04 + 0.96 * exp(-way / (radius * CROWN_OPEN)), smoothstep(120.0, 280.0, distance));
         }
-        if leaf {
+        if tree_flags.x > 1.5 {
+            // A palm: each frond by its own light, the older ones hanging in the shade of the young
+            crown_sun = 1.0;
+            crown_top = 1.0;
+            pbr_input.diffuse_occlusion *= mix(0.3, 1.1, smoothstep(-0.75, 0.45, rel.y / radius)) * mix(0.55, 1.0, smoothstep(0.1, 0.7, length(rel) / radius));
+            let h = hash2(floor(o.xz * 0.37) + 0.5);
+            pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * mix(vec3<f32>(0.8, 0.88, 0.92), vec3<f32>(1.04, 1.02, 0.9), h), pbr_input.material.base_color.a);
+        } else if leaf {
             // (flattened: tropical crowns are broader than tall)
             let dome = normalize(vec3<f32>(rel.x, rel.y * 1.6 + radius * 0.35, rel.z));
             pbr_input.N = normalize(mix(pbr_input.N, dome, far * 0.75));
