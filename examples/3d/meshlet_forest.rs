@@ -93,6 +93,9 @@ mod props;
 // The land's relief and light, traced on worker threads around the camera
 #[path = "meshlet_forest/relief.rs"]
 mod relief;
+// The trade wind's cumulus, grown as solid shapes
+#[path = "meshlet_forest/cumulus.rs"]
+mod cumulus;
 // Where the island's grown plants stand
 #[path = "meshlet_forest/planting.rs"]
 mod planting;
@@ -994,6 +997,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             metalfx::MetalFxPlugin,
             MaterialPlugin::<CloudMaterial>::default(),
+            cumulus::CumulusPlugin,
             MaterialPlugin::<tahiti::OceanMaterial>::default(),
             MaterialPlugin::<tahiti::TerrainMaterial>::default(),
             MaterialPlugin::<tahiti::TreeMaterial>::default(),
@@ -1360,6 +1364,7 @@ fn setup(
                 // and the mountains' shade a few kilometres off was bluer than any photograph's.
                 // `AERIAL_BLUE`, 1 = physical)
                 aerial_view_saturation: env_or("AERIAL_BLUE", if config.tahiti.is_some() { 0.6 } else { 1.0 }),
+                aerial_view_horizon: env_or("AERIAL_HORIZON", if config.tahiti.is_some() { 110_000.0 } else { 0.0 }),
                 ..default()
             },
         ));
@@ -1484,7 +1489,8 @@ fn setup(
                 slab: Vec4::new(
                     config.cloud_base,
                     config.cloud_thickness,
-                    config.cloud_steps as f32,
+                    // (under 1: the high layers alone; the cumulus are `cumulus.rs`')
+                    if config.tahiti.is_some() && cumulus::enabled() { 0.5 } else { config.cloud_steps as f32 },
                     CLOUD_LONGEST_MARCH,
                 ),
                 origin: Vec4::ZERO,
@@ -4030,6 +4036,7 @@ fn stream_grass(
                     relief_far: crate::relief::map(1),
                     tile_albedo: None,
                     tile_normal: None,
+                    cloud_shades: crate::cumulus::SHADE_MAP,
                 },
             })
         };

@@ -58,6 +58,28 @@ fn relief_at(map: vec2<f32>, relief_near: texture_2d<f32>, relief_far: texture_2
     return out;
 }
 
+// ---- The clouds' shade (`cumulus.rs`) ----
+const CLOUD_TILE: f32 = 98304.0;
+const CLOUD_WIND: vec2<f32> = vec2<f32>(6.0, 2.0);
+const CAP_CENTRE: vec2<f32> = vec2<f32>(-8000.0, -4000.0);
+const CAP_SIDE: f32 = 65536.0;
+
+/// How much of the sun the clouds let through to `p` (on the map): where the sun's way up from it
+/// meets the level of their base, the share that gets there; over that level, less and less of it.
+fn cloud_shade(p: vec3<f32>, shade: texture_2d_array<f32>, shade_sampler: sampler) -> f32 {
+    let base = textureSampleLevel(shade, shade_sampler, vec2<f32>(0.5), 0, 0.0).g;
+    if base <= 1.0 {
+        return 1.0;
+    }
+    let sun = lights.directional_lights[0].direction_to_light;
+    let q = p.xz + sun.xz / max(sun.y, 0.08) * max(base - p.y, 0.0);
+    let drifting = textureSampleLevel(shade, shade_sampler, (q - CLOUD_WIND * globals.time) / CLOUD_TILE, 0, 0.0).r;
+    let uv = (q - CAP_CENTRE) / CAP_SIDE + 0.5;
+    let inside = all(uv > vec2<f32>(0.002)) && all(uv < vec2<f32>(0.998));
+    let standing = select(1.0, textureSampleLevel(shade, shade_sampler, uv, 1, 0.0).r, inside);
+    return mix(min(drifting, standing), 1.0, smoothstep(base + 150.0, base + 1100.0, p.y));
+}
+
 /// The light of leaves, in place of the standard material's. A leaf throws back part of the sun's
 /// light and lets about as much through, yellower; what is in a crown sees the sky only upwards,
 /// and round it other leaves, lit or not. (The standard material has translucency, but lights its

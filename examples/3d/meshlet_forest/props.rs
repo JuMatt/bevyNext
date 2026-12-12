@@ -578,6 +578,7 @@ pub fn stream_props(
                         relief_far: crate::relief::map(1),
                         tile_albedo: None,
                         tile_normal: None,
+                        cloud_shades: crate::cumulus::SHADE_MAP,
                     },
                 })
             })

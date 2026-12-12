@@ -354,6 +354,13 @@ pub struct AtmosphereSettings {
     /// How saturated the light the air adds in front of things is: 1 is physical, 0 grey.
     pub aerial_view_saturation: f32,
 
+    /// The distance at which things have gone well into the colour of the sky behind them, as a
+    /// far sea does towards the horizon (the haze that lies low over it, which the tables of the
+    /// air do not have). Zero: never.
+    ///
+    /// units: m
+    pub aerial_view_horizon: f32,
+
     /// The number of points to sample for each fragment when the using
     /// ray marching to render the sky
     pub sky_max_samples: u32,
@@ -377,6 +384,7 @@ impl Default for AtmosphereSettings {
             aerial_view_lut_max_distance: 3.2e4,
             aerial_view_onset: 0.0,
             aerial_view_saturation: 1.0,
+            aerial_view_horizon: 0.0,
             sky_max_samples: 16,
             rendering_method: AtmosphereMode::LookupTexture,
         }
@@ -398,6 +406,7 @@ pub struct GpuAtmosphereSettings {
     pub aerial_view_lut_max_distance: f32,
     pub aerial_view_onset: f32,
     pub aerial_view_saturation: f32,
+    pub aerial_view_horizon: f32,
     pub sky_max_samples: u32,
     pub rendering_method: u32,
 }
@@ -423,6 +432,7 @@ impl From<AtmosphereSettings> for GpuAtmosphereSettings {
             aerial_view_lut_max_distance: s.aerial_view_lut_max_distance,
             aerial_view_onset: s.aerial_view_onset,
             aerial_view_saturation: s.aerial_view_saturation,
+            aerial_view_horizon: s.aerial_view_horizon,
             sky_max_samples: s.sky_max_samples,
             rendering_method: s.rendering_method as u32,
         }

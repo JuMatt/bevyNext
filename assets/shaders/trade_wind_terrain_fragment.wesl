@@ -23,7 +23,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import super::trade_wind_land::relief_at;
+import super::trade_wind_land::{relief_at, cloud_shade};
 @if(!PREPASS_PIPELINE)
 import super::trade_wind_land::leaf_light;
 
@@ -598,6 +598,7 @@ const FOREST_GRADE: vec3<f32> = vec3<f32>(1.15, 0.62, 0.95);
 /// how open each point is; normal (across in x and y, outwards in z) and height.
 @group(constants::MATERIAL_BIND_GROUP) @binding(133) var tile_albedo: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(134) var tile_normal: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(135) var cloud_shades: texture_2d_array<f32>;
 /// The tiles' sides in metres.
 const TILE_METRES: array<f32, 5> = array<f32, 5>(9.0, 7.5, 9.0, 5.0, 5.0);
 const BROAD: i32 = 0;
@@ -852,7 +853,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // (and from 30 to 140 m, as the trees do: see `trade_wind_tree.wesl`)
     // (the crowns' shade on each other comes from the far shadow maps and from how open each
     // point is, no longer from the bake)
-    let sun_seen = mix(baked.z, relief.sun, relief.weight);
+    let sun_seen = mix(baked.z, relief.sun, relief.weight)
+        * cloud_shade(in.world_position.xyz + vec3<f32>(globals.origin.x, 0.0, globals.origin.y), cloud_shades, relief_sampler);
     let sky_seen = mix(1.0, mix(baked.w, relief.sky, relief.weight), 0.85);
     // How much forest there is here, from the canopy's height above the ground (cover times
     // `CANOPY_HEIGHT`, 24 m, times its bumps, about 0.78): the stand-in for crowns only as

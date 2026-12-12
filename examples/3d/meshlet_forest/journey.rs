@@ -693,6 +693,10 @@ fn free_hour(
     for id in ids {
         if let Some(mut material) = clouds.get_mut(id) {
             material.sun = towards_cloud.extend(material.sun.w);
+            // (a fair trade-wind sky: more cloud by day than under the sunset)
+            if free && env_or("CLOUDS", 0.0) == 0.0 {
+                material.params.x = if wanted { 0.55 } else { 0.7 };
+            }
         }
     }
     bake.wanted = Some(towards.with_y(towards.y.max(0.03)).normalize());
@@ -3240,14 +3244,15 @@ fn swell_state(
             swell.to = j.env.wind_to.normalize();
         }
     } else {
-        swell.amplitude_to = env_or("SWELL", 0.8);
+        // (low: from the air one train of it drew the whole sea as corduroy)
+        swell.amplitude_to = env_or("SWELL", 0.15);
     }
     let rate = if j.fade > 0.9 { 10.0 } else { 0.15 };
     swell.amplitude += (swell.amplitude_to - swell.amplitude).clamp(-rate * dt, rate * dt);
     swell.phase = (swell.phase - swell.k() * swell.speed * dt).rem_euclid(TAU);
     swell.group = (swell.group - 0.011 * swell.speed * 0.5 * dt).rem_euclid(TAU);
     // The waves breaking on the reefs: small, with the swell (`REEF_WAVES=amplitude`)
-    swell.reef_amplitude = env_or("REEF_WAVES", 0.35 + 0.55 * swell.amplitude);
+    swell.reef_amplitude = env_or("REEF_WAVES", 0.35 + 0.55 * if journey { swell.amplitude } else { 0.8 });
     swell.reef_phase = (swell.reef_phase + swell.reef_k() * airs::REEF_WAVE_SPEED * dt).rem_euclid(TAU);
     swell.reef_sets = (swell.reef_sets - 0.09 * dt).rem_euclid(TAU);
     for surface in &surfaces {

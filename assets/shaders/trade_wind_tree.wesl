@@ -18,7 +18,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import super::trade_wind_land::relief_at;
+import super::trade_wind_land::{relief_at, cloud_shade};
 @if(!PREPASS_PIPELINE)
 import super::trade_wind_land::leaf_light;
 
@@ -49,6 +49,7 @@ const BOUNCE_LIGHT: f32 = 1.0;
 @group(constants::MATERIAL_BIND_GROUP) @binding(109) var tile_albedo: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var tile_normal: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(111) var tile_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(112) var cloud_shades: texture_2d_array<f32>;
 /// The tiles' sides in metres (`LEAVES` in `grow_trees.py`), and their texels.
 const TILE_METRES: array<f32, 5> = array<f32, 5>(9.0, 7.5, 9.0, 5.0, 5.0);
 const TILE_TEXELS: f32 = 1024.0;
@@ -272,7 +273,8 @@ fn fragment(
     // (the crowns' tops stand in the sun: their neighbours shade what is below)
     let self_shade = mix(1.0, mix(crown_shade, 1.0, crown_top), smoothstep(30.0, 140.0, length(vertex_output.world_position.xz - view.world_position.xz)));
     let relief = relief_at(vertex_output.world_position.xz + globals.origin, relief_near, relief_far, relief_sampler);
-    let sun_seen = mix(smoothstep(0.15, 0.85, baked.b), relief.sun, relief.weight) * self_shade;
+    let on_map = vertex_output.world_position.xyz + vec3<f32>(globals.origin.x, 0.0, globals.origin.y);
+    let sun_seen = mix(smoothstep(0.15, 0.85, baked.b), relief.sun, relief.weight) * self_shade * cloud_shade(on_map, cloud_shades, relief_sampler);
     // Crowns stand 20 to 30 m above the ground the bake measured: they see more of the sky
     // (things on the ground see what the ground sees: `tree_flags.z`)
     let sky_seen = mix(mix(baked.a, relief.sky, relief.weight), 1.0, select(0.35, 0.0, tree_flags.z > 0.5));

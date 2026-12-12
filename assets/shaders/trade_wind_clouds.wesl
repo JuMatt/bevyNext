@@ -22,7 +22,8 @@ import bevy_pbr::prepass::utils::prepass_depth;
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: vec4<f32>;
 /// w: brightness scale on the sunlight (xyz unused: the sun comes from the scene's light).
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> sun: vec4<f32>;
-/// x: base altitude, y: thickness in metres, z: view-ray steps, w: longest march in metres.
+/// x: base altitude, y: thickness in metres, z: view-ray steps (under 1: no cumulus here, the
+/// high layers alone: `trade_wind_cumulus.wesl` draws them), w: longest march in metres.
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> slab: vec4<f32>;
 /// xy: map coordinates (x, z) of the render origin. The clouds are fixed to the map, and what
 /// is drawn sits near a moving origin (`origin.rs`): positions here are map coordinates.
@@ -405,7 +406,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // No march steps: the cheap flat layer. Cloud masses from the same coverage field, soft
     // edges eaten by finer noise, lit from a second sample towards the sun (denser there means
     // in shade) with grey-blue undersides; a few texture lookups instead of a volume march
-    if steps == 0 {
+    let high_only = slab.z > 0.0 && slab.z < 1.0;
+    if steps == 0 && !high_only {
         let drift = vec3<f32>(params.z, 0.0, params.w) * globals.time;
         // Sampled on a virtual plane well above the slab: at a grazing angle a low layer
         // squashes into streaks, a high one keeps round masses across the sky
@@ -640,7 +642,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // (thin by day, a white veil the blue shows through; at its full weight under a low sun,
     // when it is what the sunset is painted on)
     let deck_a = deck_alpha(eye.xz + cirrus_ray.xz * t_deck, globals.time)
-        * mix(0.22, 1.0, 1.0 - smoothstep(0.1, 0.4, towards_sun.y))
+        * mix(0.03, 1.0, 1.0 - smoothstep(0.1, 0.4, towards_sun.y))
         * (1.0 - smoothstep(60000.0, 160000.0, t_deck)) * select(0.0, 1.0, cirrus_ray.y > 0.0)
         * select(1.0, 0.0, t_scene < t_deck);
     let deck_c = deck_colour(cirrus_ray, towards_sun, sunlight * 3.14159, deck_a);

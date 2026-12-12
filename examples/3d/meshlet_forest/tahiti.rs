@@ -2137,6 +2137,9 @@ pub struct TerrainExtension {
     pub tile_albedo: Handle<Image>,
     #[texture(134, dimension = "2d_array")]
     pub tile_normal: Handle<Image>,
+    /// The clouds' shade (`cumulus::SHADE_MAP`).
+    #[texture(135, dimension = "2d_array")]
+    pub cloud_shades: Handle<Image>,
     /// What the bird left in the sand ([`SandMarks`]).
     #[uniform(125)]
     pub marks: SandMarkList,
@@ -3376,6 +3379,7 @@ pub fn spawn(
             mountain_normal: mountain[1].clone(),
             tile_albedo: tiles.albedo,
             tile_normal: tiles.normal,
+            cloud_shades: crate::cumulus::SHADE_MAP,
             origin: Vec4::ZERO,
             marks: SandMarkList::default(),
             sand_zones: dem.sand_zones(),
@@ -3907,6 +3911,9 @@ pub struct TreeBakeExtension {
     pub tile_albedo: Option<Handle<Image>>,
     #[texture(110, dimension = "2d_array")]
     pub tile_normal: Option<Handle<Image>>,
+    /// The clouds' shade (`cumulus::SHADE_MAP`).
+    #[texture(112, dimension = "2d_array")]
+    pub cloud_shades: Handle<Image>,
 }
 
 impl bevy::pbr::MaterialExtension for TreeBakeExtension {
@@ -4354,6 +4361,7 @@ pub fn stream_trees(
                     relief_far: crate::relief::map(1),
                     tile_albedo: tiles.map(|t| t.albedo.clone()),
                     tile_normal: tiles.map(|t| t.normal.clone()),
+                    cloud_shades: crate::cumulus::SHADE_MAP,
                 },
             })
         };

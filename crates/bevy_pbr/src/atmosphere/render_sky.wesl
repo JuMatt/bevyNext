@@ -71,6 +71,14 @@ fn main(in: FullscreenVertexOutput) -> RenderSkyOutput {
         // (`AtmosphereSettings::aerial_view_saturation`)
         let grey = dot(inscattering, vec3<f32>(0.2126, 0.7152, 0.0722));
         inscattering = mix(vec3<f32>(grey), inscattering, settings.aerial_view_saturation);
+        // (`AtmosphereSettings::aerial_view_horizon`: into the sky just over the horizon there)
+        if settings.aerial_view_horizon > 0.0 {
+            let far = seen / settings.aerial_view_horizon;
+            let melt = 1.0 - exp(-far * far);
+            let over = normalize(vec3<f32>(ray_dir_ws.x, max(ray_dir_ws.y, 0.012), ray_dir_ws.z));
+            inscattering = mix(inscattering, sample_sky_view_lut(r, direction_world_to_atmosphere(over)), melt);
+            transmittance *= 1.0 - melt;
+        }
     }
 
     // exposure compensation
