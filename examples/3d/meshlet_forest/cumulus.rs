@@ -271,8 +271,9 @@ impl Grown {
             }
         }
         for cap in self.caps.chunks_exact(2) {
-            if cap[1].w > 0.0 {
-                cast(1, CAP_CENTRE - CAP_SIDE * 0.5, CAP_SIDE, false, Vec3::new(cap[0].x, cap[0].y - base, cap[0].z), cap[0].w, cap[1].x, cap[1].y, cap[1].z, cap[1].w);
+            let grown = cap[1].w * standing(cover);
+            if grown > 0.0 {
+                cast(1, CAP_CENTRE - CAP_SIDE * 0.5, CAP_SIDE, false, Vec3::new(cap[0].x, cap[0].y - base, cap[0].z), cap[0].w, cap[1].x, cap[1].y, cap[1].z, grown);
             }
         }
         // (a little comes through the thickest)
@@ -642,6 +643,13 @@ fn spawn(
     ));
 }
 
+/// How far the summits' clouds have grown in a sky of that `cover`: as the others, they are not
+/// there when it is clear. (They always were: the journey's bird over its sea of cloud, at their
+/// height, flew inside them, and every mountain was a flat grey.)
+fn standing(cover: f32) -> f32 {
+    ((cover - 0.08) / 0.16).clamp(0.0, 1.0)
+}
+
 /// Keeps the sphere round the camera, and the clouds as the older ones are told to be.
 fn follow(
     cameras: Query<&Transform, (With<Camera3d>, Without<CumulusSky>)>,
@@ -660,10 +668,15 @@ fn follow(
     let sky = Vec4::new(cover, set.slab.x, set.sun.w, 0.0);
     let place = Vec4::new(origin.offset.x, origin.offset.y, WIND.x, WIND.y);
     let Some(now) = materials.get(&handle.0) else { return };
-    if now.sky.truncate().distance(sky.truncate()) > 1e-3 || now.place != place {
+    let grown = standing(cover);
+    let stale = now.caps.chunks_exact(2).any(|cap| cap[0].w > 0.0 && (cap[1].w - grown).abs() > 1e-3);
+    if stale || now.sky.truncate().distance(sky.truncate()) > 1e-3 || now.place != place {
         if let Some(mut material) = materials.get_mut(&handle.0) {
             material.sky = sky.with_w(material.sky.w);
             material.place = place;
+            for cap in material.caps.chunks_exact_mut(2).filter(|cap| cap[0].w > 0.0) {
+                cap[1].w = grown;
+            }
         }
     }
 }

@@ -987,8 +987,10 @@ fn main() {
                     title: "Trade Wind: meshlet forest bench".into(),
                     resolution,
                     present_mode: PresentMode::AutoNoVsync,
-                    // (a test run never takes the keyboard from what the user is doing)
+                    // (a test run never takes the keyboard from what the user is doing; one that
+                    // draws its pictures offscreen has no window to show: it stood there grey)
                     focused: std::env::var_os("SCREENSHOT").is_none(),
+                    visible: !(std::env::var_os("SCREENSHOT").is_some() && env_or("STILL_IMAGE", 0u8) == 1),
                     ..default()
                 }),
                 ..default()
@@ -1012,6 +1014,12 @@ fn main() {
             bevy_fft::prelude::FftPlugin,
             bevy_fft::prelude::OceanPlugin,
         ))
+        // (a test run is silent)
+        .insert_resource(bevy::audio::GlobalVolume::new(if std::env::var_os("SCREENSHOT").is_some() {
+            bevy::audio::Volume::SILENT
+        } else {
+            bevy::audio::Volume::Linear(1.0)
+        }))
         .init_resource::<origin::MapOrigin>()
         .init_resource::<tahiti::SandMarks>()
         .add_systems(PostUpdate, tahiti::apply_sand_marks.after(tahiti::apply_origin))
