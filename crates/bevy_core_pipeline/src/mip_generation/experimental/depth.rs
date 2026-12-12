@@ -28,7 +28,7 @@ use bevy_render::{
     render_resource::{
         binding_types::{sampler, texture_2d, texture_2d_multisampled, texture_storage_2d},
         BindGroup, BindGroupEntries, BindGroupLayout, BindGroupLayoutDescriptor,
-        BindGroupLayoutEntries, CachedComputePipelineId, ComputePassDescriptor, ComputePipeline,
+        BindGroupLayoutEntries, CachedComputePipelineId, ComputePass, ComputePassDescriptor, ComputePipeline,
         ComputePipelineDescriptor, Extent3d, IntoBinding, PipelineCache, Sampler,
         SamplerBindingType, SamplerDescriptor, ShaderStages, SpecializedComputePipeline,
         SpecializedComputePipelines, StorageTextureAccess, TextureAspect, TextureDescriptor,
@@ -661,6 +661,29 @@ impl ViewDepthPyramid {
         downsample_depth_first_pipeline: &ComputePipeline,
         downsample_depth_second_pipeline: &ComputePipeline,
     ) {
+        let command_encoder = ctx.command_encoder();
+        let mut downsample_pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: None,
+        });
+        self.downsample_depth_in_pass(
+            &mut downsample_pass,
+            view_size,
+            downsample_depth_bind_group,
+            downsample_depth_first_pipeline,
+            downsample_depth_second_pipeline,
+        );
+    }
+
+    /// The same in a compute pass that is open already, with what comes before and after it.
+    pub fn downsample_depth_in_pass(
+        &self,
+        downsample_pass: &mut ComputePass,
+        view_size: UVec2,
+        downsample_depth_bind_group: &BindGroup,
+        downsample_depth_first_pipeline: &ComputePipeline,
+        downsample_depth_second_pipeline: &ComputePipeline,
+    ) {
         // We need to make sure that every mip level the single-pass
         // downsampling (SPD) shader sees has lengths that are powers of two for
         // correct conservative depth buffer downsampling. To do this, we
@@ -677,11 +700,6 @@ impl ViewDepthPyramid {
             (view_size.y + 1).next_power_of_two(),
         );
 
-        let command_encoder = ctx.command_encoder();
-        let mut downsample_pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
-            label: Some(label),
-            timestamp_writes: None,
-        });
         downsample_pass.set_pipeline(downsample_depth_first_pipeline);
         // Pass the mip count and the size of mip 0 as immediates, for simplicity. The size is
         // only read when mip 0 is a meshlet visibility buffer stored in a storage buffer.

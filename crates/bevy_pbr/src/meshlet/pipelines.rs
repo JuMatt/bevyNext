@@ -40,6 +40,7 @@ pub struct MeshletPipelines {
     resolve_material_depth: CachedRenderPipelineId,
     remap_1d_to_2d_dispatch: Option<CachedComputePipelineId>,
     fill_counts: CachedComputePipelineId,
+    empty_queue: CachedComputePipelineId,
     pub(crate) meshlet_mesh_material: Handle<Shader>,
 }
 
@@ -105,6 +106,7 @@ pub fn init_meshlet_pipelines(
         .into();
     let vertex_state = fullscreen_shader.to_vertex_state();
     let fill_counts_layout = resource_manager.fill_counts_bind_group_layout.clone();
+    let empty_queue_layout = resource_manager.empty_queue_bind_group_layout.clone();
 
     let clear_visibility_buffer =
         load_embedded_asset!(asset_server.as_ref(), "clear_visibility_buffer.wesl");
@@ -124,6 +126,7 @@ pub fn init_meshlet_pipelines(
     let remap_1d_to_2d_dispatch =
         load_embedded_asset!(asset_server.as_ref(), "remap_1d_to_2d_dispatch.wesl");
     let fill_counts = load_embedded_asset!(asset_server.as_ref(), "fill_counts.wesl");
+    let empty_queue = load_embedded_asset!(asset_server.as_ref(), "empty_queue.wesl");
     let meshlet_mesh_material =
         load_embedded_asset!(asset_server.as_ref(), "meshlet_mesh_material.wesl");
 
@@ -529,6 +532,13 @@ pub fn init_meshlet_pipelines(
             ..default()
         }),
 
+        empty_queue: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("meshlet_empty_queue_pipeline".into()),
+            layout: vec![empty_queue_layout],
+            shader: empty_queue,
+            ..default()
+        }),
+
         remap_1d_to_2d_dispatch: remap_1d_to_2d_dispatch_layout.map(|layout| {
             pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
                 label: Some("meshlet_remap_1d_to_2d_dispatch_pipeline".into()),
@@ -568,6 +578,7 @@ impl MeshletPipelines {
         &RenderPipeline,
         &RenderPipeline,
         Option<&ComputePipeline>,
+        &ComputePipeline,
         &ComputePipeline,
     )> {
         let pipeline_cache = world.get_resource::<PipelineCache>()?;
@@ -609,6 +620,7 @@ impl MeshletPipelines {
                 None => None,
             },
             pipeline_cache.get_compute_pipeline(pipeline.fill_counts)?,
+            pipeline_cache.get_compute_pipeline(pipeline.empty_queue)?,
         ))
     }
 }

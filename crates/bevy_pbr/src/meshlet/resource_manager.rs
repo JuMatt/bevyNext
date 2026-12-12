@@ -88,6 +88,7 @@ pub struct ResourceManager {
     pub resolve_material_depth_bind_group_layout: BindGroupLayoutDescriptor,
     pub material_shade_bind_group_layout: BindGroupLayoutDescriptor,
     pub fill_counts_bind_group_layout: BindGroupLayoutDescriptor,
+    pub empty_queue_bind_group_layout: BindGroupLayoutDescriptor,
     pub remap_1d_to_2d_dispatch_bind_group_layout: Option<BindGroupLayoutDescriptor>,
 }
 
@@ -466,6 +467,16 @@ impl ResourceManager {
                     ),
                 ),
             ),
+            empty_queue_bind_group_layout: BindGroupLayoutDescriptor::new(
+                "meshlet_empty_queue_bind_group_layout",
+                &BindGroupLayoutEntries::sequential(
+                    ShaderStages::COMPUTE,
+                    (
+                        storage_buffer_sized(false, None),
+                        storage_buffer_sized(false, None),
+                    ),
+                ),
+            ),
             fill_counts_bind_group_layout: if needs_dispatch_remap {
                 BindGroupLayoutDescriptor::new(
                     "meshlet_fill_counts_bind_group_layout",
@@ -601,6 +612,9 @@ pub struct MeshletViewBindGroups {
     pub material_shade: Option<BindGroup>,
     pub remap_1d_to_2d_dispatch: Option<BindGroup>,
     pub fill_counts: BindGroup,
+    /// The first pass's two BVH queues, to be emptied (`empty_queue.wesl`).
+    pub empty_queue_front: BindGroup,
+    pub empty_queue_back: BindGroup,
 }
 
 // TODO: Cache things per-view and skip running this system / optimize this system
@@ -1506,6 +1520,26 @@ pub fn prepare_meshlet_view_bind_groups(
             )
         };
 
+        let empty_queue = |count: &Buffer, dispatch: &Buffer| {
+            render_device.create_bind_group(
+                "meshlet_empty_queue_bind_group",
+                &pipeline_cache
+                    .get_bind_group_layout(&resource_manager.empty_queue_bind_group_layout),
+                &BindGroupEntries::sequential((
+                    count.as_entire_binding(),
+                    dispatch.as_entire_binding(),
+                )),
+            )
+        };
+        let empty_queue_front = empty_queue(
+            &view_resources.first_bvh_cull_count_front,
+            &view_resources.first_bvh_cull_dispatch_front,
+        );
+        let empty_queue_back = empty_queue(
+            &view_resources.first_bvh_cull_count_back,
+            &view_resources.first_bvh_cull_dispatch_back,
+        );
+
         commands.entity(view_entity).insert(MeshletViewBindGroups {
             clear_visibility_buffer,
             first_instance_cull,
@@ -1525,6 +1559,8 @@ pub fn prepare_meshlet_view_bind_groups(
             material_shade,
             remap_1d_to_2d_dispatch,
             fill_counts,
+            empty_queue_front,
+            empty_queue_back,
         });
     }
 }
