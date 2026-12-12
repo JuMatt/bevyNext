@@ -296,6 +296,20 @@ impl Material2d for PresentMaterial {
     }
 }
 
+/// How much of the photograph's print the picture gets, 0 to 1 (`print` in
+/// `trade_wind_present.wesl`): the day's, not the sunset's (`day_grade`).
+#[derive(Resource, Default)]
+pub struct Print(pub f32);
+
+fn set_print(print: Res<Print>, mut presents: ResMut<Assets<PresentMaterial>>) {
+    let stale = presents.iter().any(|(_, m)| (m.settings.y - print.0).abs() > 0.002);
+    if stale {
+        for (_, mut material) in presents.iter_mut() {
+            material.settings.y = print.0;
+        }
+    }
+}
+
 /// The square it is shown on.
 #[derive(Component)]
 struct Presented;
@@ -315,7 +329,8 @@ impl Plugin for MetalFxPlugin {
             ExtractComponentPlugin::<MetalFxTemporal>::default(),
             Material2dPlugin::<PresentMaterial>::default(),
         ))
-        .add_systems(Update, fit_window);
+        .init_resource::<Print>()
+        .add_systems(Update, (fit_window, set_print));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

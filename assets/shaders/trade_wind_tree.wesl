@@ -18,7 +18,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import super::trade_wind_land::{relief_at, cloud_shade};
+import super::trade_wind_land::{relief_at, cloud_shade, stand_tone};
 @if(!PREPASS_PIPELINE)
 import super::trade_wind_land::leaf_light;
 
@@ -181,7 +181,7 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
     let g = hash2(floor(at.yx * 0.53) + 1.5);
     let hue = mix(vec3<f32>(0.84, 0.98, 1.08), vec3<f32>(1.18, 1.04, 0.86), h);
     let light = mix(0.74, 1.32, g * g * 0.6 + g * 0.4);
-    out.albedo *= hue * light;
+    out.albedo *= hue * light * stand_tone(at);
     out.bent = bent;
     return out;
 }

@@ -238,6 +238,8 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
                 // (patches of one kind of tree, hundreds of metres across: slopes are not mixed
                 // evenly, and their greens differ from a distance)
                 let patch = fbm(p.x / 260.0 + 11.0, p.y / 260.0 - 5.0, 3);
+                // (and stands of one age: old woods of wide crowns, younger ones of small ones)
+                let age = 0.76 + 0.54 * smooth(-0.14, 0.2, fbm(p.x / 210.0 + 31.0, p.y / 210.0 + 9.0, 2));
                 let pick = |group: &[usize]| group[((h(4) * group.len() as f32) as usize).min(group.len() - 1)];
                 let (group, chance, grow) = match size {
                     0 => {
@@ -246,7 +248,7 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
                         let drift = smooth(0.12, 0.24, patch) * smooth(750.0, 450.0, height) * smooth(1.0, 0.6, slope);
                         // (one in a dozen stands over the rest)
                         let giant = if h(8) < 0.08 { 0.45 } else { 0.0 };
-                        (if h(3) < 0.75 * drift { &albizia } else { &mape }, chance * 0.9, 0.7 + 0.5 * h(6) + 0.1 * hollow + giant)
+                        (if h(3) < 0.75 * drift { &albizia } else { &mape }, chance * 0.9, (0.7 + 0.5 * h(6) + 0.1 * hollow) * age + giant)
                     }
                     1 => {
                         if h(3) < palm * 1.6 && !palms.is_empty() {
@@ -255,7 +257,7 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
                             let chance = smooth(0.1, 0.4, cover) * smooth(1.9, 1.2, slope) * (1.0 - 0.65 * crest) * smooth(0.12, 0.35, stature);
                             let pale = 0.55 + 1.6 * fbm(p.x / 170.0 - 7.0, p.y / 170.0 + 3.0, 2);
                             let (group, grow) = if h(3) < pale { (&purau, 0.8 + 0.5 * h(6)) } else { (&mape, 0.56 + 0.22 * h(6)) };
-                            (group, chance, grow)
+                            (group, chance, grow * (0.5 + 0.5 * age))
                         }
                     }
                     2 => (&small, smooth(0.04, 0.3, cover) * smooth(2.9, 2.0, slope) * (1.0 - 0.4 * crest), 0.75 + 0.6 * h(6)),

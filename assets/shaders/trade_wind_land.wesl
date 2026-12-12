@@ -88,10 +88,36 @@ fn cloud_shade(p: vec3<f32>, shade: texture_2d_array<f32>, shade_sampler: sample
 /// `open`: the share of the sky's light that gets there; `sun`: of the sun's, before the shadow
 /// maps; `sky_tint`: the share of the sky the land around leaves open and what that land sends back;
 /// `bent`: the way out of the crown.
+// ---- Stands of trees ----
+fn stand_hash(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+fn stand_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(stand_hash(i), stand_hash(i + vec2<f32>(1.0, 0.0)), u.x),
+        mix(stand_hash(i + vec2<f32>(0.0, 1.0)), stand_hash(i + vec2<f32>(1.0, 1.0)), u.x),
+        u.y,
+    );
+}
+
+/// The tone of the wood about `m` (on the map), over its trees' own: stands a hundred to three
+/// hundred metres across, darker or paler, bluer or yellower: the soil, the age, the kinds that
+/// hold the ground there. From the air it is what a forest is told from a carpet by. The same for
+/// the trees near by and the forest painted past them.
+fn stand_tone(m: vec2<f32>) -> vec3<f32> {
+    let light = stand_noise(m / 310.0 + 21.0) * 0.5 + stand_noise(m / 92.0 + 5.0) * 0.5;
+    let kind = stand_noise(m / 190.0 - 40.0) * 0.6 + stand_noise(m / 57.0 + 9.0) * 0.4;
+    return exp((light - 0.52) * 1.35) * mix(vec3<f32>(0.84, 1.0, 1.08), vec3<f32>(1.2, 1.04, 0.82), smoothstep(0.25, 0.75, kind));
+}
+
 /// What a leaf's wax mirrors of all the sky over it, whatever its pigment takes in: next to a
-/// green leaf's few percent as much again, and blue. (Without it the shade of a forest was a dark
-/// yellow; on photographs it is a dark, cold green)
-const LEAF_WAX: f32 = 0.05;
+/// green leaf's few percent nearly as much again, and bluer. (Without it the shade of a forest was
+/// a dark yellow; on photographs it is a dark, cold green)
+const LEAF_WAX: f32 = 0.034;
 
 @if(!PREPASS_PIPELINE)
 fn leaf_light(
@@ -146,7 +172,9 @@ fn leaf_light(
     // (light that has gone from leaf to leaf on its way in: greener, and more of it the paler they
     // are)
     let in_depth = open / (1.0 - albedo * 2.0 * (1.0 - open));
-    light_out += (albedo * in_depth + LEAF_WAX * open) * skylight * sky_tint;
+    // (the wax sees all of the sky, its white horizon with its blue)
+    let mirrored = mix(vec3<f32>(dot(skylight, vec3<f32>(0.2126, 0.7152, 0.0722))), skylight, 0.6);
+    light_out += (albedo * in_depth * skylight + LEAF_WAX * open * mirrored) * sky_tint;
 }
     // And what the sunlit leaves around send into the shade
     light_out += albedo * sunlight * vec3<f32>(0.035, 0.05, 0.012) * (1.0 - open) * max(L.y, 0.0) * sky_tint.g;

@@ -1192,6 +1192,8 @@ fn setup(
         "tony" => Tonemapping::TonyMcMapface,
         "aces" => Tonemapping::AcesFitted,
         // (to measure the scene's own light: with `EV100=16.5`, so nothing clips)
+        "neutral" => Tonemapping::KhronosPbrNeutral,
+        "filmic" => Tonemapping::BlenderFilmic,
         "none" => Tonemapping::None,
         _ => Tonemapping::AgX,
     };
@@ -1799,6 +1801,7 @@ fn day_grade(
     mut base: Local<Option<(bevy::render::view::ColorGrading, f32)>>,
     mut glow: Local<Option<f32>>,
     mut day: Local<Option<f32>>,
+    #[cfg(target_os = "macos")] mut print: Option<ResMut<metalfx::Print>>,
 ) {
     let (Some((sun, light)), Ok((mut grading, exposure, bloom))) = (lights.iter().next(), cameras.single_mut()) else {
         return;
@@ -1813,6 +1816,10 @@ fn day_grade(
     let now = day.get_or_insert(wanted);
     *now += (wanted - *now) * (1.0 - (-1.2 * time.delta_secs()).exp());
     let mix = |from: f32, to: f32| from + (to - from) * *now;
+    #[cfg(target_os = "macos")]
+    if let Some(print) = &mut print {
+        print.0 = *now * env_or("DAY_PRINT", 1.0);
+    }
     let contrast = mix(1.0, env_or("DAY_CONTRAST", 1.28));
     let mut new = base.clone();
     let open = (env_or("LOW_SUN_EXPOSURE", 1.3_f32) - (base_ev - exposure.ev100).max(0.0)).max(0.0);

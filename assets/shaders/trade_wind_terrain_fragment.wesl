@@ -23,7 +23,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import super::trade_wind_land::{relief_at, cloud_shade};
+import super::trade_wind_land::{relief_at, cloud_shade, stand_tone};
 @if(!PREPASS_PIPELINE)
 import super::trade_wind_land::leaf_light;
 
@@ -697,9 +697,8 @@ fn far_forest(p: vec3<f32>, size: f32, n: vec3<f32>, tall: f32) -> LandCover {
     // Dark domes, the paler purau, albizia in drifts; each crown its own tone
     let own = hash2(floor((q + warp) / crown) - 512.0 * floor((q + warp) / crown / 512.0));
     let pale = smoothstep(0.3, 0.75, value_noise(m / 170.0 - 7.0) * 0.65 + value_noise(m / 61.0 + 3.0) * 0.2 + mix(0.5, own.y, w_one) * 0.3);
-    var colour = mix(vec3<f32>(0.047, 0.062, 0.022), vec3<f32>(0.083, 0.104, 0.035), pale);
-    colour *= mix(1.0, 0.74 + 0.58 * own.x, w_one) * (0.84 + 0.32 * value_noise(m / 420.0 + 21.0));
-    colour *= mix(vec3<f32>(0.92, 0.99, 1.03), vec3<f32>(1.1, 1.02, 0.92), value_noise(m / 310.0 + 2.0));
+    var colour = mix(vec3<f32>(0.037, 0.061, 0.026), vec3<f32>(0.065, 0.098, 0.038), pale);
+    colour *= mix(1.0, 0.74 + 0.58 * own.x, w_one) * stand_tone(m);
     // Past where single crowns can be drawn the forest still has their grain: a pixel holds one or
     // a few of them, some in the sun and some not, and never their mean. (Without it, from eight
     // kilometres on, the mountains were mown lawns)
@@ -710,9 +709,9 @@ fn far_forest(p: vec3<f32>, size: f32, n: vec3<f32>, tall: f32) -> LandCover {
     let g1 = hash2(floor((q + warp) / (crown * octave * 2.0)) - 512.0 * floor((q + warp) / (crown * octave * 2.0) / 512.0) + 9.0);
     let grain = mix(g0, g1, part);
     let w_grain = 1.0 - w_one * 0.7;
-    out.leaf = colour * mix(1.0, 0.62 + 0.76 * grain.y, w_grain);
+    out.leaf = colour * mix(1.0, 0.5 + 1.0 * grain.y, w_grain);
     out.leaf_normal = normalize(out.leaf_normal + (plane_u(b.major) * (grain.x - 0.5) + plane_v(b.major) * (fract(grain.x * 7.3) - 0.5)) * 0.75 * w_grain);
-    out.open = FAR_OPEN * height * mix(1.0, 0.55 + 0.9 * fract(grain.y * 5.7 + grain.x), w_grain);
+    out.open = FAR_OPEN * height * mix(1.0, 0.45 + 1.1 * fract(grain.y * 5.7 + grain.x), w_grain);
     return out;
 }
 

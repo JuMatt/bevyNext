@@ -9,11 +9,26 @@ import bevy_sprite_render::mesh2d::vertex_output::VertexOutput;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var picture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var picture_sampler: sampler;
-/// x: how much (0 none, 1 all that can be without a halo).
+/// x: how much (0 none, 1 all that can be without a halo); y: how much of the photograph's print
+/// (`print`), 0 to 1.
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> settings: vec4<f32>;
 
 fn root(c: vec3<f32>) -> vec3<f32> {
     return sqrt(max(c, vec3<f32>(0.0)));
+}
+
+/// The curve a photograph of a bright day is printed with, over the tone mapper's: what is darker
+/// than a middle grey goes down by up to a third, and what is nearly white becomes white. The
+/// tone mapper keeps a sky blue, and whites under nine tenths: a forest came out half as light
+/// again as on the photograph the island is held against, sunlit foam and the sun's glitter a pale
+/// paint. By the light of a pixel, its colour kept; whites a little cooler, as a camera set to
+/// daylight has them.
+fn print(c: vec3<f32>) -> vec3<f32> {
+    let light = max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5);
+    let x = pow(light, 1.0 / 2.2);
+    let y = x * mix(0.66, 1.0, smoothstep(0.08, 0.55, x)) + 0.05 * smoothstep(0.885, 0.95, x);
+    let cool = mix(vec3<f32>(1.0), vec3<f32>(0.972, 1.0, 1.04), smoothstep(0.75, 0.92, x));
+    return min(c * (pow(y, 2.2) / light) * cool, vec3<f32>(1.0));
 }
 
 @fragment
@@ -21,7 +36,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let texel = 1.0 / vec2<f32>(textureDimensions(picture));
     let e = textureSampleLevel(picture, picture_sampler, in.uv, 0.0).rgb;
     if settings.x <= 0.0 {
-        return vec4<f32>(e, 1.0);
+        return vec4<f32>(mix(e, print(e), settings.y), 1.0);
     }
     let b = textureSampleLevel(picture, picture_sampler, in.uv + vec2<f32>(0.0, -texel.y), 0.0).rgb;
     let d = textureSampleLevel(picture, picture_sampler, in.uv + vec2<f32>(-texel.x, 0.0), 0.0).rgb;
@@ -40,5 +55,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let lobes = max(-hit_low, hit_high);
     let lobe = max(-0.1875, min(max(lobes.r, max(lobes.g, lobes.b)), 0.0)) * settings.x;
     let sharp = (lobe * (rb + rd + rf + rh) + re) / (4.0 * lobe + 1.0);
-    return vec4<f32>(sharp * sharp, 1.0);
+    let c = sharp * sharp;
+    return vec4<f32>(mix(c, print(c), settings.y), 1.0);
 }
