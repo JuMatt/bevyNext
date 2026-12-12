@@ -2125,6 +2125,12 @@ pub struct TerrainExtension {
     /// Where the sand is white and where black ([`Dem::sand_zones`]), in map coordinates.
     #[uniform(126)]
     pub sand_zones: SandZones,
+    /// The land's relief and light around the camera (`relief.rs`), finer and coarser.
+    #[texture(130)]
+    #[sampler(132)]
+    pub relief_near: Handle<Image>,
+    #[texture(131)]
+    pub relief_far: Handle<Image>,
 }
 
 /// See [`Dem::sand_zones`].
@@ -3351,6 +3357,8 @@ pub fn spawn(
             origin: Vec4::ZERO,
             marks: SandMarkList::default(),
             sand_zones: dem.sand_zones(),
+            relief_near: crate::relief::map(0),
+            relief_far: crate::relief::map(1),
         },
     });
     let chunks_x = dem.width.div_ceil(CHUNK);
@@ -3864,6 +3872,12 @@ pub struct TreeBakeExtension {
     /// x: 1 for leaves, 0 for bark.
     #[uniform(105)]
     pub flags: Vec4,
+    /// The land's relief and light around the camera (`relief.rs`), finer and coarser.
+    #[texture(106)]
+    #[sampler(108)]
+    pub relief_near: Handle<Image>,
+    #[texture(107)]
+    pub relief_far: Handle<Image>,
 }
 
 impl bevy::pbr::MaterialExtension for TreeBakeExtension {
@@ -4244,6 +4258,8 @@ pub fn stream_trees(
                     bounce: tree_bake.bounce.clone(),
                     crown,
                     flags: Vec4::new(if leaf && super::env_or("CROWNS", 1u8) != 0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0),
+                    relief_near: crate::relief::map(0),
+                    relief_far: crate::relief::map(1),
                 },
             })
         };
@@ -4276,6 +4292,8 @@ pub fn stream_trees(
                 bounce: tree_bake.bounce.clone(),
                 crown: Vec4::ZERO,
                 flags: Vec4::new(0.0, 0.0, 1.0, 0.0),
+                relief_near: crate::relief::map(0),
+                relief_far: crate::relief::map(1),
             },
         }));
     }

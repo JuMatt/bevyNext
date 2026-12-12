@@ -90,6 +90,9 @@ mod tahiti;
 mod origin;
 #[path = "meshlet_forest/props.rs"]
 mod props;
+// The land's relief and light, traced on worker threads around the camera
+#[path = "meshlet_forest/relief.rs"]
+mod relief;
 #[cfg(target_os = "macos")]
 #[path = "meshlet_forest/metalfx.rs"]
 mod metalfx;
@@ -950,7 +953,20 @@ fn main() {
             strength: wind,
         })
         .add_plugins((
-            DefaultPlugins.set(WindowPlugin {
+            // (twice the threads Bevy gives to work in the background, three of ten cores: the
+            // land, its forest and its light are all made there, round a bird that flies fast)
+            DefaultPlugins.set(TaskPoolPlugin {
+                task_pool_options: bevy::app::TaskPoolOptions {
+                    async_compute: bevy::app::TaskPoolThreadAssignmentPolicy {
+                        min_threads: 3,
+                        max_threads: 6,
+                        percent: 0.6,
+                        on_thread_spawn: None,
+                        on_thread_destroy: None,
+                    },
+                    ..default()
+                },
+            }).set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Trade Wind: meshlet forest bench".into(),
                     resolution,
@@ -972,6 +988,7 @@ fn main() {
             MaterialPlugin::<tahiti::TerrainMaterial>::default(),
             MaterialPlugin::<tahiti::TreeMaterial>::default(),
             ssgi::SsgiPlugin,
+            relief::ReliefPlugin,
             MaterialPlugin::<tahiti::RiverMaterial>::default(),
             // The sun never moves: the sky's environment light is filtered once, not every frame
             sky_light::StaticSkyLightPlugin,
@@ -3885,6 +3902,8 @@ fn stream_grass(
                     bounce: tree_bake.bounce.clone(),
                     crown: Vec4::ZERO,
                     flags: Vec4::new(0.0, 0.0, 1.0, 0.0),
+                    relief_near: crate::relief::map(0),
+                    relief_far: crate::relief::map(1),
                 },
             })
         };

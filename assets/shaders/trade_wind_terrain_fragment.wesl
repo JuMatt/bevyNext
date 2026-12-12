@@ -592,6 +592,53 @@ fn swash(pm: vec2<f32>, time: f32) -> vec4<f32> {
 /// green four times its red where the trees', and a photograph's, is less than twice.
 const FOREST_GRADE: vec3<f32> = vec3<f32>(1.15, 0.62, 0.95);
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(130) var relief_near: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(131) var relief_far: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(132) var relief_sampler: sampler;
+
+// ---- The land's relief and light around the camera (`relief.rs`): the terrain's and the trees'
+// shaders hold the same code ----
+const RELIEF_SPACING: vec2<f32> = vec2<f32>(4.0, 12.0);
+const RELIEF_SIDE: f32 = 2048.0;
+/// How far from the camera a level goes, in texels: its tiles less the one the camera is in.
+const RELIEF_REACH: f32 = 768.0;
+
+struct Relief {
+    /// The ground's normal, finer than the mesh's.
+    normal: vec3<f32>,
+    /// The sun seen, 0 to 1, with the sharp edge of a shadow cast by land.
+    sun: f32,
+    /// The share of the sky seen.
+    sky: f32,
+    /// How much of this there is here: 0 past its reach and where it is not traced yet.
+    weight: f32,
+}
+
+fn relief_at(map: vec2<f32>) -> Relief {
+    let off = abs(map - view.world_position.xz - globals.origin);
+    let far = max(off.x, off.y);
+    let a = textureSampleLevel(relief_near, relief_sampler, map / (RELIEF_SIDE * RELIEF_SPACING.x), 0.0);
+    let b = textureSampleLevel(relief_far, relief_sampler, map / (RELIEF_SIDE * RELIEF_SPACING.y), 0.0);
+    let reach = RELIEF_SPACING * RELIEF_REACH;
+    let wa = (1.0 - smoothstep(reach.x * 0.8, reach.x, far)) * smoothstep(0.0, 0.05, a.a);
+    let wb = (1.0 - smoothstep(reach.y * 0.8, reach.y, far)) * smoothstep(0.0, 0.05, b.a) * (1.0 - wa);
+    let total = wa + wb;
+    var out: Relief;
+    out.weight = total;
+    if total <= 0.0 {
+        out.normal = vec3<f32>(0.0, 1.0, 0.0);
+        out.sun = 1.0;
+        out.sky = 1.0;
+        return out;
+    }
+    let xz = (a.xy * wa + b.xy * wb) / total;
+    out.normal = normalize(vec3<f32>(xz.x, sqrt(max(1.0 - dot(xz, xz), 0.01)), xz.y));
+    // (each level's depth in the shadow first: mixed as depths, two edges gave a third)
+    out.sun = (smoothstep(0.5, -0.5, a.b) * wa + smoothstep(0.5, -0.5, b.b) * wb) / total;
+    out.sky = (a.a * wa + b.a * wb) / total;
+    return out;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -606,7 +653,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let nxz = baked.xy * 2.0 - 1.0;
     let baked_normal = normalize(vec3<f32>(nxz.x, sqrt(max(1.0 - dot(nxz, nxz), 0.0)), nxz.y));
     let far = smoothstep(900.0, 2200.0, distance);
-    pbr_input.world_normal = normalize(mix(pbr_input.world_normal, baked_normal, far));
+    // (and from the traced relief where it reaches, every gully of a few metres lit and shaded on
+    // its own: from where the mesh's triangles get wider than that)
+    let relief = relief_at(in.world_position.xz + globals.origin);
+    let coarse = mix(pbr_input.world_normal, baked_normal, far);
+    pbr_input.world_normal = normalize(mix(coarse, relief.normal, relief.weight * smoothstep(160.0, 450.0, distance)));
     pbr_input.N = pbr_input.world_normal;
     // Past the shadow maps (450 m), where the forest is drawn, the bake that counts the
     // neighbouring crowns too (the bounce bake's alpha), as the shadow maps do nearer
@@ -614,8 +665,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let crowns_sun = textureSample(bounce_map, bake_sampler, bake_uv).a;
     let crown_shade = saturate(crowns_sun / max(baked.z, 0.02));
     // (the bake knows where the forest is: on bare ground its share is 1)
-    let sun_seen = baked.z * mix(1.0, crown_shade, smoothstep(30.0, 140.0, distance));
-    let sky_seen = mix(1.0, baked.w, 0.85);
+    let sun_seen = mix(baked.z, relief.sun, relief.weight) * mix(1.0, crown_shade, smoothstep(30.0, 140.0, distance));
+    let sky_seen = mix(1.0, mix(baked.w, relief.sky, relief.weight), 0.85);
     // How much forest there is here, from the canopy's height above the ground (cover times
     // `CANOPY_HEIGHT`, 24 m, times its bumps, about 0.78): the stand-in for crowns only as
     // dense as the trees planted (sparse at the forest's edge, where light gets in), not full

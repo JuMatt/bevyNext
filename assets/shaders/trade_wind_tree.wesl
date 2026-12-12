@@ -36,6 +36,53 @@ const BOUNCE_LIGHT: f32 = 1.0;
 /// x: 1 for leaves; y: 1 for a rock; z: 1 for what stands on the ground.
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> tree_flags: vec4<f32>;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var relief_near: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var relief_far: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108) var relief_sampler: sampler;
+
+// ---- The land's relief and light around the camera (`relief.rs`): the terrain's and the trees'
+// shaders hold the same code ----
+const RELIEF_SPACING: vec2<f32> = vec2<f32>(4.0, 12.0);
+const RELIEF_SIDE: f32 = 2048.0;
+/// How far from the camera a level goes, in texels: its tiles less the one the camera is in.
+const RELIEF_REACH: f32 = 768.0;
+
+struct Relief {
+    /// The ground's normal, finer than the mesh's.
+    normal: vec3<f32>,
+    /// The sun seen, 0 to 1, with the sharp edge of a shadow cast by land.
+    sun: f32,
+    /// The share of the sky seen.
+    sky: f32,
+    /// How much of this there is here: 0 past its reach and where it is not traced yet.
+    weight: f32,
+}
+
+fn relief_at(map: vec2<f32>) -> Relief {
+    let off = abs(map - view.world_position.xz - globals.origin);
+    let far = max(off.x, off.y);
+    let a = textureSampleLevel(relief_near, relief_sampler, map / (RELIEF_SIDE * RELIEF_SPACING.x), 0.0);
+    let b = textureSampleLevel(relief_far, relief_sampler, map / (RELIEF_SIDE * RELIEF_SPACING.y), 0.0);
+    let reach = RELIEF_SPACING * RELIEF_REACH;
+    let wa = (1.0 - smoothstep(reach.x * 0.8, reach.x, far)) * smoothstep(0.0, 0.05, a.a);
+    let wb = (1.0 - smoothstep(reach.y * 0.8, reach.y, far)) * smoothstep(0.0, 0.05, b.a) * (1.0 - wa);
+    let total = wa + wb;
+    var out: Relief;
+    out.weight = total;
+    if total <= 0.0 {
+        out.normal = vec3<f32>(0.0, 1.0, 0.0);
+        out.sun = 1.0;
+        out.sky = 1.0;
+        return out;
+    }
+    let xz = (a.xy * wa + b.xy * wb) / total;
+    out.normal = normalize(vec3<f32>(xz.x, sqrt(max(1.0 - dot(xz, xz), 0.01)), xz.y));
+    // (each level's depth in the shadow first: mixed as depths, two edges gave a third)
+    out.sun = (smoothstep(0.5, -0.5, a.b) * wa + smoothstep(0.5, -0.5, b.b) * wb) / total;
+    out.sky = (a.a * wa + b.a * wb) / total;
+    return out;
+}
+
 /// Half the height of a crown beside its radius, and how far into it the sun gets, in radii.
 const CROWN_TALL: f32 = 0.75;
 const CROWN_OPEN: f32 = 0.3;
@@ -147,10 +194,11 @@ fn fragment(
     let crown_shade = saturate(bounce_sample.a / max(baked.b, 0.02));
     // (the crowns' tops stand in the sun: their neighbours shade what is below)
     let self_shade = mix(1.0, mix(crown_shade, 1.0, crown_top), smoothstep(30.0, 140.0, length(vertex_output.world_position.xz - view.world_position.xz)));
-    let sun_seen = smoothstep(0.15, 0.85, baked.b) * self_shade;
+    let relief = relief_at(vertex_output.world_position.xz + globals.origin);
+    let sun_seen = mix(smoothstep(0.15, 0.85, baked.b), relief.sun, relief.weight) * self_shade;
     // Crowns stand 20 to 30 m above the ground the bake measured: they see more of the sky
     // (things on the ground see what the ground sees: `tree_flags.z`)
-    let sky_seen = mix(baked.a, 1.0, select(0.35, 0.0, tree_flags.z > 0.5));
+    let sky_seen = mix(mix(baked.a, relief.sky, relief.weight), 1.0, select(0.35, 0.0, tree_flags.z > 0.5));
     let bounce = bounce_sample.rgb * BOUNCE_LIGHT;
     let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0));
     let lit = select((sun_seen + SKY_SHARE * (sky_seen + bounce)) / (1.0 + SKY_SHARE), vec3<f32>(1.0), outside);

@@ -574,6 +574,8 @@ pub fn stream_props(
                         bounce: tree_bake.bounce.clone(),
                         crown: Vec4::ZERO,
                         flags: Vec4::new(0.0, *moss, 1.0, 0.0),
+                        relief_near: crate::relief::map(0),
+                        relief_far: crate::relief::map(1),
                     },
                 })
             })
