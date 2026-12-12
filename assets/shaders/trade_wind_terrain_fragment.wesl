@@ -23,7 +23,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import super::trade_wind_land::{relief_at, cloud_shade, stand_tone};
+import super::trade_wind_land::{relief_at, cloud_shade, stand_tone, foam_walls};
 @if(!PREPASS_PIPELINE)
 import super::trade_wind_land::leaf_light;
 
@@ -513,6 +513,29 @@ fn height_blend(share: f32, rock_height: f32, plant_height: f32) -> f32 {
     return smoothstep(0.0, 0.2, share * 1.6 - 0.6 + (rock_height - plant_height) * 1.2);
 }
 
+/// One piece of what lies strewn at `p`, at most, in a cell `cell` metres wide, in a `share` of the
+/// cells, `slim` times as wide as long, laid any way: the way out from its middle (x, y), how far out
+/// (z: under 1 on it, large where there is none), its number, 0 to 1 (w). It repeats every 64 m, as
+/// the positions it is asked with do.
+fn strewn(p: vec2<f32>, cell: f32, share: f32, slim: f32) -> vec4<f32> {
+    let g = p / cell;
+    let i = floor(g);
+    let around = 64.0 / cell;
+    let n = i - around * floor(i / around);
+    let h = hash2(n + cell * 977.0);
+    let k = hash2(n.yx + 31.0 + cell * 331.0);
+    if k.x > share {
+        return vec4<f32>(0.0, 0.0, 9.0, 0.0);
+    }
+    let long = 0.2 + 0.2 * k.y;
+    let at = g - i - 0.5 - (vec2<f32>(h.y, fract(h.x * 7.31)) - 0.5) * (1.0 - 2.0 * long);
+    let turn = h.x * 6.2832;
+    let u = vec2<f32>(at.x * cos(turn) + at.y * sin(turn), at.y * cos(turn) - at.x * sin(turn)) / vec2<f32>(long, long * slim);
+    // (no outline is an oval: bitten here, bulging there)
+    let r = length(u) * (0.78 + 0.5 * value_noise(u * 1.6 + h * 37.0));
+    return vec4<f32>(at / long, r, fract(h.y * 5.7 + k.y));
+}
+
 /// Foam's lace: the distance to the nearest wall of a pattern of cells about 1 across (0 on
 /// a wall), their centres drifting with `t`, repeating every `period` cells. Bubbles pack into cells and what is left of
 /// thinning foam is their walls, so cut near 0 this gives strings, cut high a closed sheet.
@@ -599,6 +622,7 @@ const FOREST_GRADE: vec3<f32> = vec3<f32>(1.15, 0.62, 0.95);
 @group(constants::MATERIAL_BIND_GROUP) @binding(133) var tile_albedo: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(134) var tile_normal: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(135) var cloud_shades: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(136) var foam_map: texture_2d<f32>;
 /// The tiles' sides in metres.
 const TILE_METRES: array<f32, 7> = array<f32, 7>(9.0, 7.5, 9.0, 5.0, 5.0, 192.0, 48.0);
 const BROAD: i32 = 0;
@@ -1059,6 +1083,47 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let facet = mix(step(0.5, g0.x) * step(g0.x, 0.535), step(0.5, g1.x) * step(g1.x, 0.535), blend) * glitter;
         slope = mix(slope, tilt * 2.2, facet);
 
+        // What the sea and the trees leave on it: twigs and dry weed in a line where the last
+        // high water turned, and an older one above it; leaves under the trees; here and there the
+        // reef's own rubble. Single pieces to some twenty metres off, their tone further
+        let lie = value_noise(p / 7.3 + 5.0) * 0.6 + value_noise(p / 1.9) * 0.4 - 0.5;
+        let line_1 = (height - 0.6 - 0.26 * lie) / 0.05;
+        let line_2 = (height - 1.02 - 0.34 * lie) / 0.08;
+        let gathered = 0.15 + smoothstep(0.35, 0.8, value_noise(p / 0.93 + 21.0) * 0.6 + value_noise(p / 0.31) * 0.4);
+        let wrack = (exp(-line_1 * line_1) + 0.4 * exp(-line_2 * line_2)) * gathered * (1.0 - soaked);
+        let litter = smoothstep(0.95, 0.5, sand_share) * (0.12 + 0.88 * smoothstep(0.42, 0.7, value_noise(p / 2.3 + 40.0)));
+        let strewn_rubble = smoothstep(0.58, 0.78, value_noise(p / 6.1 + 70.0)) * smoothstep(1.5, 0.4, height) * white;
+        let bits = 1.0 - smoothstep(0.005, 0.022, px);
+        if bits > 0.0 && wrack + litter + strewn_rubble > 0.03 {
+            // (cell, share of cells with a piece, how slim, how it is coloured)
+            for (var k = 0; k < 6; k++) {
+                let cell = array<f32, 6>(0.125, 0.0625, 0.0625, 0.125, 0.125, 0.25)[k];
+                let part = array<f32, 6>(strewn_rubble * 0.14, strewn_rubble * 0.3, wrack * 0.85, wrack * 0.5, litter * 0.5 + wrack * 0.1, litter * 0.6)[k];
+                if part < 0.01 {
+                    continue;
+                }
+                let bit = strewn(pf + f32(k) * 8.0, cell, part, array<f32, 6>(0.36, 0.5, 0.12, 0.28, 0.5, 0.46)[k]);
+                if bit.z > 1.6 {
+                    continue;
+                }
+                // (dead coral, bleached, or grey with what grows on it, pitted)
+                var c = mix(vec3<f32>(0.26, 0.25, 0.23), vec3<f32>(0.74, 0.72, 0.67), smoothstep(0.15, 0.7, bit.w))
+                    * (0.62 + 0.6 * value_noise(pf * 190.0));
+                if k == 2 || k == 3 {
+                    c = mix(vec3<f32>(0.030, 0.022, 0.011), vec3<f32>(0.115, 0.080, 0.044), bit.w * bit.w);
+                } else if k > 3 {
+                    c = mix(vec3<f32>(0.060, 0.035, 0.017), vec3<f32>(0.19, 0.12, 0.042), bit.w);
+                    c = mix(c, vec3<f32>(0.052, 0.072, 0.018), step(0.82, bit.w));
+                }
+                let on = (1.0 - smoothstep(0.82, 1.0, bit.z)) * bits;
+                // (its foot in its own shade)
+                albedo *= 1.0 - 0.45 * (1.0 - smoothstep(0.9, 1.6, bit.z)) * (1.0 - on) * bits;
+                albedo = mix(albedo, c * (1.0 - 0.4 * bit.z * bit.z), on);
+                slope = mix(slope, bit.xy * select(0.8, 0.45, k < 2) + (vec2<f32>(value_noise(pf * 110.0), value_noise(pf * 110.0 + 57.0)) - 0.5) * 0.9, on);
+            }
+        }
+        albedo *= 1.0 - (1.0 - bits) * (0.5 * wrack * value_noise(p / 0.17) + 0.25 * litter);
+
         // What the bird left
         let marks = sand_marks(pf, anchor);
         slope -= clamp(marks.xy, vec2<f32>(-0.9), vec2<f32>(0.9)) * (1.0 - soaked);
@@ -1079,7 +1144,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let running = step(sw.z, 0.6) * smoothstep(-0.06, 0.0, height);
             sheet = smoothstep(0.0, 0.2, behind) * running;
             let bent = pf + (vec2<f32>(value_noise(pf * 3.1 + 3.0), value_noise(pf * 3.1 + 31.0)) - 0.5) * 0.3;
-            let walls = min(foam_cells(bent * 4.0, globals.time * 0.6, 256.0), foam_cells(bent * 12.0, globals.time, 768.0) * 1.7);
+            let walls = foam_walls(bent, 1.6, px, foam_map, mountain_sampler);
             // (thick at the front on the way up; behind it and on the way back it opens into
             // lace, the holes growing until only strings are left)
             let draining = smoothstep(0.22, 0.6, sw.z);

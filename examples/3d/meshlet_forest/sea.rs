@@ -10,10 +10,14 @@
 
 use super::{cumulus::CloudShade, env_or, origin::MapOrigin, tahiti::FftCalm};
 use bevy::{
+    asset::{uuid_handle, RenderAssetUsages},
+    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
     render::{
         render_asset::RenderAssets,
-        render_resource::{Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect},
+        render_resource::{
+            Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureDimension, TextureFormat,
+        },
         renderer::RenderQueue,
         texture::GpuImage,
         MainWorld, Render, RenderApp, RenderSystems,
@@ -48,11 +52,53 @@ struct SeaUpload {
     patches: Vec<Patch>,
 }
 
+/// The foam's pattern with its mipmaps, for the swash on the sand and the surf (`foam_walls` in
+/// `trade_wind_land.wesl`).
+pub const FOAM_MAP: Handle<Image> = uuid_handle!("0b7c2a46-6f0e-4c0d-8a55-2f7c1d9e4b61");
+
+fn foam_map() -> Image {
+    let side = WATER_FOAM_TEXTURE_SIZE as usize;
+    let mut level = grown("sea_foam.bin", side).unwrap_or_else(|| {
+        foam_texture_image(WATER_FOAM_TEXTURE_SIZE).data.unwrap_or_default().iter().step_by(4).copied().collect()
+    });
+    let (mut data, mut size, mut mips) = (Vec::new(), side, 0);
+    loop {
+        data.extend_from_slice(&level);
+        mips += 1;
+        if size == 1 {
+            break;
+        }
+        let half = size / 2;
+        let at = |x: usize, y: usize| level[y * size + x] as u32;
+        level = (0..half * half)
+            .map(|k| {
+                let (x, y) = (k % half * 2, k / half * 2);
+                ((at(x, y) + at(x + 1, y) + at(x, y + 1) + at(x + 1, y + 1) + 2) / 4) as u8
+            })
+            .collect();
+        size = half;
+    }
+    let extent = Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: 1 };
+    let mut image = Image::new(extent, TextureDimension::D2, data[..side * side].to_vec(), TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = mips;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    image
+}
+
 /// `SEA_LIGHT=0`: the sea as its shader has it.
 pub struct SeaPlugin;
 
 impl Plugin for SeaPlugin {
     fn build(&self, app: &mut App) {
+        app.world_mut().resource_mut::<Assets<Image>>().insert(FOAM_MAP.id(), foam_map()).expect("a handle of its own");
         if env_or("SEA_LIGHT", 1u8) == 0 {
             return;
         }

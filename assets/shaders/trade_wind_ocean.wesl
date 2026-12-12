@@ -25,6 +25,7 @@ import bevy_pbr::render::{
     pbr_types,
     pbr_functions,
 };
+import super::trade_wind_land::foam_walls;
 
 @if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE)
 import bevy_pbr::render::{
@@ -48,6 +49,9 @@ import bevy_pbr::render::{
 /// one layer per frame.
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var spectrum: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var spectrum_sampler: sampler;
+/// The foam's pattern (`foam_walls`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var foam_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var foam_sampler: sampler;
 const SPECTRUM_TILE: f32 = 160.0;
 const SPECTRUM_FRAMES: f32 = 32.0;
 const SPECTRUM_PERIOD: f32 = 24.0;
@@ -585,8 +589,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // (bent by noise: straight cell walls drew a net of ruled lines where the foam is thin)
     let local = local_flat + (vec2<f32>(value_noise(local_flat * 1.1 + 3.0), value_noise(local_flat * 1.1 + 31.0)) - 0.5) * 0.9
         + (vec2<f32>(value_noise(local_flat * 3.7), value_noise(local_flat * 3.7 + 17.0)) - 0.5) * 0.25;
-    let walls = foam_cells(local * 1.5, globals.time * 0.5, 96.0);
-    let walls_fine = foam_cells(local * 4.5, globals.time * 0.8, 288.0);
+    let foam_pixel = length(fwidth(p.xz));
+    let walls = foam_walls(local, 6.4, foam_pixel, foam_map, foam_sampler);
+    let walls_fine = foam_walls(local, 1.6, foam_pixel, foam_map, foam_sampler);
     // (and thin foam is not a whole net but scraps of one)
     let scraps = smoothstep(0.38, 0.62, value_noise(local_flat * 0.8 + vec2<f32>(globals.time * 0.07, 0.0)) * 0.6 + value_noise(local_flat * 2.9) * 0.4);
     let strings = 1.0 - smoothstep(0.0, 0.3, walls);
@@ -617,7 +622,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let near_shore = 1.0 - smoothstep(250.0, 650.0, distance);
     let density = saturate((max(coming, afloat) * (0.75 + 0.5 * streaks) + crest) * surf * exp(-max(off, 0.0) * (1.0 - surf) / 2.0)) * near_shore;
     // (thin foam in the small cells only: in the large ones it was a net of long veins)
-    let shore = mix(density, foam_lace(density, mix(walls_fine * 1.7, min(walls, walls_fine * 1.7), smoothstep(0.3, 0.7, density))) * (0.8 + 0.2 * tear) * mix(scraps, 1.0, smoothstep(0.25, 0.6, density)), lace_near);
+    let shore = mix(density, foam_lace(density, mix(walls_fine, min(walls, walls_fine), smoothstep(0.3, 0.7, density))) * (0.8 + 0.2 * tear) * mix(scraps, 1.0, smoothstep(0.25, 0.6, density)), lace_near);
     foam = saturate(foam + shore);
     // Whitecaps where the wind sea's crests pinch, sparse out at sea
     foam = saturate(foam + smoothstep(0.5, 0.9, compression) * 0.6 * scale);

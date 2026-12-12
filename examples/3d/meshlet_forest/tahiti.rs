@@ -2140,6 +2140,9 @@ pub struct TerrainExtension {
     /// The clouds' shade (`cumulus::SHADE_MAP`).
     #[texture(135, dimension = "2d_array")]
     pub cloud_shades: Handle<Image>,
+    /// The foam's pattern (`sea::FOAM_MAP`), for the swash.
+    #[texture(136)]
+    pub foam: Handle<Image>,
     /// What the bird left in the sand ([`SandMarks`]).
     #[uniform(125)]
     pub marks: SandMarkList,
@@ -2404,6 +2407,10 @@ pub struct OceanMaterial {
     #[texture(5, dimension = "2d_array")]
     #[sampler(6)]
     pub spectrum: Handle<Image>,
+    /// The foam's pattern (`sea::FOAM_MAP`).
+    #[texture(8)]
+    #[sampler(9)]
+    pub foam: Handle<Image>,
 }
 
 impl Material for OceanMaterial {
@@ -3387,6 +3394,7 @@ pub fn spawn(
             tile_albedo: tiles.albedo,
             tile_normal: tiles.normal,
             cloud_shades: crate::cumulus::SHADE_MAP,
+            foam: crate::sea::FOAM_MAP,
             origin: Vec4::ZERO,
             marks: SandMarkList::default(),
             sand_zones: dem.sand_zones(),
@@ -3480,6 +3488,7 @@ if fft_ocean() {
             sea: images.add(sea_texture(&dem)),
             sand: sand[0].clone(),
             spectrum: images.add(ocean_fft::ocean_texture(Vec2::new(0.8, 0.6), 9.0)),
+            foam: crate::sea::FOAM_MAP,
         });
         commands.spawn((
             Mesh3d(meshes.add(ocean_mesh())),
@@ -3500,6 +3509,7 @@ if fft_ocean() {
             sea: images.add(sea_texture(&dem)),
             sand: sand[0].clone(),
             spectrum: images.add(ocean_fft::ocean_texture(Vec2::new(0.8, 0.6), 9.0)),
+            foam: crate::sea::FOAM_MAP,
         });
         commands.spawn((
         Mesh3d(meshes.add(ocean_mesh())),

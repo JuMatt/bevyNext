@@ -88,6 +88,16 @@ fn cloud_shade(p: vec3<f32>, shade: texture_2d_array<f32>, shade_sampler: sample
 /// `open`: the share of the sky's light that gets there; `sun`: of the sun's, before the shadow
 /// maps; `sky_tint`: the share of the sky the land around leaves open and what that land sends back;
 /// `bent`: the way out of the crown.
+// ---- Foam ----
+/// How far `p` is from the threads of a sheet of foam that thins: 0 on them to 1 in the middle of
+/// its widest holes, evenly spread, so that cut at a share it covers that share. The pattern grown in
+/// `docs/trade_wind/grow_sea.py`, `tile` metres a repeat, swaying a little; `size`: metres a pixel.
+fn foam_walls(p: vec2<f32>, tile: f32, size: f32, pattern: texture_2d<f32>, pattern_sampler: sampler) -> f32 {
+    let q = p / tile;
+    let sway = vec2<f32>(sin(globals.time * 0.7 + q.y * 9.0), cos(globals.time * 0.6 + q.x * 8.0)) * 0.012;
+    return 1.0 - textureSampleLevel(pattern, pattern_sampler, q + sway, max(log2(size / tile * 256.0) - 0.5, 0.0)).r;
+}
+
 // ---- Stands of trees ----
 fn stand_hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);

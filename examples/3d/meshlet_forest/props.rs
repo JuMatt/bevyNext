@@ -17,7 +17,7 @@ use bevy::{
     light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology},
     pbr::experimental::meshlet::{
-        MeshletCell, MeshletMesh, MeshletMesh3d, MeshletTwoSided, MeshletWindSway,
+        MeshletBuildSettings, MeshletCell, MeshletMesh, MeshletMesh3d, MeshletTwoSided, MeshletWindSway,
         MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     },
     platform::collections::HashMap,
@@ -187,16 +187,20 @@ pub fn load_kit(mut commands: Commands) {
     let pool = AsyncComputeTaskPool::get();
     let meshes = PIECES
         .iter()
-        .map(|&(name, _, _)| {
+        .map(|&(name, _, class)| {
             Some(pool.spawn(async move {
                 let path = root().join(format!("props/{name}.mesh"));
                 let (mesh, size, bytes) = read_mesh(&path).unwrap_or_else(|| panic!("could not read {}", path.display()));
                 // (the cache is named after the source's size: a new conversion bakes again)
-                let cache = root().join(format!("cache/prop_{name}_{bytes}.meshlet"));
+                // (what is thin goes where it is too small to see: kept, a branch twenty metres off was
+                // a few loose triangles)
+                let thin = matches!(class, Class::Branch | Class::Log);
+                let cache = root().join(format!("cache/prop_{name}_{bytes}{}.meshlet", if thin { "_thin" } else { "" }));
                 if let Some(baked) = File::open(&cache).ok().and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok()) {
                     return (baked, size);
                 }
-                let baked = MeshletMesh::from_mesh(&mesh, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR)
+                let settings = MeshletBuildSettings { two_sided: false, drop_small_pieces: thin };
+                let baked = MeshletMesh::from_mesh_with(&mesh, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR, settings)
                     .unwrap_or_else(|e| panic!("{name} does not convert to a meshlet mesh: {e:?}"));
                 if let Ok(file) = File::create(&cache) {
                     let _ = baked.write_to(&mut BufWriter::new(file));
