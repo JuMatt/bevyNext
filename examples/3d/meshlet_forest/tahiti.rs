@@ -2293,6 +2293,9 @@ pub struct TerrainExtension {
     /// The foam's pattern (`sea::FOAM_MAP`), for the swash.
     #[texture(136)]
     pub foam: Handle<Image>,
+    /// The forest's shade (`canopy_shade::SHADE_MAP`).
+    #[texture(137, dimension = "2d_array")]
+    pub canopy_shades: Handle<Image>,
     /// What the bird left in the sand ([`SandMarks`]).
     #[uniform(125)]
     pub marks: SandMarkList,
@@ -3551,6 +3554,7 @@ pub fn spawn(
             tile_normal: tiles.normal,
             cloud_shades: crate::cumulus::SHADE_MAP,
             foam: crate::sea::FOAM_MAP,
+            canopy_shades: crate::canopy_shade::SHADE_MAP,
             origin: Vec4::ZERO,
             marks: SandMarkList::default(),
             sand_zones: dem.sand_zones(),
@@ -4055,6 +4059,9 @@ pub struct TreeBakeExtension {
     /// Each one's radius, its foot over the ground and its height over that.
     #[uniform(115)]
     pub form_sizes: [Vec4; GROWN.len()],
+    /// The forest's shade (`canopy_shade::SHADE_MAP`).
+    #[texture(116, dimension = "2d_array")]
+    pub canopy_shades: Handle<Image>,
 }
 
 impl bevy::pbr::MaterialExtension for TreeBakeExtension {
@@ -4142,6 +4149,8 @@ pub struct Grown {
     pub sort: Sort,
     /// Its crown's radius in metres, at scale 1.
     pub radius: f32,
+    /// Its number among [`GROWN`].
+    pub number: usize,
 }
 
 /// The sorts of grown plants, each with two or three variants.
@@ -4183,7 +4192,7 @@ impl Grown {
             "Fern_B" => (Sort::Fern, 2.0),
             _ => return None,
         };
-        Some(Self { sort, radius })
+        Some(Self { sort, radius, number: GROWN.iter().position(|grown| *grown == name)? })
     }
 }
 
@@ -4282,6 +4291,33 @@ impl Drawn {
 }
 
 impl Forest {
+    /// What stands in the cells that a rectangle of the map touches, by kind. `None` while some of
+    /// it is not planted yet (with its small plants, if `fine`); what is further from the camera
+    /// than anything is planted (`eye`) counts as bare.
+    pub fn standing(&self, min: Vec2, max: Vec2, fine: bool, eye: Vec2) -> Option<Vec<(usize, Arc<[Transform]>)>> {
+        let (a, b) = ((min / BLOCK).floor().as_ivec2(), (max / BLOCK).floor().as_ivec2());
+        let mut out = Vec::new();
+        for z in a.y..=b.y {
+            for x in a.x..=b.x {
+                let corner = Vec2::new(x as f32, z as f32) * BLOCK;
+                let Some(block) = self.blocks.get(&(x, z)).filter(|block| block.fine || !fine) else {
+                    if eye.clamp(corner, corner + BLOCK).distance(eye) > tree_radius() - 10.0 {
+                        continue;
+                    }
+                    return None;
+                };
+                for (k, cell) in block.trees.iter().enumerate() {
+                    let cell_min = corner + Vec2::new((k as i32 % BLOCK_CELLS) as f32, (k as i32 / BLOCK_CELLS) as f32) * TREE_CELL;
+                    if cell_min.cmpgt(max).any() || (cell_min + TREE_CELL).cmplt(min).any() {
+                        continue;
+                    }
+                    out.extend(cell.iter().map(|(kind, trees)| (*kind, trees.instances.clone())));
+                }
+            }
+        }
+        Some(out)
+    }
+
     pub fn new(kinds: Vec<TreeKind>) -> Self {
         let shared = Arc::new(kinds.clone());
         Self { kinds, baked: Vec::new(), blocks: HashMap::default(), pending: HashMap::default(), shared, leaving: Vec::new() }
@@ -4529,6 +4565,7 @@ pub fn stream_trees(
                     tile_albedo: tiles.map(|t| t.albedo.clone()),
                     tile_normal: tiles.map(|t| t.normal.clone()),
                     cloud_shades: crate::cumulus::SHADE_MAP,
+                    canopy_shades: crate::canopy_shade::SHADE_MAP,
                     form_a: tiles.map(|t| t.forms[0].clone()),
                     form_b: tiles.map(|t| t.forms[1].clone()),
                     form_sizes: tiles.map_or([Vec4::ONE; GROWN.len()], |t| t.form_sizes),

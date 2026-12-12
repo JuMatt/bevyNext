@@ -81,13 +81,12 @@ fn tolerated_error(lod_sphere: vec4<f32>, instance_id: u32, max_pixel_error: f32
 /// The share of a run's leaves still drawn where `error` is tolerated (over 1.43 all of them):
 /// `foliage_share` in `from_mesh.rs`.
 fn foliage_share(error: f32, thin: vec2<f32>) -> f32 {
-    if error <= thin.x {
-        return 1.4286;
+    let t = (error - thin.x) / (thin.y - thin.x);
+    if t < 0.167 {
+        return mix(1.4286, 0.5, smoothstep(0.0, 0.167, t));
     }
-    let t = saturate((error - thin.x) / (thin.y - thin.x));
-    let out = saturate((t - 0.35) / 0.65);
-    let near = thin.x / error;
-    return 1.4286 * near * near * (1.0 - out * out * (3.0 - 2.0 * out));
+    let near = mix(thin.x, thin.y, 0.167) / error;
+    return 0.5 * near * near * (1.0 - smoothstep(0.45, 1.0, t));
 }
 
 /// How much of an instance is drawn `distance` metres from the camera (`MeshletFade`): all of it

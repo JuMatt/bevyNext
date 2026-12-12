@@ -18,7 +18,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import super::trade_wind_land::{relief_at, cloud_shade, stand_tone};
+import super::trade_wind_land::{relief_at, cloud_shade, stand_tone, canopy_shade};
 @if(!PREPASS_PIPELINE)
 import super::trade_wind_land::leaf_light;
 
@@ -56,6 +56,7 @@ const BOUNCE_LIGHT: f32 = 1.0;
 @group(constants::MATERIAL_BIND_GROUP) @binding(114) var form_b: texture_2d_array<f32>;
 /// A crown's radius, its foot over the ground, its height over that.
 @group(constants::MATERIAL_BIND_GROUP) @binding(115) var<uniform> form_sizes: array<vec4<f32>, 16>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(116) var canopy_shades: texture_2d_array<f32>;
 /// A texel of them, in crown radii.
 const FORM_TEXEL: f32 = 1.5708 / 128.0;
 /// The tiles' sides in metres (`LEAVES` in `grow_trees.py`), and their texels.
@@ -331,6 +332,8 @@ fn fragment(
     pbr_input.diffuse_occlusion *= select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
     pbr_input.specular_occlusion *= select(sky_seen, 1.0, outside);
     pbr_input.directional_shadow_factor *= select(sun_seen, 1.0, outside) * crown_sun;
+    let canopy = canopy_shade(on_map, length(vertex_output.world_position.xyz - view.world_position.xyz), canopy_shades, relief_sampler);
+    pbr_input.directional_shadow_far = canopy;
 
 @if(MESHLET_MESH_MATERIAL_PASS) {
     // Where a plant or a rock meets the ground little light gets in: its foot is darker, and
@@ -353,13 +356,13 @@ fn fragment(
     if tree_flags.w > 0.5 {
         let tint = select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
         let sun = select(sun_seen, 1.0, outside) * f.sun;
-        out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), f.normal, f.bent, f.albedo, f.sky, sun, tint), 1.0);
+        out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), f.normal, f.bent, f.albedo, f.sky, sun, tint, canopy), 1.0);
     } else if tree_flags.x > 0.5 {
         // Palms and other leaves that are not the grown trees': the same light
         let tint = select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
         let sun = select(sun_seen, 1.0, outside) * crown_sun;
         let up = normalize(pbr_input.N + vec3<f32>(0.0, 1.2, 0.0));
-        out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), pbr_input.N, up, pbr_input.material.base_color.rgb, leaf_open * 0.8, sun, tint), 1.0);
+        out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), pbr_input.N, up, pbr_input.material.base_color.rgb, leaf_open * 0.8, sun, tint, canopy), 1.0);
     } else {
         out.color = apply_pbr_lighting(pbr_input);
     }

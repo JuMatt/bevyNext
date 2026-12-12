@@ -119,14 +119,14 @@ fn raster_share(cluster: InstancedOffset) -> f32 {
 
 /// How large piece `piece` of the `pieces` of a cluster of foliage is drawn: the pieces go one
 /// after the other from the last, each shrinking into its first point while the next ones start
-/// to, and those left grow, so that a leaf stays as large on the screen. 0: it is gone.
-/// (`foliage_share` in `from_mesh.rs` gives the share)
+/// to, and those left grow once the hidden ones are gone, so that a leaf stays as large on the
+/// screen. 0: it is gone. (`foliage_share` in `from_mesh.rs` gives the share)
 fn meshlet_piece_scale(kind: u32, share: f32, piece: u32, pieces: u32) -> f32 {
     let rank = (f32(piece) + 0.5) / f32(pieces);
     let left = saturate((1.0 - rank / max(share, 1.0e-4)) / 0.3);
     // (of all the pieces of its run: a cluster holds the first half of them, the first quarter...)
     let of_all = share / f32(1u << (kind - MESHLET_FADE_PIECES));
-    return left * left * (3.0 - 2.0 * left) * clamp(sqrt(1.4286 / max(of_all, 1.0e-4)), 1.0, 2.0);
+    return left * left * (3.0 - 2.0 * left) * clamp(sqrt(0.5 / max(of_all, 1.0e-4)), 1.0, 2.0);
 }
 
 const CENTIMETERS_PER_METER = 100.0;

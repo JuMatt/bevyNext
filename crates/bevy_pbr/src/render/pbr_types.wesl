@@ -121,6 +121,10 @@ struct PbrInput {
     /// Multiplier applied to all directional lights before cascade and contact shadows,
     /// use this for custom shadow maps. Defaults to 1.0.
     directional_shadow_factor: f32,
+    /// What stands in for the cascades' shadow of directional lights, and how far it does, 0 to 1:
+    /// for shadows kept in some other way past the distance cascades are sharp for. Defaults to
+    /// nothing in place of them.
+    directional_shadow_far: vec2<f32>,
 };
 
 /// Creates a PbrInput with default values
@@ -149,6 +153,7 @@ fn pbr_input_new() -> PbrInput {
 
     pbr_input.flags = 0u;
     pbr_input.directional_shadow_factor = 1.0;
+    pbr_input.directional_shadow_far = vec2<f32>(1.0, 0.0);
 
     return pbr_input;
 }

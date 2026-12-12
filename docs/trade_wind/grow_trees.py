@@ -8,9 +8,10 @@ near and far are the same tree:
 - *leaves* (near): sprigs of leaves set on its surface, each a folded leaf of 8 triangles with
   the photograph of a real leaf (Poly Haven's island trees, CC0), or a frond; and behind them a
   *core*, the same surface a forearm further in: what is seen between leaves is more foliage.
-  Each leaf also in 4 and in 2 triangles; and all in patches of a few hundred neighbours, in an
-  order drawn at random: with distance a patch loses its leaves one after the other from the end
-  of that order, each shrinking into its stem, and those left grow (`MeshletMesh::from_foliage`);
+  Each leaf also in 4 and in 2 triangles; and all in patches of a few hundred neighbours, in
+  order of how far out of the crown's surface they stand: with distance a patch loses its leaves
+  one after the other from the end of that order, each shrinking into its stem, those first that
+  the surface hides as it comes in, and those left grow (`MeshletMesh::from_foliage`);
 - *shell* (far): its surface itself, closed, with the share of the sky each point sees baked in,
   drawn with the foliage tile below. It comes in behind the leaves before the first of them goes,
   and is all there is left once they are a pixel long: no holes, no shards, and it simplifies down
@@ -29,7 +30,7 @@ plants and seen from above: what the land is drawn with past the last real ones.
 Writes assets/trade_wind/grown/<name>.glb (wood, leaves), <name>.leaves, <name>.shell, forms/<name>_{a,b}.png,
 forms.bin (their sizes), tiles/*.png, atlas_*.png.
 Usage, from the repository's root: python3 docs/trade_wind/grow_trees.py [name ...]   (numpy, scipy, numba, scikit-image, Pillow)
-(names: the plants', `tiles`, `canopy`; none: all)"""
+(names: the plants', `tiles`, `canopy`, `tops`; none: all)"""
 import json, os, struct, sys, time
 import numpy as np
 import numba as nb
@@ -69,8 +70,8 @@ SPECIES = {
     "Scrub_B": dict(leaf="scrub", seed=42, radius=1.7, crown=1.7, under=0.5, trunk=0.3, lobe=0.85, head=0.4, flat=1.9, uneven=0.3, sprigs=0.2),
     "Scrub_C": dict(leaf="scrub", seed=43, radius=2.8, crown=1.2, under=0.5, trunk=0.25, lobe=1.05, head=0.45, flat=2.3, uneven=0.34, sprigs=0.22),
     # thickets of false staghorn fern (anuhe, Dicranopteris): low, rounded, bright
-    "Fern_A": dict(leaf="fern", seed=51, radius=3.8, crown=0.95, under=0.5, trunk=0.05, lobe=1.05, head=0.44, flat=2.2, uneven=0.42, sprigs=0.22),
-    "Fern_B": dict(leaf="fern", seed=52, radius=3.0, crown=1.15, under=0.5, trunk=0.05, lobe=0.95, head=0.42, flat=2.0, uneven=0.4, sprigs=0.22),
+    "Fern_A": dict(leaf="fern", seed=51, radius=3.8, crown=0.95, under=0.5, trunk=0.05, lobe=1.05, head=0.44, flat=2.2, uneven=0.42, sprigs=0.28),
+    "Fern_B": dict(leaf="fern", seed=52, radius=3.0, crown=1.15, under=0.5, trunk=0.05, lobe=0.95, head=0.42, flat=2.0, uneven=0.4, sprigs=0.28),
 }
 
 # `size`: a leaf's length in metres, from and to. `wide`: its breadth beside the photograph's.
@@ -477,14 +478,15 @@ def patches(at, size):
     return out
 
 
-def save_leaves(path, at, levels, core, length, rng):
+def save_leaves(path, at, levels, core, length, out):
     """`MeshletMesh::from_foliage`'s leaves: how many, how long on average, how many patches and
     where each ends; then for each level the points and the triangles a leaf has, the pieces it
     can lose one by one, its triangles, and every leaf's points (position, normal, texture
-    coordinates). Then the core: points, triangles."""
+    coordinates). Then the core: points, triangles. `out`: how far out each leaf stands, by which
+    they are kept."""
     size = 512 // levels[-1][4]
     runs = patches(at, size)
-    order = np.concatenate([rng.permutation(r) for r in runs])
+    order = np.concatenate([r[np.argsort(-out[r])] for r in runs])
     with open(path, "wb") as h:
         h.write(b"TWLV" + struct.pack("<IfI", len(at), float(length), len(runs)))
         h.write(np.cumsum([len(r) for r in runs]).astype("<u4").tobytes())
@@ -715,7 +717,11 @@ def grow(name, outlines):
     # atlas, which repeats)
     plant = list(SPECIES).index(name)
     place = lambda u: np.stack([u[..., 0], (u[..., 1] + layer) / len(LAYERS) + 2.0 * plant], -1)
-    save_leaves(f"{OUT}/{name}.leaves", stem, [(a + up, place(u), n_, t, k) for a, u, n_, t, k in levels], (cp + up, cn, cu, cf), length.mean(), rng)
+    # (how far out of the surface its middle is, in leaf lengths, and some chance)
+    middle = levels[0][0].mean(1)
+    stands = ndimage.map_coordinates(c["field"], ((middle - c["lo"]) / c["voxel"]).T, order=1, mode="nearest")
+    stands = stands / length.mean() + np.random.default_rng(spec["seed"] + 99).uniform(0, 0.35, len(stands))
+    save_leaves(f"{OUT}/{name}.leaves", stem, [(a + up, place(u), n_, t, k) for a, u, n_, t, k in levels], (cp + up, cn, cu, cf), length.mean(), stands)
     wp, p = wp + up, p + up
     save_glb(f"{OUT}/{name}.glb", name, [(wp, vertex_normals(wp, wt), wu, wt), leaves_and_core])
     # The shell: position, normal, and where a leaf has texture coordinates: 8 for each plant up to
@@ -882,6 +888,27 @@ def from_above(name):
     return out.reshape(n, n, 7)
 
 
+TOP = 48
+
+
+def make_tops():
+    """tops.bin: how high each plant stands over its foot, seen from above: half the side of its
+    square in metres, then TOP x TOP heights (-9 where there is nothing). What casts shade, for
+    the shade the game traces over the forest (`canopy_shade.rs`)."""
+    with open(f"{OUT}/tops.bin", "wb") as h:
+        for name in SPECIES:
+            y = from_above(name)[:, :, 0]
+            half = len(y) * TEXEL / 2
+            at = np.minimum((np.arange(len(y)) + 0.5) / len(y) * TOP, TOP - 1).astype(int)
+            rows, cols = np.meshgrid(at, at, indexing="ij")
+            k = (rows * TOP + cols).ravel(); met = (y > -8).ravel()
+            n = np.bincount(k, minlength=TOP * TOP); m = np.bincount(k, met, TOP * TOP)
+            s = np.bincount(k, np.where(met, y.ravel(), 0), TOP * TOP)
+            out = np.where(m > 0.4 * n, s / np.maximum(m, 1), -9.0)
+            h.write(struct.pack("<f", half) + out.astype("<f4").tobytes())
+            print(f"{name}: {2 * half:.1f} m across, up to {out.max():.1f} m, {100 * (out > -8).mean():.0f} % covered", flush=True)
+
+
 @nb.njit(fastmath=True)
 def stand(tile, metres, plant, x, z, turn, scale, tall, colour):
     """Sets a plant into the patch: where it is the highest thing."""
@@ -966,7 +993,7 @@ def make_canopies():
 
 if __name__ == "__main__":
     os.makedirs(f"{OUT}/tiles", exist_ok=True)
-    names = sys.argv[1:] or list(SPECIES) + ["tiles", "canopy"]
+    names = sys.argv[1:] or list(SPECIES) + ["tiles", "canopy", "tops"]
     outlines = leaf_outlines()
     if "tiles" in names:
         make_atlas()
@@ -975,6 +1002,8 @@ if __name__ == "__main__":
     form_sizes()
     if "canopy" in names:
         make_canopies()
+    if "tops" in names:
+        make_tops()
     for name in names:
         if name in SPECIES:
             grow(name, outlines)

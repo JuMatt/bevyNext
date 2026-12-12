@@ -76,21 +76,25 @@ pub struct MeshletProxy<'a> {
 /// [`MeshletLodSettings`]: super::MeshletLodSettings
 #[derive(Clone, Copy, Debug)]
 pub struct MeshletFoliage<'a> {
-    /// The crown's surface, closed, with leaves on both sides of it. It is simplified as any mesh,
-    /// its errors counting [`Self::shell_error_scale`] times over.
+    /// The crown's surface, closed, with leaves on both sides of it. It is simplified as any mesh.
     pub shell: &'a Mesh,
     /// The errors between which the shell comes in, pixel by pixel.
     pub shell_in: [f32; 2],
-    pub shell_error_scale: f32,
-    /// How far the shell is simplified to begin with.
+    /// What an error of the shell counts for, on top of the one it comes in at: so many times
+    /// itself, and so many times its square. Little while leaves cover it, more once its outline is
+    /// all there is of the crown's.
+    pub shell_error: [f32; 2],
+    /// How far the shell and the core are simplified to begin with.
     pub shell_simplify: f32,
+    pub core_simplify: f32,
     /// What is seen between the leaves while the shell is not there.
     pub core: &'a Mesh,
     /// The leaves' levels of detail, the finest first, each with all the leaves in the same order.
     /// The last is the one that is thinned: every piece of it (a leaf, or part of one) is four
     /// points and two triangles, the first point the one it shrinks into.
     pub levels: &'a [MeshletLeafLevel],
-    /// Where each run of neighbouring leaves ends. A run loses its leaves from the end.
+    /// Where each run of neighbouring leaves ends. A run loses its leaves from the end: first
+    /// should go those the shell hides.
     pub patches: &'a [u32],
     /// The errors between which the leaves go, one after the other ([`foliage_share`]).
     pub thin: [f32; 2],
@@ -118,17 +122,25 @@ const THINNED_LEVELS: usize = 4;
 /// those drawn are on their way out (`meshlet_piece_scale` in `bindings.wesl`).
 const FOLIAGE_WHOLE: f32 = 1.0 / 0.7;
 
+/// The share left once those are gone that the shell hides, and how far between the two errors
+/// that is.
+const FOLIAGE_SEEN: f32 = 0.5;
+const FOLIAGE_HIDDEN: f32 = 0.167;
+
 /// The share of a run's leaves still drawn (over [`FOLIAGE_WHOLE`] all of them, in full) where
-/// `error` is tolerated: as many to a pixel as where they start to go, then fewer, none from
-/// `thin[1]` on. (`foliage_share` in `cull_shared.wesl`)
+/// `error` is tolerated: without those the shell hides as soon as it is there, then as many to a
+/// pixel as by then, then fewer, none from `thin[1]` on. (`foliage_share` in `cull_shared.wesl`)
 pub(crate) fn foliage_share(error: f32, thin: [f32; 2]) -> f32 {
-    if error <= thin[0] {
-        return FOLIAGE_WHOLE;
+    let smooth = |t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let t = (error - thin[0]) / (thin[1] - thin[0]);
+    if t < FOLIAGE_HIDDEN {
+        return FOLIAGE_WHOLE + (FOLIAGE_SEEN - FOLIAGE_WHOLE) * smooth(t / FOLIAGE_HIDDEN);
     }
-    let t = ((error - thin[0]) / (thin[1] - thin[0])).clamp(0.0, 1.0);
-    let out = ((t - 0.35) / 0.65).clamp(0.0, 1.0);
-    let near = thin[0] / error;
-    FOLIAGE_WHOLE * near * near * (1.0 - out * out * (3.0 - 2.0 * out))
+    let near = (thin[0] + FOLIAGE_HIDDEN * (thin[1] - thin[0])) / error;
+    FOLIAGE_SEEN * near * near * (1.0 - smooth((t - 0.45) / 0.55))
 }
 
 /// The error at which that share is left.
@@ -307,10 +319,20 @@ impl MeshletMesh {
         // stand-in started with.
         let mut error_limit = proxy.map_or(f32::INFINITY, |proxy| proxy.mesh_error);
         let mut base_error = foliage.map(|foliage| foliage.shell_in[0]);
-        let error_scale = proxy.map_or(
-            foliage.map_or(1.0, |foliage| foliage.shell_error_scale),
-            |proxy| proxy.error_scale,
-        );
+        // (a stand-in's errors count for more or less than themselves: so many times, and so many
+        // times their square)
+        let counts = foliage.map_or([proxy.map_or(1.0, |proxy| proxy.error_scale), 0.0], |foliage| {
+            foliage.shell_error
+        });
+        let counted = |error: f32| error * (counts[0] + counts[1] * error);
+        let uncounted = |counted: f32| {
+            if counts[1] == 0.0 {
+                counted / counts[0]
+            } else {
+                let half = counts[0] * 0.5;
+                ((half * half + counts[1] * counted.max(0.0)).sqrt() - half) / counts[1]
+            }
+        };
         while !simplification_queue.is_empty() || proxy.is_some() {
             // The mesh is as coarse as it may get: its stand-in takes over
             if simplification_queue.is_empty()
@@ -513,7 +535,7 @@ impl MeshletMesh {
                 }
                 // (a stand-in's errors come on top of what it is taken for)
                 if let Some(base_error) = base_error {
-                    group_error = base_error + group_error * error_scale;
+                    group_error = base_error + counted(group_error);
                 }
 
                 // Force the group error to be atleast as large as all of its constituent meshlet's
@@ -635,9 +657,7 @@ impl MeshletMesh {
             let mut errors: Vec<f32> = all_groups[first_group as usize..]
                 .iter()
                 .map(|group| {
-                    base_error.map_or(group.parent_error, |base| {
-                        (group.parent_error - base) / error_scale
-                    })
+                    base_error.map_or(group.parent_error, |base| uncounted(group.parent_error - base))
                 })
                 .collect();
             errors.sort_unstable_by(f32::total_cmp);
@@ -765,11 +785,25 @@ fn add_core(
     bvh: &mut BvhBuilder,
 ) -> Result<(), MeshToMeshletMeshConversionError> {
     let first_vertex = (vertex_buffer.len() / VOXEL_VERTEX_STRIDE) as u32;
-    let indices: Vec<u32> = validate_input_mesh(foliage.core)?
-        .iter()
-        .map(|&vertex| vertex + first_vertex)
-        .collect();
     let core = foliage.core.create_packed_vertex_buffer_data();
+    let mut indices = validate_input_mesh(foliage.core)?.into_owned();
+    if foliage.core_simplify > 0.0 {
+        indices = simplify_with_attributes_and_locks(
+            &indices,
+            &VertexDataAdapter::new(&core, VOXEL_VERTEX_STRIDE, 0).unwrap(),
+            bytemuck::cast_slice(&core[12..16]),
+            &[PROXY_NORMAL_WEIGHT; 3],
+            VOXEL_VERTEX_STRIDE,
+            &vec![false; core.len() / VOXEL_VERTEX_STRIDE],
+            0,
+            foliage.core_simplify,
+            SimplifyOptions::ErrorAbsolute,
+            None,
+        );
+    }
+    for vertex in &mut indices {
+        *vertex += first_vertex;
+    }
     position_only_vertex_remap.extend(
         generate_position_remap(&VertexDataAdapter::new(&core, VOXEL_VERTEX_STRIDE, 0).unwrap())
             .into_iter()
@@ -796,6 +830,27 @@ fn add_core(
     }
     bvh.add_lod(first_group, all_groups);
     Ok(())
+}
+
+/// Parts `leaves` into `parts` lots of neighbours, as many to each.
+fn neighbours(leaves: &mut [usize], at: &dyn Fn(usize) -> Vec3A, parts: usize, out: &mut Vec<Vec<usize>>) {
+    if parts <= 1 {
+        out.push(leaves.to_vec());
+        return;
+    }
+    let (mut low, mut high) = (Vec3A::INFINITY, Vec3A::NEG_INFINITY);
+    for &leaf in leaves.iter() {
+        low = low.min(at(leaf));
+        high = high.max(at(leaf));
+    }
+    let wide = high - low;
+    let axis = (0..3).max_by(|&a, &b| wide[a].total_cmp(&wide[b])).unwrap();
+    leaves.sort_by(|&a, &b| at(a)[axis].total_cmp(&at(b)[axis]));
+    let left = parts / 2;
+    let cut = (leaves.len() * left).div_ceil(parts);
+    let (a, b) = leaves.split_at_mut(cut);
+    neighbours(a, at, left, out);
+    neighbours(b, at, parts - left, out);
 }
 
 /// Adds a foliage's leaves. A run of leaves has one sphere for all its levels, so that each takes
@@ -875,16 +930,26 @@ fn add_leaves(
                 parent_error: until,
                 ..Default::default()
             };
-            for cluster in 0..clusters {
+            // (while all of them are drawn a cluster is of neighbours, so that those out of sight
+            // can be told; once they go, of every so many pieces, so that each cluster loses its
+            // own from the end, as the run does)
+            let mut lots: Vec<Vec<usize>> = Vec::new();
+            if thinned {
+                lots.extend((0..clusters).map(|cluster| (cluster..count).step_by(clusters).collect()));
+            } else {
+                let mut leaves: Vec<usize> = (0..count).collect();
+                let at = |leaf: usize| position(&level.vertices[(run.start + leaf) * level.points]);
+                // (no lot may come out larger than a cluster holds)
+                neighbours(&mut leaves, &at, count.div_ceil(per_meshlet - 1), &mut lots);
+            }
+            for lot in lots {
                 let mut meshlet = Meshlets {
                     meshlets: Vec::new(),
                     vertices: Vec::new(),
                     triangles: Vec::new(),
                 };
                 let mut aabb = aabb_default();
-                // (every so many pieces, so that each cluster loses its own from the end, as the
-                // run does)
-                for piece in (cluster..count).step_by(clusters) {
+                for piece in lot {
                     let leaf = run.start + piece / pieces_per_leaf;
                     let part = piece % pieces_per_leaf;
                     let first_point = leaf * level.points + part * points;

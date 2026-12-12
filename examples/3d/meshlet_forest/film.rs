@@ -1,7 +1,7 @@
 //! A film of a flight, every frame of it, for what only shows in motion: a tree that changes its
 //! level of detail, a shadow map drawn again, plants that appear.
 //!
-//! `FILM=frames[,fps[,shrink]]` (240, 30, 2), with `SCREENSHOT=path.png`, `STILL_IMAGE=1` and, for
+//! `FILM=frames[,fps[,shrink[,every]]]` (240, 30, 2, 1: one frame kept out of so many), with `SCREENSHOT=path.png`, `STILL_IMAGE=1` and, for
 //! the flight, `GAME_POSE` and `GAME_AUTO`: after the warm-up the game's clock goes forward by one
 //! frame's time a frame, however long a frame takes to draw and to save, and every frame is kept:
 //! in `path.rgb` (8 bits a channel, one frame after the other, `shrink` times smaller each way),
@@ -41,6 +41,9 @@ pub fn waiting() -> bool {
 struct Film {
     frames: usize,
     taken: usize,
+    every: usize,
+    /// Frames since the start.
+    gone: usize,
     written: Arc<AtomicUsize>,
     writer: SyncSender<(usize, Image)>,
     /// Frames since the last one was taken.
@@ -56,6 +59,7 @@ impl Film {
         let frames = parts.next().unwrap_or(240.0) as usize;
         let fps = parts.next().unwrap_or(30.0);
         let shrink = parts.next().unwrap_or(2.0).max(1.0) as usize;
+        let every = parts.next().unwrap_or(1.0).max(1.0) as usize;
         let written = Arc::new(AtomicUsize::new(0));
         // (a few frames at most wait to be written: past that the game waits for the disk)
         let (writer, frames_in) = sync_channel::<(usize, Image)>(3);
@@ -88,7 +92,7 @@ impl Film {
                 }
             }
         });
-        let film = Self { frames, taken: 0, written, writer, waited: 0, places: String::new(), path };
+        let film = Self { frames, taken: 0, every, gone: 0, written, writer, waited: 0, places: String::new(), path };
         (film, Duration::from_secs_f32(1.0 / fps))
     }
 }
@@ -136,6 +140,10 @@ fn record(
             println!("Film: {} frames of {} written.", film.written.load(Ordering::Relaxed), film.frames);
             exit.write(AppExit::Success);
         }
+        return;
+    }
+    film.gone += 1;
+    if (film.gone - 1) % film.every != 0 {
         return;
     }
     let still = match &images {

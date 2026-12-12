@@ -80,6 +80,36 @@ fn cloud_shade(p: vec3<f32>, shade: texture_2d_array<f32>, shade_sampler: sample
     return mix(min(drifting, standing), 1.0, smoothstep(base + 150.0, base + 1100.0, p.y));
 }
 
+// ---- The forest's shade on itself (`canopy_shade.rs`) ----
+const CANOPY_SPACING: vec4<f32> = vec4<f32>(0.5, 1.25, 3.2, 8.0);
+const CANOPY_SIDE: f32 = 1024.0;
+/// How far from the camera a level goes, in texels.
+const CANOPY_REACH: f32 = 370.0;
+
+/// The share of the sun that the plants around let through to `p` (on the map), by how far under
+/// the height their shade reaches there it lies, and how far that stands in for the shadow maps
+/// `range` metres from the camera.
+fn canopy_shade(p: vec3<f32>, range: f32, shade: texture_2d_array<f32>, shade_sampler: sampler) -> vec2<f32> {
+    let stands_in = smoothstep(62.0, 125.0, range);
+    if stands_in <= 0.0 {
+        return vec2<f32>(1.0, 0.0);
+    }
+    // (past the last level as light as it is on average: crowns there are a few pixels)
+    var lit = 0.86;
+    for (var i = 3; i >= 0; i--) {
+        let reach = CANOPY_SPACING[i] * CANOPY_REACH;
+        let w = 1.0 - smoothstep(reach * 0.55, reach, range);
+        // (a level further in has taken over altogether)
+        if w <= 0.0 || (i > 0 && range < CANOPY_SPACING[i - 1] * CANOPY_REACH * 0.55) {
+            continue;
+        }
+        let height = textureSampleLevel(shade, shade_sampler, p.xz / (CANOPY_SPACING[i] * CANOPY_SIDE), i, 0.0).r * 2500.0 - 100.0;
+        let soft = 0.5 + 0.32 * CANOPY_SPACING[i];
+        lit = mix(lit, mix(0.04, 1.0, smoothstep(-soft, soft, p.y - height + 0.25)), w);
+    }
+    return vec2<f32>(lit, stands_in);
+}
+
 /// The light of leaves, in place of the standard material's. A leaf throws back part of the sun's
 /// light and lets about as much through, yellower; what is in a crown sees the sky only upwards,
 /// and round it other leaves, lit or not. (The standard material has translucency, but lights its
@@ -87,7 +117,7 @@ fn cloud_shade(p: vec3<f32>, shade: texture_2d_array<f32>, shade_sampler: sample
 ///
 /// `open`: the share of the sky's light that gets there; `sun`: of the sun's, before the shadow
 /// maps; `sky_tint`: the share of the sky the land around leaves open and what that land sends back;
-/// `bent`: the way out of the crown.
+/// `bent`: the way out of the crown; `canopy`: `canopy_shade`'s.
 // ---- Foam ----
 /// How far `p` is from the threads of a sheet of foam that thins: 0 on them to 1 in the middle of
 /// its widest holes, evenly spread, so that cut at a share it covers that share. The pattern grown in
@@ -140,6 +170,7 @@ fn leaf_light(
     open: f32,
     sun: f32,
     sky_tint: vec3<f32>,
+    canopy: vec2<f32>,
 ) -> vec3<f32> {
     let light = &lights.directional_lights[0];
     let L = (*light).direction_to_light;
@@ -147,7 +178,12 @@ fn leaf_light(
     let view_z = dot(vec4<f32>(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), position);
     var seen = sun;
     if seen > 0.0 && (*light).num_cascades > 0u {
-        seen *= fetch_directional_shadow(0u, position, surface, view_z, frag_coord.xy);
+        // (by the shadow maps near by, then by the canopy's own shade)
+        var shadow = canopy.x;
+        if canopy.y < 1.0 {
+            shadow = mix(fetch_directional_shadow(0u, position, surface, view_z, frag_coord.xy), shadow, canopy.y);
+        }
+        seen *= shadow;
     }
     // What a white leaf facing the sun would send back here (through the air above)
     var input: lighting::LightingInput;

@@ -23,7 +23,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import super::trade_wind_land::{relief_at, cloud_shade, stand_tone, foam_walls};
+import super::trade_wind_land::{relief_at, cloud_shade, stand_tone, foam_walls, canopy_shade};
 @if(!PREPASS_PIPELINE)
 import super::trade_wind_land::leaf_light;
 
@@ -623,6 +623,7 @@ const FOREST_GRADE: vec3<f32> = vec3<f32>(1.15, 0.62, 0.95);
 @group(constants::MATERIAL_BIND_GROUP) @binding(134) var tile_normal: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(135) var cloud_shades: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(136) var foam_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(137) var canopy_shades: texture_2d_array<f32>;
 /// The tiles' sides in metres.
 const TILE_METRES: array<f32, 7> = array<f32, 7>(9.0, 7.5, 9.0, 5.0, 5.0, 192.0, 48.0);
 const BROAD: i32 = 0;
@@ -1362,6 +1363,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // light with the sun's: a twentieth as light as the sun beside it, where it is a fifth)
     let bounce = textureSample(bounce_map, bake_sampler, bake_uv).rgb * BOUNCE_LIGHT;
     pbr_input.directional_shadow_factor *= sun_seen;
+    let canopy_seen = canopy_shade(in.world_position.xyz + vec3<f32>(globals.origin.x, 0.0, globals.origin.y), length(in.world_position.xyz - view.world_position.xyz), canopy_shades, relief_sampler);
+    pbr_input.directional_shadow_far = canopy_seen;
     pbr_input.diffuse_occlusion *= sky_seen + bounce;
     pbr_input.specular_occlusion *= sky_seen;
 
@@ -1377,7 +1380,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if present > 0.005 {
         let up = normalize(pbr_input.world_normal + vec3<f32>(0.0, 0.8, 0.0));
         let gets_sun = sun_seen * sunlit_crowns(pbr_input.V, lights.directional_lights[0].direction_to_light) * smoothstep(0.02, 0.3, forest.open);
-        let lit = leaf_light(in.position, in.world_position, pbr_input.world_normal, forest.leaf_normal, up, forest.leaf, forest.open, gets_sun, vec3<f32>(sky_seen) + bounce);
+        let lit = leaf_light(in.position, in.world_position, pbr_input.world_normal, forest.leaf_normal, up, forest.leaf, forest.open, gets_sun, vec3<f32>(sky_seen) + bounce, vec2<f32>(1.0, 1.0));
         // (what is bare of forest here is drawn by what follows: `land`)
         out.color = vec4<f32>(mix(out.color.rgb, lit, present), 1.0);
     }
@@ -1385,7 +1388,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let n = cover_here.leaf_normal;
         let up = normalize(pbr_input.world_normal + vec3<f32>(0.0, 0.8, 0.0));
         let gets_sun = sun_seen * smoothstep(0.12, 0.55, cover_here.open);
-        let lit = leaf_light(in.position, in.world_position, pbr_input.world_normal, n, up, cover_here.leaf, cover_here.open, gets_sun, vec3<f32>(sky_seen) + bounce);
+        let lit = leaf_light(in.position, in.world_position, pbr_input.world_normal, n, up, cover_here.leaf, cover_here.open, gets_sun, vec3<f32>(sky_seen) + bounce, canopy_seen);
         out.color = vec4<f32>(mix(out.color.rgb, lit, plants / max(1.0 - present, plants)), 1.0);
     }
     // No infinity or NaN past this point: one spreads through the frame's full-screen passes

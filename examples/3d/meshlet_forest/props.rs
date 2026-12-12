@@ -583,6 +583,7 @@ pub fn stream_props(
                         tile_albedo: None,
                         tile_normal: None,
                         cloud_shades: crate::cumulus::SHADE_MAP,
+                        canopy_shades: crate::canopy_shade::SHADE_MAP,
                         form_a: None,
                         form_b: None,
                         form_sizes: [Vec4::ONE; super::tahiti::GROWN.len()],

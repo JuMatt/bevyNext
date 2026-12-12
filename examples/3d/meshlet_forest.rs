@@ -99,6 +99,8 @@ mod cumulus;
 // Where the island's grown plants stand
 #[path = "meshlet_forest/planting.rs"]
 mod planting;
+#[path = "meshlet_forest/canopy_shade.rs"]
+mod canopy_shade;
 // The clouds' shade on the sea, the wind's marks, the foam's pattern.
 #[path = "meshlet_forest/sea.rs"]
 mod sea;
@@ -393,7 +395,7 @@ impl Config {
             // of error: its trees take their shade from the bake beyond 140 m, and three
             // cascades over 450 m at 2048 cost 21 ms of a 47 ms frame low over the forest;
             // these cost 5)
-            cascades: env_or("CASCADES", if valley { 2 } else { 4 }),
+            cascades: env_or("CASCADES", if valley { 2 } else if island { 3 } else { 4 }),
             shadow_distance: env_or("SHADOW_DIST", if valley { 200.0 } else if island { 300.0 } else { 600.0 }),
             shadow_map: env_or("SHADOW_MAP", 2048),
             terrain_shadows: env_or("TERRAIN_SHADOWS", 1u8) != 0,
@@ -1006,7 +1008,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             metalfx::MetalFxPlugin,
             MaterialPlugin::<CloudMaterial>::default(),
-            (cumulus::CumulusPlugin, sea::SeaPlugin, film::FilmPlugin),
+            (cumulus::CumulusPlugin, canopy_shade::CanopyShadePlugin, sea::SeaPlugin, film::FilmPlugin),
             MaterialPlugin::<tahiti::OceanMaterial>::default(),
             MaterialPlugin::<tahiti::TerrainMaterial>::default(),
             MaterialPlugin::<tahiti::TreeMaterial>::default(),
@@ -1445,10 +1447,13 @@ fn setup(
             shadow_maps_enabled: true,
             ..default()
         },
-        if config.tahiti.is_some() && config.cascades == 4 {
-            // Two that follow the view near by; two that lie around the camera and are kept
-            // (`HeldShadowCascades`), so that crowns shade each other as far as they can be told
-            // apart
+        if config.tahiti.is_some() && config.cascades == 3 {
+            // As far as the canopy's own shade takes over (`canopy_shade.rs`), each a little
+            // coarser than the one before it, and gone over into slowly
+            CascadeShadowConfig { bounds: vec![20.0, 58.0, 150.0], overlap_proportion: 0.35, minimum_distance: 0.1 }
+        } else if config.tahiti.is_some() && config.cascades == 4 {
+            // (before that: two that follow the view near by; two that lie around the camera and
+            // are kept, `HeldShadowCascades`)
             CascadeShadowConfig {
                 bounds: vec![28.0, 120.0, env_or("SHADOW_MID", 520.0), env_or("SHADOW_FAR", 2400.0)],
                 overlap_proportion: 0.2,
@@ -2451,7 +2456,7 @@ fn grown_name(path: &str) -> Option<&str> {
 
 /// The part a tree's leaves are cached as: a grown plant's foliage is built in its own way (the
 /// number goes up whenever that changes what it gives).
-const FOLIAGE_PART: &str = "foliage1";
+const FOLIAGE_PART: &str = "foliage3";
 
 fn leaf_part(tree: &str) -> &'static str {
     if grown_name(tree).is_some() { FOLIAGE_PART } else { "leaves" }
@@ -2460,8 +2465,9 @@ fn leaf_part(tree: &str) -> &'static str {
 /// A grown plant's foliage, from its leaves, its crown's core and its shell.
 ///
 /// What happens at which distance hangs on how long its leaves are: they lose their fold where they
-/// are some twenty pixels long, their last corners at ten, and start to go at five (pixels of the
-/// picture as it is rendered, two of error allowed: `MeshletLodSettings`).
+/// are some twenty pixels long, their last corners at ten; from there to five those go that the
+/// crown's surface hides as it comes in, and by one the rest (pixels of the picture as it is
+/// rendered, two of error allowed: `MeshletLodSettings`).
 fn grown_foliage(name: &str) -> MeshletMesh {
     let file = grown_file(name, "leaves");
     assert!(file.starts_with(b"TWLV"), "{name}.leaves: not a plant's leaves");
@@ -2487,20 +2493,21 @@ fn grown_foliage(name: &str) -> MeshletMesh {
     let core = plant_mesh(&core, words(core_indices as usize));
     // (a frond is many blades: it keeps them longer, and is gone sooner than a leaf of its length)
     let frond = levels.last().unwrap().points > 4;
-    let [fold, corners, first, last] = if frond { [0.07, 0.15, 0.25, 1.07] } else { [0.093, 0.2, 0.41, 1.76] }.map(|share| 0.025 + share * length);
+    let [fold, corners, whole, last] = if frond { [0.06, 0.12, 0.26, 0.95] } else { [0.09, 0.19, 0.44, 1.7] }.map(|share| 0.025 + share * length);
     levels[0].until = fold;
     levels[1].until = corners;
     let shell = crown_shell(name);
     MeshletMesh::from_foliage(
         &MeshletFoliage {
             shell: &shell,
-            shell_in: [first * 0.6, first * 1.1],
-            shell_error_scale: 2.0,
-            shell_simplify: 0.04,
+            shell_in: [corners, whole],
+            shell_error: [0.6, 2.2],
+            shell_simplify: 0.05,
+            core_simplify: 0.07,
             core: &core,
             levels: &levels,
             patches: &patches,
-            thin: [first, last],
+            thin: [corners, last],
         },
         MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     )
@@ -3246,7 +3253,7 @@ fn run_sweep(
                 let reach = (30.0 / elevation.tan()).min(600.0);
                 lod_settings.shadow_caster_distance = env_or("SHADOW_CASTERS", reach);
                 // (the far cascades are kept for hundreds of frames: `HeldShadowCascades`)
-                lod_settings.shadow_camera_cascades = env_or("SHADOW_CAMERA_CASCADES", 2);
+                lod_settings.shadow_camera_cascades = env_or("SHADOW_CAMERA_CASCADES", if config.cascades == 4 { 2 } else { config.cascades });
             }
 
             for mut light in &mut lights {
@@ -4139,6 +4146,7 @@ fn stream_grass(
                     tile_albedo: None,
                     tile_normal: None,
                     cloud_shades: crate::cumulus::SHADE_MAP,
+                    canopy_shades: canopy_shade::SHADE_MAP,
                     form_a: None,
                     form_b: None,
                     form_sizes: [Vec4::ONE; tahiti::GROWN.len()],
