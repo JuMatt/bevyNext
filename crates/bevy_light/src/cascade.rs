@@ -177,15 +177,6 @@ pub struct Cascades {
 /// some overlap for blending at cascade transitions. Farther away cascades
 /// are larger and have a lower effective shadowmap texel per world unit
 /// resolution. All cascades have the same pixel dimensions however.
-/// Renders the shadow cascades of a [`DirectionalLight`] after the first only every this many
-/// frames, staggered so they do not all fall on the same frame. In between, a cascade keeps
-/// its previous projection and shadow map, which a far cascade's large texels hide well.
-///
-/// `1`, the behavior without this component, renders every cascade every frame.
-#[derive(Component, Clone, Copy, Debug, Reflect)]
-#[reflect(Component, Debug, Clone)]
-pub struct ShadowCascadeUpdateInterval(pub u32);
-
 #[derive(Clone, Debug, Default, Reflect)]
 #[reflect(Clone, Default)]
 pub struct Cascade {
@@ -199,10 +190,45 @@ pub struct Cascade {
     pub clip_from_world: Mat4,
     /// Size of each shadow map texel in world units.
     pub texel_size: f32,
-    /// Kept from the previous frame by [`ShadowCascadeUpdateInterval`]: its shadow map is not
-    /// rendered this frame.
+    /// Kept from the previous frame by [`ShadowCascadeUpdateInterval`] or
+    /// [`HeldShadowCascades`]: its shadow map is not rendered this frame.
     pub stale: bool,
+    /// Frames since its shadow map was rendered, if it is held ([`HeldShadowCascades`]).
+    pub age: u32,
 }
+
+/// Makes the far shadow cascades of a [`DirectionalLight`] cover a square around the camera,
+/// whichever way it looks, and keeps their shadow maps from frame to frame.
+///
+/// A cascade fitted to the view's frustum changes whenever the camera turns, so its shadow map has
+/// to be rendered again every time. One that lies around the camera stays right while the camera
+/// turns and moves, until it has gone some way towards the edge: where what casts shadows stands
+/// still, a far cascade is rendered once in hundreds of frames, and can hold a whole forest.
+#[derive(Component, Clone, Copy, Debug, Reflect)]
+#[reflect(Component, Debug, Clone)]
+pub struct HeldShadowCascades {
+    /// The first cascade held; those before it fit the frustum as ever.
+    pub from: usize,
+    /// Half the side of a held cascade's square, as a multiple of its far bound.
+    pub width: f32,
+    /// How far the camera may go from the square's middle before it is laid out again, as a share
+    /// of its half side.
+    pub slack: f32,
+    /// How far towards and away from the light a held cascade reaches, in world units.
+    pub depth: f32,
+    /// Render a held cascade again after this many frames even if nothing above asks for it, for
+    /// what has changed in the scene since. Each cascade in its own turn.
+    pub max_age: u32,
+}
+
+/// Renders the shadow cascades of a [`DirectionalLight`] after the first only every this many
+/// frames, staggered so they do not all fall on the same frame. In between, a cascade keeps
+/// its previous projection and shadow map, which a far cascade's large texels hide well.
+///
+/// `1`, the behavior without this component, renders every cascade every frame.
+#[derive(Component, Clone, Copy, Debug, Reflect)]
+#[reflect(Component, Debug, Clone)]
+pub struct ShadowCascadeUpdateInterval(pub u32);
 
 /// Sets up [`Cascades`] for all shadow mapped [`DirectionalLight`]s.
 pub fn build_directional_light_cascades(
@@ -214,6 +240,7 @@ pub fn build_directional_light_cascades(
         &CascadeShadowConfig,
         &mut Cascades,
         Option<&ShadowCascadeUpdateInterval>,
+        Option<&HeldShadowCascades>,
     )>,
     mut frame: Local<u32>,
 ) {
@@ -229,7 +256,8 @@ pub fn build_directional_light_cascades(
         })
         .collect::<Vec<_>>();
 
-    for (transform, directional_light, cascades_config, mut cascades, interval) in &mut lights {
+    for (transform, directional_light, cascades_config, mut cascades, interval, held) in &mut lights
+    {
         if !directional_light.shadow_maps_enabled {
             continue;
         }
@@ -248,6 +276,8 @@ pub fn build_directional_light_cascades(
 
         for (view_entity, projection, world_from_view) in views.iter().copied() {
             let light_view_from_camera = light_from_world * world_from_view;
+            // (at most one held cascade is rendered again in a frame, unless it has to be)
+            let mut renewed = false;
             let overlap_factor = 1.0 - cascades_config.overlap_proportion;
             let far_bounds = cascades_config.bounds.iter();
             let near_bounds = [cascades_config.minimum_distance]
@@ -262,6 +292,30 @@ pub fn build_directional_light_cascades(
                 .enumerate()
                 .map(|(index, (near_bound, far_bound))| {
                     let kept = kept.as_mut().and_then(Iterator::next);
+                    if let Some(held) = held.filter(|held| index >= held.from) {
+                        let camera = light_view_from_camera.w_axis.truncate().into();
+                        let half_side = (far_bound * held.width).ceil();
+                        if let Some(mut kept) = kept
+                            && kept.texel_size == 2.0 * half_side / directional_light_shadow_map.size as f32
+                        {
+                            // Where the camera is in the square, and whether the light has turned
+                            let place = kept.clip_from_world * world_from_view.w_axis;
+                            let turned = (0..3).any(|axis| {
+                                kept.world_from_cascade.col(axis).dot(world_from_light.col(axis)) < 0.999_995
+                            });
+                            let outside = place.x.abs().max(place.y.abs()) > held.slack
+                                || !(0.25..0.75).contains(&place.z);
+                            // (the cascades' turns spread out: never two at once)
+                            let due = kept.age > held.max_age + 17 * index as u32 && !renewed;
+                            if !outside && !turned && !due {
+                                kept.stale = true;
+                                kept.age += 1;
+                                return kept;
+                            }
+                        }
+                        renewed = true;
+                        return held_cascade(camera, half_side, held.depth, directional_light_shadow_map.size as f32, world_from_light);
+                    }
                     // Stagger the far cascades over the interval
                     if index > 0
                         && interval > 1
@@ -364,5 +418,51 @@ fn calculate_cascade(
         clip_from_world,
         texel_size: cascade_texel_size,
         stale: false,
+        age: 0,
+    }
+}
+
+/// A [`Cascade`] covering the square of `2 * half_side` around `camera` (its position seen from
+/// the light), see [`HeldShadowCascades`].
+fn held_cascade(
+    camera: Vec3A,
+    half_side: f32,
+    depth: f32,
+    cascade_texture_size: f32,
+    world_from_light: Mat4,
+) -> Cascade {
+    let texel_size = 2.0 * half_side / cascade_texture_size;
+    // (on whole texels, so that what is in both the old map and the new one is drawn the same)
+    let near_plane_center = Vec3A::new(
+        (camera.x / texel_size).floor() * texel_size,
+        (camera.y / texel_size).floor() * texel_size,
+        camera.z + depth,
+    );
+    let world_from_light_transpose = world_from_light.transpose();
+    let cascade_from_world = Mat4::from_cols(
+        world_from_light_transpose.x_axis,
+        world_from_light_transpose.y_axis,
+        world_from_light_transpose.z_axis,
+        (-near_plane_center).extend(1.0),
+    );
+    let world_from_cascade = Mat4::from_cols(
+        world_from_light.x_axis,
+        world_from_light.y_axis,
+        world_from_light.z_axis,
+        world_from_light * near_plane_center.extend(1.0),
+    );
+    let clip_from_cascade = Mat4::from_cols(
+        Vec4::new(1.0 / half_side, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 1.0 / half_side, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, 0.5 / depth, 0.0),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+    );
+    Cascade {
+        world_from_cascade,
+        clip_from_cascade,
+        clip_from_world: clip_from_cascade * cascade_from_world,
+        texel_size,
+        stale: false,
+        age: 0,
     }
 }

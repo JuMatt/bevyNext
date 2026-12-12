@@ -25,7 +25,7 @@ pub use self::asset::{
 };
 #[cfg(feature = "meshlet_processor")]
 pub use self::from_mesh::{
-    MeshToMeshletMeshConversionError, MeshletBuildSettings,
+    MeshToMeshletMeshConversionError, MeshletBuildSettings, MeshletProxy,
     MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
 };
 use self::{
@@ -310,14 +310,15 @@ pub struct MeshletLodSettings {
     /// caster they cover, which is by far the largest cost of shadows on dense geometry.
     /// Zero disables this and leaves [`Self::shadow_pixel_error`] alone in charge.
     pub shadow_camera_pixel_error: f32,
-    /// Cells further than this from the camera cast no shadows, in world units.
+    /// Cells further from the camera than a shadow map reaches, and this much more, cast no
+    /// shadows in it, in world units.
     ///
     /// A directional light's shadow view draws every caster between the light and the part of
     /// the scene the shadow map covers. Under a low sun that is a column kilometres long
     /// through a forest, nearly all of it trees whose shadows fall short of anything the
-    /// shadow map shows: many times the work of the trees that matter. Set it to the reach of
-    /// the shadow maps plus the longest shadow worth drawing (a caster's height over the
-    /// tangent of the light's elevation). Zero disables this.
+    /// shadow map shows: many times the work of the trees that matter. Set it to the longest
+    /// shadow worth drawing (a caster's height over the tangent of the light's elevation). Zero
+    /// disables this.
     pub shadow_caster_distance: f32,
 }
 

@@ -711,7 +711,11 @@ pub fn prepare_meshlet_per_frame_resources(
         // Shadow views leave out cells too far from the camera for their shadows to matter
         // (`MeshletLodSettings::shadow_caster_distance`)
         let too_far = match (shadow_view, camera_position) {
-            (Some(_), Some(camera)) if caster_distance > 0.0 => Some((camera, caster_distance)),
+            (Some(_), Some(camera)) if caster_distance > 0.0 => {
+                // (an orthographic shadow map's half side)
+                let reach = view.clip_from_view.x_axis.x.abs().max(1e-6).recip();
+                Some((camera, reach * core::f32::consts::SQRT_2 + caster_distance))
+            }
             _ => None,
         };
         let cells = instance_manager.cells.get();

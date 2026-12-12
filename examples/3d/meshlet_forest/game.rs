@@ -28,7 +28,7 @@ use std::f32::consts::TAU;
 /// The journey (`docs/trade_wind/journey.md`): the story mode. Child modules, so they share
 /// this file's bird, controls and perches.
 #[path = "journey.rs"]
-mod journey;
+pub mod journey;
 #[path = "journey_air.rs"]
 mod journey_air;
 #[path = "journey_life.rs"]
@@ -1692,14 +1692,15 @@ fn start_flight(
         course.spot = i.min(course.spots.len().saturating_sub(1));
     }
     *transform = flight_start(mode, &course);
-    // `GAME_POSE=x,y,z,yaw`: start there (map coordinates), heading `yaw` degrees (0 north,
-    // 90 east), level
+    // `GAME_POSE=x,y,z,yaw[,pitch]`: start there (map coordinates), heading `yaw` degrees (0
+    // north, 90 east), level or climbing `pitch` degrees
     if let Ok(pose) = std::env::var("GAME_POSE") {
         let v: Vec<f32> = pose.split(',').filter_map(|p| p.trim().parse().ok()).collect();
-        if v.len() == 4 {
+        if v.len() >= 4 {
             let yaw = v[3].to_radians();
+            let pitch = v.get(4).copied().unwrap_or(0.0).to_radians();
             transform.translation = origin.render(Vec3::new(v[0], v[1], v[2]));
-            transform.look_to(Vec3::new(yaw.sin(), 0.0, -yaw.cos()), Vec3::Y);
+            transform.look_to(Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()), Vec3::Y);
         }
     }
     // `GAME_SKIM=1`: start skimming the sea (to look at the water trail)
@@ -2586,9 +2587,13 @@ fn bird_clips(
 /// and the canopy and at that speed, whatever the controls say: a low, fast flight over the
 /// forest that can be repeated, for stills of what only shows in motion (with `SCREENSHOT` and
 /// `FRAMES`).
+///
+/// `GAME_HOLD=1`: the bird stays where it is put (`GAME_POSE`), gliding, while the world goes on:
+/// the views the look is judged by, the same from one run to the next.
 fn autopilot(
     time: Res<Time>,
     mut auto: Local<Option<Option<(f32, f32)>>>,
+    mut held: Local<Option<(Vec3, Quat)>>,
     island: Option<Res<tahiti::Island>>,
     origin: Res<MapOrigin>,
     mut birds: Query<(&mut Bird, &mut Transform)>,
@@ -2598,6 +2603,15 @@ fn autopilot(
         let mut parts = text.split(',').map(|p| p.trim().parse::<f32>().ok());
         Some((parts.next()??, parts.next()?? / 3.6))
     });
+    if env_or("GAME_HOLD", 0u8) != 0
+        && let Ok((mut bird, mut t)) = birds.single_mut()
+    {
+        let (at, facing) = *held.get_or_insert((origin.map(t.translation), t.rotation));
+        t.translation = origin.render(at);
+        t.rotation = facing;
+        bird.speed = 22.0;
+        return;
+    }
     let (Some((height, speed)), Some(island), Ok((mut bird, mut t))) = (auto, island, birds.single_mut()) else {
         return;
     };

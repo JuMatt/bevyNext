@@ -214,6 +214,8 @@ fn complete_motion(
 pub struct MetalFxImages {
     pub input: Handle<Image>,
     pub output: Handle<Image>,
+    /// `STILL_IMAGE=1`: what the window would show, drawn into an image at the output's size.
+    pub shown: Option<Handle<Image>>,
     pub input_size: UVec2,
     pub output_size: UVec2,
 }
@@ -303,13 +305,18 @@ pub fn setup(
     // The scaler writes it from a compute kernel
     out.texture_descriptor.usage |= TextureUsages::STORAGE_BINDING;
     let output = images.add(out);
+    // For stills: a window that is covered, or behind a locked screen, is not drawn, and with it
+    // neither the scaler nor the sharpening ran; the whole chain goes to an image instead
+    let shown = (crate::env_or("STILL_IMAGE", 0u8) == 1)
+        .then(|| images.add(Image::new_target_texture(output_size.x, output_size.y, TextureFormat::Rgba8UnormSrgb, None)));
     commands.insert_resource(MetalFxImages {
         input: input.clone(),
         output: output.clone(),
+        shown: shown.clone(),
         input_size,
         output_size,
     });
-    commands.spawn((
+    let mut display = commands.spawn((
         Camera2d,
         Camera {
             order: 1,
@@ -331,6 +338,9 @@ pub fn setup(
         Msaa::Off,
         MetalFxDisplay,
     ));
+    if let Some(shown) = shown {
+        display.insert(RenderTarget::Image(shown.into()));
+    }
     // (a unit square, scaled to the picture's size in `fit_window`)
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::new(1.0, 1.0))),
@@ -363,7 +373,8 @@ fn fit_window(
         return;
     };
     let (w, h) = (window.physical_width(), window.physical_height());
-    if w < 16 || h < 16 {
+    // (a still keeps the shape it was asked for, 16:9, as the photographs it is held against)
+    if w < 16 || h < 16 || fx.shown.is_some() {
         return;
     }
     let aspect = w as f32 / h as f32;

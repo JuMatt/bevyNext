@@ -1,0 +1,668 @@
+"""Grows the island's trees, shrubs and fern thickets: crowns built as real canopy is, seen from the
+air as from a branch.
+
+A crown is a dome of *lobes* (the foliage of one limb, 1 to 3 m), each a cluster of *sprigs'*
+heads (30 to 60 cm), as a distance field. Everything else is made from that one field, so that
+near and far are the same tree:
+
+- *leaves* (near): sprigs of leaves set on its surface, each a folded leaf of 8 triangles with
+  the photograph of a real leaf (Poly Haven's island trees, CC0), or a frond;
+- *shell* (far): its surface itself, closed, with the share of the sky each point sees baked in,
+  drawn with the foliage tile below. It takes the leaves' place in the meshlets' hierarchy once
+  they are a pixel or two across (`MeshletMesh::from_mesh_with_proxy`): no holes, no shards, and it
+  simplifies down to a few dozen triangles;
+- *wood*: a trunk, limbs to the lobes, branches to the sprigs' heads.
+
+A *foliage tile* per kind of leaf: some square metres of the same leaves, several deep, seen from
+straight above: albedo, how open each point is, normal, height. Seamless.
+
+Writes assets/trade_wind/grown/<name>.glb (wood, leaves), <name>.shell, tiles/*.png, atlas_*.png.
+Usage, from the repository's root: python3 docs/trade_wind/grow_trees.py [name ...]   (numpy, scipy, numba, scikit-image, Pillow)"""
+import json, os, struct, sys, time
+import numpy as np
+import numba as nb
+from PIL import Image
+from scipy import ndimage
+from scipy.spatial import cKDTree
+
+ROOT = "assets/trade_wind"
+OUT = f"{ROOT}/grown"
+BANDS = 8
+
+to_linear = lambda c: np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+to_srgb = lambda c: np.where(c <= 0.0031308, c * 12.92, 1.055 * np.maximum(c, 0) ** (1 / 2.4) - 0.055)
+
+# `leaf`: which leaves (`LEAVES`). `radius`, `crown` (its height above its widest level), `under`
+# (below it), `trunk` (the widest level's height over the ground), in metres. `lobe`, `head`: the
+# spacing of the lobes and of the sprigs' heads. `flat`: how flat the dome's top is (2 an
+# ellipsoid, more a table). `uneven`: how far from round. `sprigs`: metres between sprigs.
+SPECIES = {
+    # the great dark domes of the valleys and slopes (mape, mango)
+    "Mape_A": dict(leaf="broad", seed=1, radius=7.2, crown=5.6, under=2.6, trunk=9.0, lobe=2.5, head=0.85, flat=2.3, uneven=0.16, sprigs=0.34),
+    "Mape_B": dict(leaf="broad", seed=2, radius=6.2, crown=6.4, under=3.0, trunk=8.2, lobe=2.2, head=0.8, flat=2.1, uneven=0.2, sprigs=0.34),
+    "Mape_C": dict(leaf="broad", seed=3, radius=8.2, crown=5.2, under=2.2, trunk=10.0, lobe=2.8, head=0.9, flat=2.5, uneven=0.2, sprigs=0.36),
+    # purau: lower, paler, sprawling, its foliage near the ground
+    "Purau_A": dict(leaf="purau", seed=11, radius=5.0, crown=3.6, under=2.2, trunk=3.4, lobe=1.9, head=0.7, flat=2.2, uneven=0.24, sprigs=0.3),
+    "Purau_B": dict(leaf="purau", seed=12, radius=4.2, crown=4.0, under=2.0, trunk=3.6, lobe=1.7, head=0.7, flat=2.0, uneven=0.26, sprigs=0.3),
+    "Purau_C": dict(leaf="purau", seed=13, radius=5.8, crown=3.2, under=1.9, trunk=3.0, lobe=2.1, head=0.75, flat=2.5, uneven=0.28, sprigs=0.32),
+    # albizia: wide, thin umbrellas on pale limbs above the rest
+    "Albizia_A": dict(leaf="feather", seed=21, radius=9.5, crown=2.6, under=0.7, trunk=15.0, lobe=2.9, head=0.95, flat=2.4, uneven=0.26, sprigs=0.42, layers=True),
+    "Albizia_B": dict(leaf="feather", seed=22, radius=8.0, crown=3.0, under=0.8, trunk=13.5, lobe=2.6, head=0.9, flat=2.2, uneven=0.3, sprigs=0.42, layers=True),
+    # the small trees between them
+    "Small_A": dict(leaf="broad", seed=31, radius=3.0, crown=3.4, under=1.8, trunk=3.2, lobe=1.4, head=0.62, flat=2.0, uneven=0.2, sprigs=0.3),
+    "Small_B": dict(leaf="purau", seed=32, radius=2.6, crown=2.6, under=1.6, trunk=2.4, lobe=1.25, head=0.6, flat=2.0, uneven=0.24, sprigs=0.28),
+    "Small_C": dict(leaf="broad", seed=33, radius=3.4, crown=3.0, under=1.6, trunk=2.8, lobe=1.5, head=0.65, flat=2.2, uneven=0.24, sprigs=0.3),
+    # the shrubs of ridges and steep slopes, foliage to the ground
+    "Scrub_A": dict(leaf="scrub", seed=41, radius=2.2, crown=1.5, under=0.6, trunk=0.35, lobe=0.95, head=0.42, flat=2.0, uneven=0.3, sprigs=0.2),
+    "Scrub_B": dict(leaf="scrub", seed=42, radius=1.7, crown=1.7, under=0.5, trunk=0.3, lobe=0.85, head=0.4, flat=1.9, uneven=0.3, sprigs=0.2),
+    "Scrub_C": dict(leaf="scrub", seed=43, radius=2.8, crown=1.2, under=0.5, trunk=0.25, lobe=1.05, head=0.45, flat=2.3, uneven=0.34, sprigs=0.22),
+    # thickets of false staghorn fern (anuhe, Dicranopteris): low, rounded, bright
+    "Fern_A": dict(leaf="fern", seed=51, radius=2.6, crown=0.95, under=0.4, trunk=0.1, lobe=0.9, head=0.4, flat=2.6, uneven=0.36, sprigs=0.2),
+    "Fern_B": dict(leaf="fern", seed=52, radius=2.0, crown=1.1, under=0.4, trunk=0.1, lobe=0.8, head=0.4, flat=2.3, uneven=0.34, sprigs=0.2),
+}
+
+# `size`: a leaf's length in metres, from and to. `wide`: its breadth beside the photograph's.
+# `count`: leaves on a sprig. `green`: their mean albedo (linear). `droop`: how far they hang.
+# `gloss`: their roughness. `tile`: the foliage tile's side in metres.
+LEAVES = {
+    "broad": dict(source="broad", size=(0.17, 0.27), wide=1.0, count=7, green=(0.040, 0.066, 0.016), droop=0.35, tile=9.0),
+    "purau": dict(source="broad", size=(0.13, 0.2), wide=1.75, count=6, green=(0.072, 0.108, 0.024), droop=0.45, tile=7.5),
+    "feather": dict(source="feather", size=(0.32, 0.5), wide=1.0, count=6, green=(0.066, 0.094, 0.027), droop=0.25, tile=9.0),
+    "scrub": dict(source="broad", size=(0.07, 0.12), wide=0.9, count=8, green=(0.062, 0.084, 0.022), droop=0.2, tile=5.0),
+    "fern": dict(source="feather", size=(0.22, 0.36), wide=0.8, count=5, green=(0.104, 0.124, 0.028), droop=0.5, tile=5.0),
+}
+LAYERS = list(LEAVES)
+
+
+# ---- the crown as a distance field -----------------------------------------------------------
+
+def smooth_noise(rng, waves=10, low=0.6, high=2.2):
+    """A smooth random field over directions or places, about -1 to 1."""
+    k = rng.standard_normal((waves, 3)); k *= rng.uniform(low, high, (waves, 1)) / np.linalg.norm(k, axis=1, keepdims=True)
+    phase = rng.uniform(0, 2 * np.pi, waves)
+    return lambda p: np.sin(p @ k.T * 2.0 + phase).sum(1) / np.sqrt(waves / 2) * 0.6
+
+
+def spread(points, spacing, rng):
+    """A subset of `points`, in random order, no two closer than `spacing` (an array or one)."""
+    order = rng.permutation(len(points))
+    spacing = np.broadcast_to(spacing, len(points))
+    tree = cKDTree(points)
+    taken, blocked = [], np.zeros(len(points), bool)
+    for i in order:
+        if blocked[i]:
+            continue
+        taken.append(i)
+        blocked[tree.query_ball_point(points[i], spacing[i])] = True
+    return np.array(taken)
+
+
+def sphere_points(n):
+    k = np.arange(n) + 0.5
+    y = 1 - 2 * k / n
+    a = np.pi * (1 + 5 ** 0.5) * k
+    r = np.sqrt(1 - y * y)
+    return np.c_[r * np.cos(a), y, r * np.sin(a)]
+
+
+def grow_balls(spec, rng):
+    """The crown's lobes and their heads: centres, radii, and each head's lobe. The crown's
+    widest level is at y = 0."""
+    d = sphere_points(6000)
+    R, up, under, flat = spec["radius"], spec["crown"], spec["under"], spec["flat"]
+    high = np.where(d[:, 1] > 0, up, under)
+    # (a superellipsoid: `flat` over 2 squares its shoulders)
+    level = (np.hypot(d[:, 0], d[:, 2]) / R) ** flat + (np.abs(d[:, 1]) / high) ** flat
+    p = d * (level ** (-1 / flat))[:, None]
+    n = np.c_[np.sign(p[:, 0]) * np.abs(p[:, 0]) / R ** 2, p[:, 1] / high ** 2, np.sign(p[:, 2]) * np.abs(p[:, 2]) / R ** 2]
+    n /= np.linalg.norm(n, axis=1, keepdims=True)
+    bulge = smooth_noise(rng)(d)
+    grow = 1 + spec["uneven"] * bulge
+    p = p * np.c_[grow, 1 + 0.6 * (grow - 1), grow]
+    if spec.get("layers"):
+        # (umbrellas: lobes at two or three levels, each flat)
+        p[:, 1] += 0.5 * smooth_noise(rng, low=0.8, high=1.6)(d * 1.5) * up
+    # Few lobes underneath: nothing grows in the shade of its own crown
+    keep = p[:, 1] > -under * rng.uniform(0.5, 1.0, len(p))
+    p, n = p[keep], n[keep]
+    size = spec["lobe"] * rng.uniform(0.6, 1.45, len(p))
+    i = spread(p, size, rng)
+    lobes, lobe_n, lobe_r = p[i], n[i], size[i] * 0.68
+    lobe_r = np.minimum(lobe_r, 0.45 * min(up + under, 2 * R))
+    # (each set in by part of itself, some standing out, some sunk: the crown's dark hollows)
+    lobes = lobes - lobe_n * (lobe_r * rng.uniform(0.25, 1.35, len(i)))[:, None]
+    squash = np.array([1.0, 0.62 if spec.get("layers") else 0.86, 1.0])
+    heads, head_r, head_lobe = [], [], []
+    unit = sphere_points(260)
+    for k, (c, m, r) in enumerate(zip(lobes, lobe_n, lobe_r)):
+        u = unit[(unit @ m > -0.35) | (unit[:, 1] > 0.5)]
+        q = c + u * r * squash
+        # (heads of every size, the small ones crowding in between the large)
+        gap = spec["head"] * rng.lognormal(0.0, 0.38, len(q)).clip(0.45, 1.8)
+        j = spread(q, gap, rng)
+        rr = gap[j] * rng.uniform(0.42, 0.66, len(j))
+        heads.append(c + (q[j] - c) * (1 + rng.uniform(-0.14, 0.12, (len(j), 1)))); head_r.append(rr); head_lobe.append(np.full(len(j), k))
+    return lobes, lobe_r, np.vstack(heads), np.concatenate(head_r), np.concatenate(head_lobe)
+
+
+@nb.njit(fastmath=True)
+def splat(field, lo, voxel, c, r, squash, soft):
+    """The union of balls into a distance field, edges between them a little rounded."""
+    nx, ny, nz = field.shape
+    for b in range(len(c)):
+        reach = r[b] + 0.7
+        i0 = max(int((c[b, 0] - reach - lo[0]) / voxel), 0); i1 = min(int((c[b, 0] + reach - lo[0]) / voxel) + 2, nx)
+        j0 = max(int((c[b, 1] - reach - lo[1]) / voxel), 0); j1 = min(int((c[b, 1] + reach - lo[1]) / voxel) + 2, ny)
+        k0 = max(int((c[b, 2] - reach - lo[2]) / voxel), 0); k1 = min(int((c[b, 2] + reach - lo[2]) / voxel) + 2, nz)
+        for i in range(i0, i1):
+            x = lo[0] + i * voxel - c[b, 0]
+            for j in range(j0, j1):
+                y = (lo[1] + j * voxel - c[b, 1]) / squash
+                for k in range(k0, k1):
+                    z = lo[2] + k * voxel - c[b, 2]
+                    d = ((x * x + y * y + z * z) ** 0.5 - r[b]) * (squash if squash < 1 else 1.0)
+                    e = field[i, j, k]
+                    h = max(soft - abs(d - e), 0.0) / soft
+                    field[i, j, k] = min(d, e) - h * h * soft * 0.25
+
+
+def crown_field(spec, rng):
+    lobes, lobe_r, heads, head_r, head_lobe = grow_balls(spec, rng)
+    voxel = float(np.clip(spec["radius"] / 40, 0.075, 0.17))
+    lo = np.minimum(heads.min(0), lobes.min(0)) - 1.2
+    hi = np.maximum(heads.max(0), lobes.max(0)) + 1.2
+    size = np.ceil((hi - lo) / voxel).astype(int)
+    field = np.full(size, 0.75, np.float32)
+    flat = 0.62 if spec.get("layers") else 0.86
+    splat(field, lo, voxel, lobes, lobe_r * 0.98, flat, 0.12)
+    splat(field, lo, voxel, heads, head_r, 0.85, 0.16)
+    if not spec.get("layers"):
+        # The inside is solid: what is seen between two lobes is foliage further in
+        g = [lo[a] + np.arange(size[a]) * voxel for a in range(3)]
+        high = np.where(g[1] > 0, spec["crown"], spec["under"])
+        e = np.sqrt((g[0][:, None, None] / spec["radius"]) ** 2 + (g[1] / high)[None, :, None] ** 2 + (g[2][None, None, :] / spec["radius"]) ** 2)
+        field = np.minimum(field, ((e - 0.74) * min(spec["radius"], spec["crown"])).astype(np.float32))
+    # Foliage is not smooth at a hand's breadth, nor at an arm's
+    for wide, deep in ((0.42, 0.1), (0.2, 0.07), (0.1, 0.04)):
+        wide, deep = wide * spec["head"] / 0.8, deep * spec["head"] / 0.8
+        n = ndimage.gaussian_filter(rng.standard_normal(size).astype(np.float32), max(wide / voxel, 0.6))
+        field = field + n / n.std() * deep
+    return dict(field=field, lo=lo, voxel=voxel, lobes=lobes, lobe_r=lobe_r, heads=heads, head_r=head_r, head_lobe=head_lobe)
+
+
+@nb.njit(fastmath=True)
+def sample(s, x, y, z):
+    nx, ny, nz = s.shape
+    if x < 0 or y < 0 or z < 0 or x >= nx - 1.001 or y >= ny - 1.001 or z >= nz - 1.001:
+        return 0.7
+    i, j, k = int(x), int(y), int(z)
+    fx, fy, fz = x - i, y - j, z - k
+    a = (s[i, j, k] * (1 - fx) + s[i + 1, j, k] * fx) * (1 - fy) + (s[i, j + 1, k] * (1 - fx) + s[i + 1, j + 1, k] * fx) * fy
+    b = (s[i, j, k + 1] * (1 - fx) + s[i + 1, j, k + 1] * fx) * (1 - fy) + (s[i, j + 1, k + 1] * (1 - fx) + s[i + 1, j + 1, k + 1] * fx) * fy
+    return a * (1 - fz) + b * fz
+
+
+@nb.njit(fastmath=True, parallel=True)
+def openness(s, lo, voxel, p, n, reach, floor):
+    """The share of the sky each point sees past its own crown, weighted as light falls on it. The
+    neighbours' crowns count as a wall up to `floor`, where the sky begins."""
+    out = np.zeros(len(p), np.float32)
+    rays = 48
+    for a in nb.prange(len(p)):
+        seen = 0.0; total = 0.0
+        for r in range(rays):
+            c = (r + 0.5) / rays; s_ = (1 - c * c) ** 0.5; f = r * 2.399963
+            dx = s_ * np.cos(f); dz = s_ * np.sin(f); dy = c
+            w = dx * n[a, 0] + dy * n[a, 1] + dz * n[a, 2]
+            w = max(w, 0.0) + 0.12
+            total += w
+            t = 0.22; clear = 1.0
+            while t < reach:
+                x = p[a, 0] + dx * t + n[a, 0] * 0.1; y = p[a, 1] + dy * t + n[a, 1] * 0.1; z = p[a, 2] + dz * t + n[a, 2] * 0.1
+                d = sample(s, (x - lo[0]) / voxel, (y - lo[1]) / voxel, (z - lo[2]) / voxel)
+                if d < 0.0:
+                    clear = 0.0
+                    break
+                t += max(d, 0.12)
+            # (towards the horizon the canopy around closes the view of what lies low in it)
+            rise = (p[a, 1] - floor) / 3.0 + dy * 2.2
+            seen += w * clear * min(max(0.25 + rise, 0.0), 1.0)
+        out[a] = seen / total
+    return out
+
+
+# ---- meshes ----------------------------------------------------------------------------------
+
+def surface(c, soft):
+    """The crown's surface: vertices, normals, triangles. The normals are the surface's over some
+    `soft` metres: single bumps are the foliage tile's to shade, and a coarse level of detail that
+    kept the normal of whichever bump each of its vertices came from looked like crumpled paper."""
+    from skimage import measure
+    v, f, _, _ = measure.marching_cubes(c["field"], 0.0)
+    g = np.stack(np.gradient(ndimage.gaussian_filter(c["field"], soft / c["voxel"])), -1)
+    i = np.clip(np.round(v).astype(int), 0, np.array(c["field"].shape) - 1)
+    n = g[i[:, 0], i[:, 1], i[:, 2]]
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+    p = v * c["voxel"] + c["lo"]
+    # Facing out
+    face = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
+    if (face * n[f].sum(1)).sum() < 0:
+        f = f[:, ::-1]
+    return p, n, f
+
+
+def scatter(p, n, f, per_m2, rng):
+    """Points spread evenly over a surface, with its normal."""
+    e1, e2 = p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]]
+    a = np.linalg.norm(np.cross(e1, e2), axis=1) / 2
+    k = rng.choice(len(f), int(a.sum() * per_m2), p=a / a.sum())
+    u = rng.random((len(k), 2)); over = u.sum(1) > 1; u[over] = 1 - u[over]
+    q = p[f[k, 0]] + e1[k] * u[:, :1] + e2[k] * u[:, 1:]
+    m = n[f[k, 0]] * (1 - u.sum(1))[:, None] + n[f[k, 1]] * u[:, :1] + n[f[k, 2]] * u[:, 1:]
+    return q, m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-9), a.sum()
+
+
+# The broad leaf: rows along its midrib from the stem (0) to the tip (1): half its width there,
+# as a share of its length, and how far its edges rise. Eight triangles.
+LEAF_ROWS = [(0.0, 0.0), (0.3, 0.2), (0.68, 0.18), (1.0, 0.0)]
+
+
+def leaf_outlines():
+    """The photographed leaves' places in their atlas: stem, tip, and half width (texture space),
+    from the island trees' own leaf grid."""
+    path = f"{ROOT}/pbr/Tree_Island_03_A.glb"
+    if not os.path.exists(path):
+        path = f"{ROOT}/pbr/Tree_Island_03.glb"
+    with open(path, "rb") as fh:
+        fh.read(12); length, _ = struct.unpack("<II", fh.read(8)); doc = json.loads(fh.read(length)); length, _ = struct.unpack("<II", fh.read(8)); blob = fh.read(length)
+    for prim in doc["meshes"][0]["primitives"]:
+        if "lea" in doc["materials"][prim["material"]]["name"].lower():
+            a = doc["accessors"][prim["attributes"]["TEXCOORD_0"]]; v = doc["bufferViews"][a["bufferView"]]
+            uv = np.frombuffer(blob, "<f4", a["count"] * 2, v.get("byteOffset", 0) + a.get("byteOffset", 0)).reshape(-1, 2)
+    left, mid, right = [4, 6, 0, 2, 8, 10, 12], [16, 17, 14, 15, 18, 19, 20], [5, 7, 1, 3, 9, 11, 13]
+    grid = uv[: len(uv) // 21 * 21].reshape(-1, 21, 2)
+    key = np.round(grid[:, mid[3]] * 200).astype(int)
+    _, first = np.unique(key, axis=0, return_index=True)
+    return [(grid[i][left], grid[i][mid], grid[i][right]) for i in first]
+
+
+def frames(axis, rng):
+    """Two directions across each axis, turned at random."""
+    other = np.where(np.abs(axis[:, 1:2]) < 0.9, [[0.0, 1.0, 0.0]], [[1.0, 0.0, 0.0]])
+    a = np.cross(axis, other); a /= np.linalg.norm(a, axis=1, keepdims=True)
+    b = np.cross(axis, a)
+    t = rng.uniform(0, 2 * np.pi, len(axis))[:, None]
+    return a * np.cos(t) + b * np.sin(t), b * np.cos(t) - a * np.sin(t)
+
+
+def sprig_leaves(at, out_dir, kind, rng):
+    """The leaves of sprigs standing at `at`, pointing `out_dir`: each leaf's stem, direction,
+    facing and length."""
+    L = LEAVES[kind]
+    count = L["count"]
+    a, b = frames(out_dir, rng)
+    n = len(at)
+    k = np.tile(np.arange(count), n)
+    s = np.repeat(np.arange(n), count)
+    # (leaves turn round their twig by the golden angle, the last ones nearest its end, and open
+    # outwards; the twig's end is at the surface)
+    turn = k * 2.399963 + rng.uniform(-0.35, 0.35, len(k))
+    along = (k / count) ** 0.8
+    open_ = (0.45 + 0.85 * (1 - along)) * rng.uniform(0.8, 1.2, len(k))
+    side = a[s] * np.cos(turn)[:, None] + b[s] * np.sin(turn)[:, None]
+    direction = out_dir[s] * np.cos(open_)[:, None] + side * np.sin(open_)[:, None]
+    direction[:, 1] -= L["droop"] * rng.uniform(0.3, 1.3, len(k))
+    direction /= np.linalg.norm(direction, axis=1, keepdims=True)
+    length = rng.uniform(*L["size"], len(k)) * (1.1 - 0.35 * along)
+    stem = at[s] - out_dir[s] * ((1 - along) * L["size"][1] * 0.8)[:, None] + side * 0.015
+    # The face a leaf turns up: towards the sky and away from the sprig
+    face = out_dir[s] * 0.5 + np.array([0, 0.75, 0]) + rng.standard_normal((len(k), 3)) * 0.22
+    face -= direction * (face * direction).sum(1, keepdims=True)
+    face /= np.maximum(np.linalg.norm(face, axis=1, keepdims=True), 1e-9)
+    return stem, direction, face, length
+
+
+def broad_leaf_mesh(stem, direction, face, length, wide, band, outlines, rng):
+    """Eight triangles a leaf: folded along its midrib, curling down to its tip."""
+    n = len(stem)
+    across = np.cross(direction, face)
+    which = rng.integers(0, len(outlines), n)
+    cols = np.array([[np.array([o[0][r], o[1][r], o[2][r]]) for r in (0, 2, 4, 6)] for o in outlines])  # leaf, row, (left, mid, right), uv
+    curl = rng.uniform(0.04, 0.16, n)
+    pts, uvs = [], []
+    for row, (t, half) in enumerate(LEAF_ROWS):
+        centre = stem + direction * (length * t)[:, None] - face * (length * curl * t * t)[:, None]
+        for c, side in enumerate((-1, 0, 1)):
+            if half == 0 and side:
+                continue
+            p = centre + across * (side * half * wide * length)[:, None] + face * (abs(side) * half * 0.35 * length)[:, None]
+            pts.append(p); uvs.append(cols[which, row, c])
+    pts = np.stack(pts, 1); uvs = np.stack(uvs, 1)  # 0 stem, 1 2 3, 4 5 6, 7 tip
+    tri = np.array([[0, 2, 1], [0, 3, 2], [1, 2, 5], [1, 5, 4], [2, 3, 6], [2, 6, 5], [4, 5, 7], [5, 6, 7]])
+    uvs = uvs.copy(); uvs[..., 0] = (uvs[..., 0] + band[:, None]) / BANDS
+    ids = np.arange(n)[:, None, None] * 8 + tri[None]
+    return pts.reshape(-1, 3), uvs.reshape(-1, 2), ids.reshape(-1, 3)
+
+
+# A frond's outline in its photograph (Poly Haven's jacaranda, the first of three): the stalk from
+# its foot to its tip, and its half width at six places
+FROND = dict(foot=(0.32, 0.272), tip=(0.975, 0.205), half=[0.03, 0.13, 0.2, 0.21, 0.17, 0.06], at=[0.0, 0.18, 0.4, 0.62, 0.84, 1.0])
+
+
+def frond_mesh(stem, direction, face, length, wide, band, rng):
+    """A compound frond as leaflets either side of its stalk: pairs of narrow blades, its gaps
+    real, two triangles each."""
+    pairs = 7
+    n = len(stem)
+    across = np.cross(direction, face)
+    curl = rng.uniform(0.08, 0.3, n)
+    foot, tip = np.array(FROND["foot"]), np.array(FROND["tip"])
+    stalk = tip - foot; wide_uv = np.array([-stalk[1], stalk[0]])
+    pts, uvs, tri = [], [], []
+    for k in range(pairs):
+        t = 0.1 + 0.85 * k / (pairs - 1)
+        half = np.interp(t, FROND["at"], FROND["half"]) * 1.35
+        root = stem + direction * (length * t)[:, None] - face * (length * curl * t * t)[:, None]
+        for side in (-1, 1):
+            # (leaflets lean forward and hang a little)
+            end = root + across * (side * half * wide * length)[:, None] + direction * (0.16 * length * (0.5 + half))[:, None] - face * (half * 0.35 * length)[:, None]
+            thick = direction * (length * 0.052)[:, None]
+            mid = (root + end) / 2 + direction * (0.01 * length)[:, None]
+            base = len(pts)
+            pts += [root, mid - thick, end, mid + thick]
+            w = side * half / 1.35
+            uv0, uv1 = foot + stalk * t, foot + stalk * (t + 0.1) + wide_uv * w * 1.5
+            uvm = (uv0 + uv1) / 2
+            uvs += [np.broadcast_to(u, (n, 2)) for u in (uv0, uvm - stalk * 0.02, uv1, uvm + stalk * 0.02)]
+            tri += [[base, base + 1, base + 2], [base, base + 2, base + 3]]
+    pts, uvs = np.stack(pts, 1), np.stack(uvs, 1).copy()
+    uvs[..., 0] = (uvs[..., 0] + band[:, None]) / BANDS
+    ids = np.arange(n)[:, None, None] * pts.shape[1] + np.array(tri)[None]
+    return pts.reshape(-1, 3), uvs.reshape(-1, 2), ids.reshape(-1, 3)
+
+
+def leaf_mesh(kind, stem, direction, face, length, band, outlines, rng):
+    L = LEAVES[kind]
+    if L["source"] == "broad":
+        return broad_leaf_mesh(stem, direction, face, length, L["wide"], band, outlines, rng)
+    return frond_mesh(stem, direction, face, length, L["wide"], band, rng)
+
+
+def tube(points, radii, sides, v_per_m=0.45):
+    """A bent tube: vertices, texture coordinates, triangles."""
+    points, radii = np.asarray(points, float), np.asarray(radii, float)
+    ahead = np.gradient(points, axis=0); ahead /= np.maximum(np.linalg.norm(ahead, axis=1, keepdims=True), 1e-9)
+    side = np.cross(ahead[0], [0.31, 0.2, 0.93]); side /= np.linalg.norm(side)
+    q, uv = [], []
+    far = np.r_[0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+    around = max(1, round(2 * np.pi * radii[0] * v_per_m * 2))
+    for i in range(len(points)):
+        side = side - ahead[i] * (side @ ahead[i]); side /= np.linalg.norm(side)
+        other = np.cross(ahead[i], side)
+        a = np.arange(sides + 1) / sides * 2 * np.pi
+        q.append(points[i] + radii[i] * (np.cos(a)[:, None] * side + np.sin(a)[:, None] * other))
+        uv.append(np.c_[np.arange(sides + 1) / sides * around, np.full(sides + 1, far[i] * v_per_m)])
+    t = []
+    for i in range(len(points) - 1):
+        for s in range(sides):
+            a, b = i * (sides + 1) + s, i * (sides + 1) + s + 1
+            t += [[a, b + sides + 1, b], [a, a + sides + 1, b + sides + 1]]
+    return np.vstack(q), np.vstack(uv), np.array(t)
+
+
+def curve(a, b, c, n):
+    t = np.linspace(0, 1, n)[:, None]
+    return a * (1 - t) ** 2 + 2 * b * t * (1 - t) + c * t * t
+
+
+def wood(spec, c, rng):
+    """Trunk, limbs to groups of lobes, branches to the lobes, twigs to their heads."""
+    from scipy.cluster.vq import kmeans2
+    lobes, parts = c["lobes"], []
+    height = spec["trunk"]
+    thick = 0.05 + 0.032 * spec["radius"] + 0.012 * height
+    fork = np.array([0.0, -min(spec["under"] * 0.9, height * 0.3) if not spec.get("layers") else -height * 0.42, 0.0])
+    lean = rng.uniform(-0.06, 0.06, 2) * height
+    foot = np.array([lean[0], -height - 0.8, lean[1]])
+    bend = (foot + fork) / 2 + np.array([rng.uniform(-0.04, 0.04) * height, 0, rng.uniform(-0.04, 0.04) * height])
+    path = curve(foot, bend, fork, 9)
+    flare = 1 + 0.7 * np.exp(-np.linspace(0, 1, 9) * 9)
+    parts.append(tube(path, np.linspace(thick, thick * 0.72, 9) * flare, 11))
+    groups = max(3, min(8, round(len(lobes) / 6)))
+    centres, which = kmeans2(lobes + rng.normal(0, 0.01, lobes.shape), groups, minit="++", seed=int(rng.integers(1 << 30)))
+    for g in range(groups):
+        mine = np.flatnonzero(which == g)
+        if not len(mine):
+            continue
+        goal = fork + (centres[g] - fork) * 0.62
+        start = fork + (path[-2] - fork) * rng.uniform(0, 0.9)
+        out = goal - start
+        knee = start + out * np.array([0.35, 0.65, 0.35])
+        limb_r = thick * 0.62 * np.sqrt(len(mine) / len(lobes) * 2.2)
+        limb = curve(start, knee, goal, 7)
+        parts.append(tube(limb, np.linspace(limb_r, limb_r * 0.55, 7), 7))
+        for l in mine:
+            a = limb[rng.integers(3, 7)]
+            b = lobes[l]
+            mid = (a + b) / 2 + np.array([0, 0.12 * np.linalg.norm(b - a), 0])
+            r = limb_r * 0.42
+            branch = curve(a, mid, b, 5)
+            parts.append(tube(branch, np.linspace(r, r * 0.35, 5), 5))
+            for h in np.flatnonzero(c["head_lobe"] == l):
+                s = branch[rng.integers(2, 5)]
+                e = c["heads"][h]
+                parts.append(tube(curve(s, (s + e) / 2 + rng.normal(0, 0.05, 3), e, 3), [r * 0.3, r * 0.2, r * 0.07], 3))
+    return join(parts)
+
+
+def join(parts):
+    ps, us, ts, base = [], [], [], 0
+    for p, u, t in parts:
+        ps.append(p); us.append(u); ts.append(t + base); base += len(p)
+    return np.vstack(ps), np.vstack(us), np.vstack(ts)
+
+
+def vertex_normals(p, t):
+    face = np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]])
+    _, w = np.unique(np.round(p * 1e4).astype(np.int64), axis=0, return_inverse=True)
+    w = w.ravel(); n = np.zeros((w.max() + 1, 3))
+    for k in range(3):
+        np.add.at(n, w[t[:, k]], face)
+    n = n[w]; l = np.linalg.norm(n, axis=1, keepdims=True)
+    return np.where(l > 1e-12, n / np.maximum(l, 1e-12), [0.0, 1.0, 0.0])
+
+
+def save_glb(path, name, parts):
+    blob, views, accessors = bytearray(), [], []
+
+    def add(arr, target, kind, shape):
+        while len(blob) % 4:
+            blob.append(0)
+        data = arr.astype("<f4" if kind == 5126 else "<u4").tobytes()
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data), "target": target}); blob.extend(data)
+        acc = {"bufferView": len(views) - 1, "componentType": kind, "count": int(arr.shape[0]), "type": shape}
+        if shape == "VEC3":
+            acc["min"], acc["max"] = arr.astype("<f4").min(0).tolist(), arr.astype("<f4").max(0).tolist()
+        accessors.append(acc)
+        return len(accessors) - 1
+
+    prims = [{"attributes": {"POSITION": add(p, 34962, 5126, "VEC3"), "NORMAL": add(n, 34962, 5126, "VEC3"), "TEXCOORD_0": add(u, 34962, 5126, "VEC2")},
+              "indices": add(t.reshape(-1), 34963, 5125, "SCALAR"), "material": i} for i, (p, n, u, t) in enumerate(parts)]
+    while len(blob) % 4:
+        blob.append(0)
+    doc = {"asset": {"version": "2.0", "generator": "grow_trees.py"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": name}],
+           "meshes": [{"name": name, "primitives": prims}], "materials": [{"name": f"{name}_bark"}, {"name": f"{name}_leaves", "doubleSided": True}],
+           "buffers": [{"byteLength": len(blob)}], "bufferViews": views, "accessors": accessors}
+    js = json.dumps(doc).encode(); js += b" " * (-len(js) % 4)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<III", 0x46546C67, 2, 28 + len(js) + len(blob)))
+        f.write(struct.pack("<II", len(js), 0x4E4F534A)); f.write(js); f.write(struct.pack("<II", len(blob), 0x004E4942)); f.write(bytes(blob))
+
+
+def grow(name, outlines):
+    spec = SPECIES[name]; start = time.time()
+    rng = np.random.default_rng(spec["seed"] * 7919 + 5)
+    c = crown_field(spec, rng)
+    p, n, f = surface(c, 0.36 * spec["head"])
+    floor = spec["crown"] * 0.15 if spec["trunk"] > 1 else -9.0
+    sky = openness(c["field"], c["lo"], c["voxel"], p, n, 7.0, floor)
+    # Sprigs, evenly over the surface; none in the deepest hollows
+    q, m, area = scatter(p, n, f, 260.0, rng)
+    i = spread(q, spec["sprigs"], rng)
+    q, m = q[i], m[i]
+    tree = cKDTree(p)
+    dark = sky[tree.query(q)[1]]
+    keep = dark > 0.05
+    q, m, dark = q[keep], m[keep], dark[keep]
+    point = m * 0.8 + np.array([0, 0.45, 0]) + rng.standard_normal(m.shape) * 0.28
+    point /= np.linalg.norm(point, axis=1, keepdims=True)
+    stem, direction, face, length = sprig_leaves(q + m * rng.uniform(-0.12, 0.1, (len(q), 1)), point, spec["leaf"], rng)
+    count = LEAVES[spec["leaf"]]["count"]
+    # (how deep in the shade each leaf is picks its band of the atlas, the first the lightest)
+    open_ = np.repeat(dark, count) * rng.uniform(0.75, 1.2, len(stem)) * (0.72 + 0.4 * np.tile(np.arange(count) / count, len(q)))
+    band = np.clip(((0.72 - open_) / 0.72 * BANDS), 0, BANDS - 1).astype(int)
+    lp, lu, lt = leaf_mesh(spec["leaf"], stem, direction, face, length, band, outlines, rng)
+    wp, wu, wt = wood(spec, c, rng)
+    up = np.array([0.0, spec["trunk"], 0.0])
+    layer = LAYERS.index(spec["leaf"])
+    lu = lu.copy(); lu[:, 1] = (lu[:, 1] + layer) / len(LAYERS)
+    lp, wp, p = lp + up, wp + up, p + up
+    save_glb(f"{OUT}/{name}.glb", name, [(wp, vertex_normals(wp, wt), wu, wt), (lp, vertex_normals(lp, lt), lu, lt)])
+    # The shell: position, normal, and where a leaf has texture coordinates: 8 + its tile's layer
+    # and how high it is in the crown; how open it is
+    with open(f"{OUT}/{name}.shell", "wb") as h:
+        h.write(b"TWSH" + struct.pack("<II", len(p), f.size))
+        # (the layer's fraction: how high in the crown, 0.02 to 0.95)
+        rank = (p[:, 1] - p[:, 1].min()) / np.ptp(p[:, 1])
+        uv = np.c_[8.0 + layer + 0.02 + 0.93 * rank, sky]
+        h.write(np.c_[p, n, uv].astype("<f4").tobytes()); h.write(f.astype("<u4").tobytes())
+    print(f"{name}: {len(c['lobes'])} lobes, {len(c['heads'])} heads, {area:.0f} m2 of surface, {len(stem)} leaves ({len(lt)} triangles), wood {len(wt)}, "
+          f"shell {len(f)}, openness {sky.mean():.2f}, {time.time() - start:.1f} s", flush=True)
+    return c, (p - up, n, f, sky)
+
+
+# ---- leaf photographs and foliage tiles --------------------------------------------------------
+
+SOURCES = {"broad": "Tree_Island_03", "feather": "Tree_Jacaranda"}
+
+
+def photograph(kind, side=512):
+    """A leaf kind's photographs: albedo (linear, at the kind's mean green, the space between the
+    leaves filled from their edges), normal and roughness maps."""
+    L = LEAVES[kind]
+    maps = [np.asarray(Image.open(f"{ROOT}/pbr/textures/{SOURCES[L['source']]}_leaf_{m}.png").convert("RGB").resize((side, side), Image.LANCZOS)).astype(np.float64) / 255
+            for m in ("albedo", "normal", "arm")]
+    albedo = to_linear(maps[0]); light = albedo.sum(2)
+    leaf = ndimage.binary_opening(light > max(0.012, 0.2 * np.median(light[light > 0.012])))
+    core = ndimage.binary_erosion(leaf)
+    near = ndimage.distance_transform_edt(~core, return_distances=False, return_indices=True)
+    a = albedo[near[0], near[1]]
+    # (fresh leaves: no browner than a yellow green)
+    g = np.maximum(a[..., 1], 1e-4); ratio = a[..., 0] / g
+    a[..., 0] = g * np.where(ratio > 0.66, 0.66 + 0.18 * np.tanh((ratio - 0.66) / 0.5), ratio)
+    a *= np.array(L["green"]) / a[core].mean(0)
+    a *= np.clip(a.mean(2, keepdims=True) / np.mean(L["green"]), 0.2, 5) ** -0.2
+    normal, arm = maps[1][near[0], near[1]], maps[2][near[0], near[1]]
+    arm[..., 1] = np.clip(arm[..., 1], 0.5, 0.85); arm[..., 2] = 0.0
+    return np.clip(a, 0, 1), normal, arm
+
+
+def make_atlas():
+    """All kinds' photographs in one: a row a kind, 8 times across (the band a leaf is in says how
+    open to the sky it is)."""
+    rows = [photograph(kind) for kind in LAYERS]
+    light = [1.0] * BANDS  # (the shader darkens them: `trade_wind_tree.wesl`)
+    to8 = lambda a: (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)
+    Image.fromarray(to8(np.vstack([np.hstack([to_srgb(a * k) for k in light]) for a, _, _ in rows]))).save(f"{OUT}/atlas_albedo.png")
+    Image.fromarray(to8(np.vstack([np.hstack([n] * BANDS) for _, n, _ in rows]))).save(f"{OUT}/atlas_normal.png")
+    arms = []
+    for _, _, arm in rows:
+        row = []
+        for k in light:
+            a = arm.copy(); a[..., 0] = np.clip(a[..., 0], 0.6, 1) * (0.2 + 0.8 * k); row.append(a)
+        arms.append(np.hstack(row))
+    Image.fromarray(to8(np.vstack(arms))).save(f"{OUT}/atlas_arm.png")
+
+
+@nb.njit(fastmath=True)
+def rasterise(p, n, uv, tri, texture, side, metres, height, albedo, normal):
+    """Seen from straight above, on a square that repeats: the highest leaf at each point."""
+    k = side / metres; th, tw = texture.shape[:2]
+    for t in range(len(tri)):
+        a, b, c = tri[t]
+        x0, y0, x1, y1, x2, y2 = p[a, 0] * k, p[a, 2] * k, p[b, 0] * k, p[b, 2] * k, p[c, 0] * k, p[c, 2] * k
+        area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if abs(area) < 1e-6:
+            continue
+        for j in range(int(np.floor(min(y0, y1, y2))), int(np.ceil(max(y0, y1, y2))) + 1):
+            for i in range(int(np.floor(min(x0, x1, x2))), int(np.ceil(max(x0, x1, x2))) + 1):
+                u = ((x1 - i) * (y2 - j) - (x2 - i) * (y1 - j)) / area; v = ((x2 - i) * (y0 - j) - (x0 - i) * (y2 - j)) / area; w = 1 - u - v
+                if u < 0 or v < 0 or w < 0:
+                    continue
+                y = p[a, 1] * u + p[b, 1] * v + p[c, 1] * w
+                q, r = j % side, i % side
+                if y <= height[q, r]:
+                    continue
+                height[q, r] = y
+                s = int((uv[a, 0] * u + uv[b, 0] * v + uv[c, 0] * w) * tw) % tw; e = int((uv[a, 1] * u + uv[b, 1] * v + uv[c, 1] * w) * th) % th
+                m0 = n[a, 0] * u + n[b, 0] * v + n[c, 0] * w; m1 = n[a, 1] * u + n[b, 1] * v + n[c, 1] * w; m2 = n[a, 2] * u + n[b, 2] * v + n[c, 2] * w
+                if m1 < 0:
+                    m0, m1, m2 = -m0, -m1, -m2
+                for z in range(3):
+                    albedo[q, r, z] = texture[e, s, z]
+                normal[q, r, 0] = m0; normal[q, r, 1] = m1; normal[q, r, 2] = m2
+
+
+def make_tile(kind, outlines, side=1024):
+    """The foliage tile of a kind of leaf (see the top)."""
+    L = LEAVES[kind]; metres = L["tile"]; rng = np.random.default_rng(900 + LAYERS.index(kind))
+    big = side * 2
+    # Sprigs three deep, on a bed that swells and sinks by a hand or two over a forearm's length
+    bed = np.zeros((128, 128))
+    for wide, deep in ((0.55, 0.16), (0.24, 0.08)):
+        f = ndimage.gaussian_filter(rng.standard_normal((128, 128)), wide / metres * 128, mode="wrap"); bed += f / f.std() * deep * min(1.0, L["size"][1] / 0.2)
+    gx = (np.roll(bed, -1, 1) - np.roll(bed, 1, 1)) / (2 * metres / 128); gz = (np.roll(bed, -1, 0) - np.roll(bed, 1, 0)) / (2 * metres / 128)
+    gap = L["size"][1] * 1.15
+    count = int((3.2 if L["source"] == "broad" else 7.5) * metres ** 2 / gap ** 2)
+    at = np.c_[rng.uniform(0, metres, count), np.zeros(count), rng.uniform(0, metres, count)]
+    i, j = (at[:, 2] / metres * 128).astype(int) % 128, (at[:, 0] / metres * 128).astype(int) % 128
+    at[:, 1] = bed[i, j] - rng.exponential(L["size"][1] * 0.55, count)
+    point = np.c_[-gx[i, j], np.full(count, 1.0), -gz[i, j]] + rng.standard_normal((count, 3)) * 0.35
+    point /= np.linalg.norm(point, axis=1, keepdims=True)
+    stem, direction, face, length = sprig_leaves(at, point, kind, rng)
+    p, u, t = leaf_mesh(kind, stem, direction, face, length, np.zeros(len(stem)), outlines, rng)
+    u = u.copy(); u[:, 0] *= BANDS
+    tint = photograph(kind)[0]
+    height = np.full((big, big), -9.0); albedo = np.zeros((big, big, 3)); normal = np.zeros((big, big, 3)); normal[..., 1] = 1
+    # (leaves of one sprig share a tone: new growth is lighter)
+    rasterise(p, vertex_normals(p, t), u, t, tint, big, metres, height, albedo, normal)
+    bare = height < -8
+    if bare.any():
+        # (between the leaves: deep, and dark)
+        height[bare] = np.percentile(height[~bare], 2) - 0.12; albedo[bare] = np.array(L["green"]) * 0.45
+    k = big / metres
+    open_ = np.ones((big, big))
+    for reach, deep in ((0.05, 0.05), (0.14, 0.11), (0.34, 0.2)):
+        around = ndimage.gaussian_filter(height, reach * k, mode="wrap")
+        open_ *= 1 / (1 + np.clip(around - height, 0, None) / deep * 1.15)
+    half = lambda a: a.reshape(side, 2, side, 2, *a.shape[2:]).mean((1, 3))
+    normal /= np.linalg.norm(normal, axis=2, keepdims=True)
+    h = half(height); h = (h - np.percentile(h, 1)) / (np.percentile(h, 99) - np.percentile(h, 1))
+    albedo, normal, open_ = half(albedo), half(normal), half(open_)
+    to8 = lambda a: (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)
+    Image.fromarray(np.dstack([to8(to_srgb(np.clip(albedo, 0, 1))), to8(open_)])).save(f"{OUT}/tiles/{kind}_albedo.png")
+    Image.fromarray(np.dstack([to8(normal[..., [0, 2, 1]] * [0.5, 0.5, 1.0] + [0.5, 0.5, 0.0]), to8(h)])).save(f"{OUT}/tiles/{kind}_normal.png")
+    print(f"tile {kind}: {len(stem)} leaves, covered {100 * (1 - bare.mean()):.0f} %, openness {open_.mean():.2f}, albedo {albedo.mean((0, 1)).round(3)}", flush=True)
+
+
+if __name__ == "__main__":
+    os.makedirs(f"{OUT}/tiles", exist_ok=True)
+    names = sys.argv[1:] or list(SPECIES) + ["tiles"]
+    outlines = leaf_outlines()
+    if "tiles" in names:
+        make_atlas()
+        for kind in LAYERS:
+            make_tile(kind, outlines)
+    for name in names:
+        if name != "tiles":
+            grow(name, outlines)

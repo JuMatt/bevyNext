@@ -47,6 +47,26 @@ pub struct MeshletBuildSettings {
     pub drop_small_pieces: bool,
 }
 
+/// A mesh to stand in for another seen from afar ([`MeshletMesh::from_mesh_with_proxy`]): for what
+/// no simplification can reduce well, such as the thousands of separate leaves of a tree's crown,
+/// whose best form from afar is the closed surface of the crown.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshletProxy<'a> {
+    /// The stand-in, with the same vertex attributes as the mesh itself. Best closed and smooth: it
+    /// is simplified further by collapsing its edges, down to a few dozen triangles.
+    pub mesh: &'a Mesh,
+    /// The coarsest the mesh's own levels of detail get, as an error in the mesh's units.
+    pub mesh_error: f32,
+    /// The error the stand-in counts as having: it takes over, all at once, from the distance at
+    /// which that is tolerated. Its own further errors are added to it.
+    pub error: f32,
+    /// How many times over its own further errors count: above 1 it keeps its detail further off
+    /// than other meshes, as suits a surface whose small bumps are most of what is seen of it.
+    pub error_scale: f32,
+    /// How far the stand-in itself is simplified before it is used at all.
+    pub simplify: f32,
+}
+
 impl MeshletMesh {
     /// [`Self::from_mesh_with`], with the default settings.
     pub fn from_mesh(
@@ -92,6 +112,20 @@ impl MeshletMesh {
         vertex_position_quantization_factor: u8,
         settings: MeshletBuildSettings,
     ) -> Result<Self, MeshToMeshletMeshConversionError> {
+        Self::from_mesh_with_proxy(mesh, None, vertex_position_quantization_factor, settings)
+    }
+
+    /// [`Self::from_mesh_with`], the mesh giving way to a [`MeshletProxy`] from a distance on.
+    ///
+    /// The last levels of detail the mesh has before that become one group of the hierarchy, whose
+    /// simplification is the stand-in: each instance changes over as a whole, with the rest of its
+    /// levels of detail chosen as ever, in shadow maps as on the screen.
+    pub fn from_mesh_with_proxy(
+        mesh: &Mesh,
+        mut proxy: Option<MeshletProxy>,
+        vertex_position_quantization_factor: u8,
+        mut settings: MeshletBuildSettings,
+    ) -> Result<Self, MeshToMeshletMeshConversionError> {
         let s = debug_span!("build meshlet mesh");
         let _e = s.enter();
 
@@ -129,8 +163,84 @@ impl MeshletMesh {
         // The largest error a group may take on at the level being built. Unlimited for the
         // first level, which has no earlier one to compare with.
         let mut error_budget = f32::INFINITY;
-        let mut stuck = Vec::new();
-        while !simplification_queue.is_empty() {
+        let mut stuck: Vec<TempMeshletGroup> = Vec::new();
+        // While the mesh's own levels are built: the error they stop at. Then the error its
+        // stand-in started with.
+        let mut error_limit = proxy.map_or(f32::INFINITY, |proxy| proxy.mesh_error);
+        let mut base_error = None;
+        let error_scale = proxy.map_or(1.0, |proxy| proxy.error_scale);
+        while !simplification_queue.is_empty() || proxy.is_some() {
+            // The mesh is as coarse as it may get: its stand-in takes over
+            if simplification_queue.is_empty()
+                && let Some(proxy) = proxy.take()
+            {
+                let proxy_indices = validate_input_mesh(proxy.mesh)?;
+                let first_vertex = (vertex_buffer.len() / vertex_stride) as u32;
+                let proxy_vertices = proxy.mesh.create_packed_vertex_buffer_data();
+                assert_eq!(proxy.mesh.get_vertex_size() as usize, vertex_stride);
+                {
+                    let vertices = VertexDataAdapter::new(&proxy_vertices, vertex_stride, 0).unwrap();
+                    position_only_vertex_remap.extend(
+                        generate_position_remap(&vertices)
+                            .into_iter()
+                            .map(|vertex| vertex + first_vertex),
+                    );
+                }
+                vertex_buffer.extend_from_slice(&proxy_vertices);
+                vertex_locks.resize(vertex_buffer.len() / vertex_stride, false);
+                let vertices = VertexDataAdapter::new(&vertex_buffer, vertex_stride, 0).unwrap();
+                let mut indices: Vec<u32> =
+                    proxy_indices.iter().map(|&vertex| vertex + first_vertex).collect();
+                if proxy.simplify > 0.0 {
+                    indices = simplify_with_attributes_and_locks(
+                        &indices,
+                        &vertices,
+                        bytemuck::cast_slice(&vertex_buffer[12..16]),
+                        &[PROXY_NORMAL_WEIGHT; 3],
+                        vertex_stride,
+                        &vertex_locks,
+                        0,
+                        proxy.simplify,
+                        SimplifyOptions::Sparse | SimplifyOptions::ErrorAbsolute,
+                        None,
+                    );
+                }
+
+                // One sphere and one error for all that is left of the mesh, and for the stand-in
+                let mut error = proxy.error;
+                let mut bounds = empty_sphere();
+                for group in &stuck {
+                    for &id in &group.meshlets {
+                        error = error.max(cull_data[id as usize].error);
+                        bounds = merge_spheres(bounds, cull_data[id as usize].lod_group_sphere);
+                    }
+                }
+                for group in &mut stuck {
+                    group.lod_bounds = bounds;
+                    group.parent_error = error;
+                }
+                let first_group = all_groups.len() as u32;
+                all_groups.append(&mut stuck);
+                bvh.add_lod(first_group, &all_groups);
+
+                let (new_meshlets, new_cull_data) = compute_meshlets(
+                    &indices,
+                    &vertices,
+                    &position_only_vertex_remap,
+                    Some((bounds, error)),
+                );
+                let start = meshlets.len();
+                merge_meshlets(&mut meshlets, new_meshlets);
+                cull_data.extend(new_cull_data);
+                is_voxel_meshlet.resize(meshlets.len(), false);
+                meshlet_area_kept.resize(meshlets.len(), 1.0);
+                simplification_queue.extend(start as u32..meshlets.len() as u32);
+                error_limit = f32::INFINITY;
+                error_budget = f32::INFINITY;
+                base_error = Some(error);
+                settings = MeshletBuildSettings::default();
+            }
+
             let s = debug_span!("simplify lod", meshlets = simplification_queue.len());
             let _e = s.enter();
 
@@ -183,6 +293,9 @@ impl MeshletMesh {
                     for &id in group.meshlets.iter() {
                         group_error = group_error.max(cull_data[id as usize].error);
                     }
+                    if group_error > error_limit {
+                        return GroupResult::Stuck(group, false);
+                    }
                     group.parent_error = group_error;
                     GroupResult::Voxelized(group, voxels.vertices)
                 };
@@ -205,9 +318,11 @@ impl MeshletMesh {
                 let loose = group_is_loose(&group, &meshlets, &position_only_vertex_remap);
                 // Loose geometry has no better form than voxels, whatever their error. Thin
                 // geometry does, so its voxels must respect the level's error budget.
-                let voxels_fit = loose
-                    || (voxels.thin_fraction >= VOXEL_MIN_THIN_FRACTION
-                        && voxels.error <= error_budget);
+                // (a stand-in is a closed surface already, down to its last few triangles)
+                let voxels_fit = base_error.is_none()
+                    && (loose
+                        || (voxels.thin_fraction >= VOXEL_MIN_THIN_FRACTION
+                            && voxels.error <= error_budget));
 
                 // Simplify the group to ~50% triangle count
                 let Some((simplified_group_indices, mut group_error)) = simplify_meshlet_group(
@@ -218,6 +333,7 @@ impl MeshletMesh {
                     vertex_stride,
                     &vertex_locks,
                     settings.drop_small_pieces,
+                    if base_error.is_some() { PROXY_NORMAL_WEIGHT } else { 0.5 },
                 ) else {
                     // Couldn't simplify the group enough
                     if voxels_fit {
@@ -253,11 +369,18 @@ impl MeshletMesh {
                 if group_error > error_budget {
                     return GroupResult::Stuck(group, true);
                 }
+                // (a stand-in's errors come on top of what it is taken for)
+                if let Some(base_error) = base_error {
+                    group_error = base_error + group_error * error_scale;
+                }
 
                 // Force the group error to be atleast as large as all of its constituent meshlet's
                 // individual errors.
                 for &id in group.meshlets.iter() {
                     group_error = group_error.max(cull_data[id as usize].error);
+                }
+                if group_error > error_limit {
+                    return GroupResult::Stuck(group, false);
                 }
                 group.parent_error = group_error;
 
@@ -369,7 +492,11 @@ impl MeshletMesh {
             // budget always grows, so that every group gets through in the end.
             let mut errors: Vec<f32> = all_groups[first_group as usize..]
                 .iter()
-                .map(|group| group.parent_error)
+                .map(|group| {
+                    base_error.map_or(group.parent_error, |base| {
+                        (group.parent_error - base) / error_scale
+                    })
+                })
                 .collect();
             errors.sort_unstable_by(f32::total_cmp);
             let typical = errors.get(errors.len() / 2).copied().unwrap_or(0.0);
@@ -717,6 +844,7 @@ fn simplify_meshlet_group(
     vertex_stride: usize,
     vertex_locks: &[bool],
     drop_small_pieces: bool,
+    normal_weight: f32,
 ) -> Option<(Vec<u32>, f32)> {
     // Build a new index buffer into the mesh vertex data by combining all meshlet data in the group
     let group_indices = group
@@ -737,7 +865,7 @@ fn simplify_meshlet_group(
         &group_indices,
         vertices,
         vertex_normals,
-        &[0.5; 3],
+        &[normal_weight; 3],
         vertex_stride,
         vertex_locks,
         group_indices.len() / 2,
@@ -763,6 +891,9 @@ fn simplify_meshlet_group(
     Some((simplified_group_indices, error))
 }
 
+/// How much the normals of a [`MeshletProxy`] weigh beside its shape when it is simplified: less
+/// than other meshes', as its surface is all small bumps.
+const PROXY_NORMAL_WEIGHT: f32 = 0.15;
 /// Size in bytes of a packed position + normal + UV vertex.
 const VOXEL_VERTEX_STRIDE: usize = 32;
 /// Voxel proxy triangles do not share vertices, and a meshlet holds at most 256 vertices.

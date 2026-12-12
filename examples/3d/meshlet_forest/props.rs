@@ -576,6 +576,8 @@ pub fn stream_props(
                         flags: Vec4::new(0.0, *moss, 1.0, 0.0),
                         relief_near: crate::relief::map(0),
                         relief_far: crate::relief::map(1),
+                        tile_albedo: None,
+                        tile_normal: None,
                     },
                 })
             })

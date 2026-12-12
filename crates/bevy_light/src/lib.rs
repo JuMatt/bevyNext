@@ -47,7 +47,7 @@ pub use volumetric::{FogVolume, VolumetricFog, VolumetricLight};
 pub mod cascade;
 use cascade::build_directional_light_cascades;
 pub use cascade::{
-    CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, ShadowCascadeUpdateInterval,
+    CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, HeldShadowCascades, ShadowCascadeUpdateInterval,
 };
 mod point_light;
 pub use point_light::{

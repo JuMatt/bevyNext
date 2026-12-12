@@ -424,6 +424,40 @@ What was found against it (12 December), each a fault or a missing thing, not ta
   cumulus' own billows (`cap_density`), at no cost.
 - Free flight's midday is at 14:00 (39 degrees of sun, light and shade), not half past noon.
 
+**Where the work stands (user, 12 December 2026): free flight and the island's own look come
+first, judged against `targets/target_midday_ridge.jpg` for rendering and fidelity (not for
+composition), "as beautiful as possible, down to micro details". The chapters wait.**
+
+### The sea of cloud (chapter 5), to be redone after *Sky: Children of the Light*
+
+The user, 12 December: ours is bad; "check how Sky: Children of the Light did the cloud
+rendering". What could be found out, and what could not:
+
+- **Not published.** No talk, paper or frame breakdown of Sky's clouds turned up (searched GDC,
+  SIGGRAPH and CEDEC listings, interviews, forums and a fan database, in English and Japanese).
+  The studio's one statement: "we render our clouds in a way nobody else does" (Jenova Chen,
+  MCV/DEVELOP, 6 October 2020, <https://mcvuk.com/business-news/pennies-from-heaven-thatgamecompanys-jenova-chen-on-monetisation-in-sky-children-of-the-light/>),
+  in their own engine, on phones. People on forums guess at ray marching or at meshes with soft
+  edges; nobody from the studio confirms either. So do not quote a technique as theirs.
+- **What their pictures show** (App Store screenshots, "Dawn Temple" above all), next to ours:
+
+  | Theirs | Ours today |
+  |---|---|
+  | Banks with a plan: slopes, canyons and walls round the temple, leading the eye | One plain of domes to the horizon |
+  | Folds that run *down* a bank like drapery, each crest crumbling into fine billows | Smooth balloons meeting in hard creases |
+  | Crests brighter than the body: light leaks through where the cloud is thin | Light only by which way the surface faces |
+  | Shade is coloured (lilac to blue) and close in value to the light; nothing is grey | Grey-white shade |
+  | Every bank further off is bluer and softer: haze *between* banks | One haze by distance |
+  | Meets the rock softly, sinks round it | A cut line, with dark patches hanging on cliffs |
+  | A wall of cloud with the sun behind it glows through | Nothing lit from behind |
+
+- **How to build it here** (ours, not theirs): the same volumetric renderer as free flight's
+  cumulus (see "The sky" below), given another density field: a sculpted height of banks (round
+  the summits, with canyons where the flight goes), billow noise carried down its slopes, eroded
+  only near the surface; the sun's depth through it from the light volume (so crests glow and
+  walls light from behind); sky-coloured multiple scattering in the shade; density faded over the
+  last 40 m before the ground; the bird's wake cut into it. No second renderer for it.
+
 What remains, most important first (as of 10 December 2026, evening, when the user paused the
 work; items 1 to 3 brought up to date on 12 December; nothing here has been played by hand, and the user judges the look against photographs:
 "it has to look as a photo, from afar as from up close"; build it good up close first, and

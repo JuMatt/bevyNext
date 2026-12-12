@@ -18,9 +18,12 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+import super::trade_wind_land::relief_at;
+@if(!PREPASS_PIPELINE)
+import super::trade_wind_land::leaf_light;
 
 @if(MESHLET_MESH_MATERIAL_PASS)
-import bevy_pbr::meshlet::visibility_buffer_resolve::resolve_vertex_output;
+import bevy_pbr::meshlet::visibility_buffer_resolve::{resolve_vertex_output, VertexOutput as MeshletOutput};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var bake: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var bake_sampler: sampler;
@@ -33,55 +36,22 @@ const BOUNCE_LIGHT: f32 = 1.0;
 
 /// The crown in the model's space: centre x, y, z and horizontal radius.
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var<uniform> crown: vec4<f32>;
-/// x: 1 for leaves; y: 1 for a rock; z: 1 for what stands on the ground.
+/// x: 1 for leaves; y: 1 for a rock; z: 1 for what stands on the ground; w: 1 for the foliage of
+/// the grown trees (`docs/trade_wind/grow_trees.py`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> tree_flags: vec4<f32>;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var relief_near: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(107) var relief_far: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(108) var relief_sampler: sampler;
 
-// ---- The land's relief and light around the camera (`relief.rs`): the terrain's and the trees'
-// shaders hold the same code ----
-const RELIEF_SPACING: vec2<f32> = vec2<f32>(4.0, 12.0);
-const RELIEF_SIDE: f32 = 2048.0;
-/// How far from the camera a level goes, in texels: its tiles less the one the camera is in.
-const RELIEF_REACH: f32 = 768.0;
-
-struct Relief {
-    /// The ground's normal, finer than the mesh's.
-    normal: vec3<f32>,
-    /// The sun seen, 0 to 1, with the sharp edge of a shadow cast by land.
-    sun: f32,
-    /// The share of the sky seen.
-    sky: f32,
-    /// How much of this there is here: 0 past its reach and where it is not traced yet.
-    weight: f32,
-}
-
-fn relief_at(map: vec2<f32>) -> Relief {
-    let off = abs(map - view.world_position.xz - globals.origin);
-    let far = max(off.x, off.y);
-    let a = textureSampleLevel(relief_near, relief_sampler, map / (RELIEF_SIDE * RELIEF_SPACING.x), 0.0);
-    let b = textureSampleLevel(relief_far, relief_sampler, map / (RELIEF_SIDE * RELIEF_SPACING.y), 0.0);
-    let reach = RELIEF_SPACING * RELIEF_REACH;
-    let wa = (1.0 - smoothstep(reach.x * 0.8, reach.x, far)) * smoothstep(0.0, 0.05, a.a);
-    let wb = (1.0 - smoothstep(reach.y * 0.8, reach.y, far)) * smoothstep(0.0, 0.05, b.a) * (1.0 - wa);
-    let total = wa + wb;
-    var out: Relief;
-    out.weight = total;
-    if total <= 0.0 {
-        out.normal = vec3<f32>(0.0, 1.0, 0.0);
-        out.sun = 1.0;
-        out.sky = 1.0;
-        return out;
-    }
-    let xz = (a.xy * wa + b.xy * wb) / total;
-    out.normal = normalize(vec3<f32>(xz.x, sqrt(max(1.0 - dot(xz, xz), 0.01)), xz.y));
-    // (each level's depth in the shadow first: mixed as depths, two edges gave a third)
-    out.sun = (smoothstep(0.5, -0.5, a.b) * wa + smoothstep(0.5, -0.5, b.b) * wb) / total;
-    out.sky = (a.a * wa + b.a * wb) / total;
-    return out;
-}
+/// The foliage tiles, a layer a kind of leaf: albedo and how open each point is; normal (across
+/// in x and y, outwards in z) and height.
+@group(constants::MATERIAL_BIND_GROUP) @binding(109) var tile_albedo: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var tile_normal: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var tile_sampler: sampler;
+/// The tiles' sides in metres (`LEAVES` in `grow_trees.py`), and their texels.
+const TILE_METRES: array<f32, 5> = array<f32, 5>(9.0, 7.5, 9.0, 5.0, 5.0);
+const TILE_TEXELS: f32 = 1024.0;
 
 /// Half the height of a crown beside its radius, and how far into it the sun gets, in radii.
 const CROWN_TALL: f32 = 0.75;
@@ -93,8 +63,102 @@ fn hash2(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
 
-/// As the terrain's (`trade_wind_terrain_fragment.wesl`).
-const SKY_SHARE: f32 = 0.35;
+fn value_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x),
+        mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x),
+        u.y,
+    );
+}
+
+@if(MESHLET_MESH_MATERIAL_PASS)
+struct Foliage {
+    albedo: vec3<f32>,
+    normal: vec3<f32>,
+    /// The share of the sky's light, and of the sun's, that gets there past the plant itself.
+    sky: f32,
+    sun: f32,
+    /// The way out of the crown, where its light comes from.
+    bent: vec3<f32>,
+}
+
+/// The foliage of a grown plant: its leaves near by (texture coordinates in the leaves' atlas,
+/// the band they are in saying how open to the sky they are), its crown's closed surface further
+/// off (8 and more: the foliage tile's layer, how high in the crown; how open).
+@if(MESHLET_MESH_MATERIAL_PASS)
+fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) -> Foliage {
+    var out: Foliage;
+    let origin = in.instance_origin;
+    let ax = in.instance_axis_x;
+    let az = in.instance_axis_z;
+    let up = normalize(cross(az, ax));
+    let rel = in.world_position.xyz - origin.xyz;
+    let sun = lights.directional_lights[0].direction_to_light;
+    var open = 0.0;
+    var bent = up;
+    if in.uv.x > 4.0 {
+        let code = in.uv.x - 8.0;
+        let layer = i32(floor(code));
+        open = in.uv.y;
+        // In the plant's own space, so the leaves stay on it and grow with it
+        let wide = length(ax);
+        let p = vec3<f32>(dot(rel, ax) / (wide * wide), dot(rel, up) / origin.w, dot(rel, az) / dot(az, az));
+        let n_world = normalize(in.world_normal);
+        let n = vec3<f32>(dot(n_world, ax) / wide, dot(n_world, up), dot(n_world, az) / length(az));
+        // The tile from the side the surface faces most; where two are as good, in patches
+        let patchy = (value_noise(p.xz * 2.3 + p.y) - 0.5) * 0.3;
+        let a = abs(n) + vec3<f32>(patchy, 0.0, -patchy);
+        var at = p.xz;
+        var tu = ax / wide;
+        var tv = az / length(az);
+        if a.x > a.y && a.x >= a.z {
+            at = vec2<f32>(p.z, -p.y) + 3.7;
+            tu = tv;
+            tv = -up;
+        } else if a.z > a.y {
+            at = vec2<f32>(p.x, -p.y) + 7.1;
+            tv = -up;
+        }
+        let metres = TILE_METRES[layer];
+        let distance = length(in.world_position.xyz - view.world_position.xyz);
+        let pixel = distance * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+        let lod = max(log2(pixel / (metres * wide) * TILE_TEXELS) + view.mip_bias, 0.0);
+        let uv = at / metres + vec2<f32>(hash2(floor(origin.xz + globals.origin) + 0.5), hash2(floor(origin.zx + globals.origin.yx) + 0.5));
+        let t = textureSampleLevel(tile_albedo, tile_sampler, uv, layer, lod);
+        let m = textureSampleLevel(tile_normal, tile_sampler, uv, layer, lod);
+        out.albedo = t.rgb;
+        out.normal = normalize(n_world * (m.b + 0.25) + tu * (m.r * 2.0 - 1.0) + tv * (m.g * 2.0 - 1.0));
+        bent = normalize(n_world + up * 0.6);
+        let cavity = t.a;
+        out.sky = open * cavity;
+        // The sun gets in where it stands in the part of the sky this point sees: a cone round
+        // the way out, as wide as the point is open; and to the leaves that others do not cover
+        let edge = sqrt(1.0 - min(open * 1.1, 1.0));
+        out.sun = smoothstep(edge - 0.3, edge + 0.2, dot(bent, sun)) * mix(cavity, 1.0, 0.25);
+    } else {
+        // (see `grow`: the first band is open, the last sees nothing)
+        let band = floor(fract(in.uv.x) * 8.0);
+        open = 0.78 * (1.0 - (band + 0.5) / 8.0);
+        out.albedo = leaf_albedo;
+        out.normal = leaf_normal;
+        out.sky = open;
+        out.sun = smoothstep(0.02, 0.42, open);
+    }
+    // Each plant a tone of its own, between a yellow and a blue green, lighter or darker; and
+    // some in flush, the new leaves paler and redder
+    let at = origin.xz + globals.origin;
+    let h = hash2(floor(at * 0.37) + 0.5);
+    let g = hash2(floor(at.yx * 0.53) + 1.5);
+    let hue = mix(vec3<f32>(0.84, 0.98, 1.08), vec3<f32>(1.18, 1.04, 0.86), h);
+    let light = mix(0.74, 1.32, g * g * 0.6 + g * 0.4);
+    out.albedo *= hue * light;
+    out.bent = bent;
+    return out;
+}
+
 
 @fragment
 fn fragment(
@@ -117,7 +181,19 @@ fn fragment(
     var crown_sun = 1.0;
     // 1 at the top of a crown, which stands clear of its neighbours, 0 from below its middle
     var crown_top = 0.0;
+@if(MESHLET_MESH_MATERIAL_PASS)
+    var f: Foliage;
 @if(MESHLET_MESH_MATERIAL_PASS) {
+    if tree_flags.w > 0.5 {
+        f = foliage(vertex_output, pbr_input.material.base_color.rgb, pbr_input.N);
+        pbr_input.material.base_color = vec4<f32>(f.albedo, 1.0);
+        pbr_input.N = f.normal;
+        pbr_input.diffuse_occlusion = vec3<f32>(f.sky);
+        // (a leaf mirrors what it faces: from inside a crown, other leaves)
+        pbr_input.specular_occlusion = f.sky * 0.6;
+        crown_sun = f.sun;
+        crown_top = 1.0;
+    } else
     // The crown as one shape, from the distance where single leaves stop resolving: leaves
     // shaded by the normal of a dome around the crown's centre (lit side, shaded side, darker
     // rim), the inside of the crown less open to the sky, and each tree a little different
@@ -194,18 +270,16 @@ fn fragment(
     let crown_shade = saturate(bounce_sample.a / max(baked.b, 0.02));
     // (the crowns' tops stand in the sun: their neighbours shade what is below)
     let self_shade = mix(1.0, mix(crown_shade, 1.0, crown_top), smoothstep(30.0, 140.0, length(vertex_output.world_position.xz - view.world_position.xz)));
-    let relief = relief_at(vertex_output.world_position.xz + globals.origin);
+    let relief = relief_at(vertex_output.world_position.xz + globals.origin, relief_near, relief_far, relief_sampler);
     let sun_seen = mix(smoothstep(0.15, 0.85, baked.b), relief.sun, relief.weight) * self_shade;
     // Crowns stand 20 to 30 m above the ground the bake measured: they see more of the sky
     // (things on the ground see what the ground sees: `tree_flags.z`)
     let sky_seen = mix(mix(baked.a, relief.sky, relief.weight), 1.0, select(0.35, 0.0, tree_flags.z > 0.5));
     let bounce = bounce_sample.rgb * BOUNCE_LIGHT;
     let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0));
-    let lit = select((sun_seen + SKY_SHARE * (sky_seen + bounce)) / (1.0 + SKY_SHARE), vec3<f32>(1.0), outside);
-    pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * lit, pbr_input.material.base_color.a);
-    // And on the sun itself, as a shadow map would: through the albedo it dimmed only the
-    // leaves' diffuse light, while their glint (specular, bright facing a low sun) stayed, and
-    // past the near shadow maps the forest sparkled gold where it should be in shade
+    // (as the terrain: the sun's shadow on the sun's light, the share of the sky on the sky's)
+    pbr_input.diffuse_occlusion *= select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
+    pbr_input.specular_occlusion *= select(sky_seen, 1.0, outside);
     pbr_input.directional_shadow_factor *= select(sun_seen, 1.0, outside) * crown_sun;
 
 @if(MESHLET_MESH_MATERIAL_PASS) {
@@ -225,7 +299,17 @@ fn fragment(
 @if(PREPASS_PIPELINE) {
     out = deferred_output(vertex_output, pbr_input);
 } @else {
+@if(MESHLET_MESH_MATERIAL_PASS) {
+    if tree_flags.w > 0.5 {
+        let tint = select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
+        let sun = select(sun_seen, 1.0, outside) * f.sun;
+        out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), f.normal, f.bent, f.albedo, f.sky, sun, tint), 1.0);
+    } else {
+        out.color = apply_pbr_lighting(pbr_input);
+    }
+} @else {
     out.color = apply_pbr_lighting(pbr_input);
+}
     out.color = vec4<f32>(select(min(out.color.rgb, vec3<f32>(4000.0)), vec3<f32>(0.0), out.color.rgb != out.color.rgb), out.color.a);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 }

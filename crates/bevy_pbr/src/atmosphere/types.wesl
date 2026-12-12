@@ -22,6 +22,7 @@ struct AtmosphereSettings {
     aerial_view_lut_samples: u32,
     aerial_view_lut_max_distance: f32,
     aerial_view_onset: f32,
+    aerial_view_saturation: f32,
     sky_max_samples: u32,
     rendering_method: u32,
 }

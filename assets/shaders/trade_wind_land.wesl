@@ -1,0 +1,127 @@
+// What the terrain's and the plants' shaders share: the land's relief and light traced around the
+// camera, and the light of leaves.
+
+import bevy_pbr::render::mesh_view_bindings::{view, globals, lights};
+
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::{
+    pbr_lighting as lighting,
+    pbr_lighting::LAYER_BASE,
+    clustered_forward as clustering,
+    shadows::fetch_directional_shadow,
+};
+@if(!PREPASS_PIPELINE && ENVIRONMENT_MAP)
+import bevy_pbr::light_probe::environment_map::environment_map_light;
+
+// ---- The land's relief and light around the camera (`relief.rs`) ----
+const RELIEF_SPACING: vec2<f32> = vec2<f32>(4.0, 12.0);
+const RELIEF_SIDE: f32 = 2048.0;
+/// How far from the camera a level goes, in texels: its tiles less the one the camera is in.
+const RELIEF_REACH: f32 = 768.0;
+
+struct Relief {
+    /// The ground's normal, finer than the mesh's.
+    normal: vec3<f32>,
+    /// The sun seen, 0 to 1, with the sharp edge of a shadow cast by land.
+    sun: f32,
+    /// The share of the sky seen.
+    sky: f32,
+    /// How much of this there is here: 0 past its reach and where it is not traced yet.
+    weight: f32,
+}
+
+fn relief_at(map: vec2<f32>, relief_near: texture_2d<f32>, relief_far: texture_2d<f32>, relief_sampler: sampler) -> Relief {
+    let off = abs(map - view.world_position.xz - globals.origin);
+    let far = max(off.x, off.y);
+    let a = textureSampleLevel(relief_near, relief_sampler, map / (RELIEF_SIDE * RELIEF_SPACING.x), 0.0);
+    let b = textureSampleLevel(relief_far, relief_sampler, map / (RELIEF_SIDE * RELIEF_SPACING.y), 0.0);
+    let reach = RELIEF_SPACING * RELIEF_REACH;
+    let wa = (1.0 - smoothstep(reach.x * 0.8, reach.x, far)) * smoothstep(0.0, 0.05, a.a);
+    let wb = (1.0 - smoothstep(reach.y * 0.8, reach.y, far)) * smoothstep(0.0, 0.05, b.a) * (1.0 - wa);
+    let total = wa + wb;
+    var out: Relief;
+    out.weight = total;
+    if total <= 0.0 {
+        out.normal = vec3<f32>(0.0, 1.0, 0.0);
+        out.sun = 1.0;
+        out.sky = 1.0;
+        return out;
+    }
+    let xz = (a.xy * wa + b.xy * wb) / total;
+    out.normal = normalize(vec3<f32>(xz.x, sqrt(max(1.0 - dot(xz, xz), 0.01)), xz.y));
+    // (each level's depth in the shadow first: mixed as depths, two edges gave a third. On walls
+    // the ground climbs by tens of metres from one texel to the next, and the depth with it: a
+    // sharp edge drew each of them as a contour line. The steeper the softer)
+    let soft = 0.5 + 9.0 * smoothstep(0.62, 0.3, out.normal.y);
+    out.sun = (smoothstep(soft, -soft, a.b) * wa + smoothstep(soft, -soft, b.b) * wb) / total;
+    out.sky = (a.a * wa + b.a * wb) / total;
+    return out;
+}
+
+/// The light of leaves, in place of the standard material's. A leaf throws back part of the sun's
+/// light and lets about as much through, yellower; what is in a crown sees the sky only upwards,
+/// and round it other leaves, lit or not. (The standard material has translucency, but lights its
+/// far side with the whole sky, unoccluded: half of all the light in a forest's shade)
+///
+/// `open`: the share of the sky's light that gets there; `sun`: of the sun's, before the shadow
+/// maps; `sky_tint`: the share of the sky the land around leaves open and what that land sends back;
+/// `bent`: the way out of the crown.
+@if(!PREPASS_PIPELINE)
+fn leaf_light(
+    frag_coord: vec4<f32>,
+    position: vec4<f32>,
+    surface: vec3<f32>,
+    N: vec3<f32>,
+    bent: vec3<f32>,
+    albedo: vec3<f32>,
+    open: f32,
+    sun: f32,
+    sky_tint: vec3<f32>,
+) -> vec3<f32> {
+    let light = &lights.directional_lights[0];
+    let L = (*light).direction_to_light;
+    let V = normalize(view.world_position - position.xyz);
+    let view_z = dot(vec4<f32>(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), position);
+    var seen = sun;
+    if seen > 0.0 && (*light).num_cascades > 0u {
+        seen *= fetch_directional_shadow(0u, position, surface, view_z, frag_coord.xy);
+    }
+    // What a white leaf facing the sun would send back here (through the air above)
+    var input: lighting::LightingInput;
+    input.layers[LAYER_BASE].NdotV = 1.0;
+    input.layers[LAYER_BASE].N = L;
+    input.layers[LAYER_BASE].R = L;
+    input.layers[LAYER_BASE].perceptual_roughness = 1.0;
+    input.layers[LAYER_BASE].roughness = 1.0;
+    input.P = position.xyz;
+    input.V = L;
+    input.diffuse_color = vec3<f32>(1.0);
+    input.F_ab = vec2<f32>(0.1);
+    let sunlight = lighting::directional_light(0u, &input, true);
+
+    let facing = dot(N, L);
+    // (a patch of leaves is not one surface: some always face the sun)
+    let front = mix(max(facing, 0.0), saturate((facing + 0.5) / 1.5), 0.35);
+    let through = max(-facing, 0.0) * 0.45 + 0.12 * pow(saturate(-dot(V, L)), 4.0);
+    let leaf_through = albedo * vec3<f32>(1.15, 1.25, 0.5);
+    var light_out = sunlight * seen * (albedo * front + leaf_through * through);
+    // The wax on it: a broad, weak shine
+    let H = normalize(L + V);
+    let shine = pow(saturate(dot(N, H)), 24.0) * (0.04 + 0.5 * pow(1.0 - saturate(dot(V, H)), 5.0)) * 1.6;
+    light_out += sunlight * seen * shine * max(facing, 0.0) * open;
+
+@if(ENVIRONMENT_MAP) {
+    input.layers[LAYER_BASE].N = bent;
+    input.layers[LAYER_BASE].R = bent;
+    let cluster = clustering::view_fragment_cluster_index(frag_coord.xy, view_z, false);
+    var ranges = clustering::unpack_clusterable_object_index_ranges(cluster);
+    let skylight = environment_map_light(&input, &ranges, false).diffuse;
+    // (light that has gone from leaf to leaf on its way in: greener, and more of it the paler they
+    // are)
+    let in_depth = open / (1.0 - albedo * 2.0 * (1.0 - open));
+    light_out += albedo * skylight * in_depth * sky_tint;
+}
+    // And what the sunlit leaves around send into the shade
+    light_out += albedo * sunlight * vec3<f32>(0.035, 0.05, 0.012) * (1.0 - open) * max(L.y, 0.0) * sky_tint.g;
+    return light_out * view.exposure;
+}

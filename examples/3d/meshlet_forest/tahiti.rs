@@ -43,7 +43,9 @@ const LOD_QUADS: [usize; 6] = [256, 128, 64, 32, 16, 8];
 /// Distance in metres up to which each level is used (the last one beyond).
 // (a level further out than at first: a skyline 5 km away was drawn every 60 m, each summit a
 // tent of four triangles 20 pixels wide)
-const LOD_DISTANCE: [f32; 5] = [800.0, 2400.0, 6500.0, 15_000.0, 32_000.0];
+// (and the second, 15 m a triangle, as far as the trees stand, 6 km: on the 30 m one, which cuts
+// the crests off, the trees of every skyline floated over it)
+const LOD_DISTANCE: [f32; 5] = [800.0, 6000.0, 9000.0, 16_000.0, 32_000.0];
 /// Levels built for every chunk at start, so the whole island always shows.
 const ALWAYS_BUILT: usize = 4;
 /// Coarsest level of terrain that casts shadows, when [`SHADOW_LOD_ENABLED`]. Off: near
@@ -2056,16 +2058,13 @@ pub fn canopy_fade() -> (f32, f32) {
     // (over the last few hundred metres of the real trees: no line where they end)
     (r - 350.0_f32.min(r * 0.4), r + 10.0)
 }
-/// Distances over which the lower canopy among the real trees rises from the ground, so the
-/// ground stays open where the camera walks.
-pub const UNDER_CANOPY_FADE: (f32, f32) = (60.0, 150.0);
 
 /// The terrain material: [`StandardMaterial`] with the canopy sinking near the camera.
 pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainExtension>;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct TerrainExtension {
-    /// x, y: [`canopy_fade`]; z, w: [`UNDER_CANOPY_FADE`].
+    /// x, y: [`canopy_fade`]; z, w: where the lower canopy among the trees would rise.
     #[uniform(100)]
     pub fade: Vec4,
     /// Beach sand (Poly Haven's CC0 `sand_03`): albedo, OpenGL normal, AO/roughness/metal.
@@ -2119,6 +2118,11 @@ pub struct TerrainExtension {
     pub mountain_colour: Handle<Image>,
     #[texture(129, dimension = "2d_array")]
     pub mountain_normal: Handle<Image>,
+    /// The foliage tiles, as on the trees: what grows on the ground between them.
+    #[texture(133, dimension = "2d_array")]
+    pub tile_albedo: Handle<Image>,
+    #[texture(134, dimension = "2d_array")]
+    pub tile_normal: Handle<Image>,
     /// What the bird left in the sand ([`SandMarks`]).
     #[uniform(125)]
     pub marks: SandMarkList,
@@ -3296,6 +3300,7 @@ pub fn spawn(
     sand: [Handle<Image>; 3],
     sediment: [Handle<Image>; 7],
     mountain: [Handle<Image>; 2],
+    tiles: FoliageTiles,
     towards_sun: Vec3,
     river_materials: &mut Assets<RiverMaterial>,
     origin: &mut MapOrigin,
@@ -3337,7 +3342,8 @@ pub fn spawn(
             ..default()
         },
         extension: TerrainExtension {
-            fade: Vec4::new(canopy_fade().0, canopy_fade().1, UNDER_CANOPY_FADE.0, UNDER_CANOPY_FADE.1),
+            // (the crowns drawn on the ground begin where the real ones end)
+            fade: Vec4::new(canopy_fade().0, canopy_fade().1, canopy_fade().0, canopy_fade().1),
             sand_albedo: sand[0].clone(),
             sand_normal: sand[1].clone(),
             sand_arm: sand[2].clone(),
@@ -3354,6 +3360,8 @@ pub fn spawn(
             floor_normal: sediment[6].clone(),
             mountain_colour: mountain[0].clone(),
             mountain_normal: mountain[1].clone(),
+            tile_albedo: tiles.albedo,
+            tile_normal: tiles.normal,
             origin: Vec4::ZERO,
             marks: SandMarkList::default(),
             sand_zones: dem.sand_zones(),
@@ -3878,6 +3886,13 @@ pub struct TreeBakeExtension {
     pub relief_near: Handle<Image>,
     #[texture(107)]
     pub relief_far: Handle<Image>,
+    /// The foliage tiles of `docs/trade_wind/grow_trees.py`, a layer a kind of leaf: albedo and
+    /// how open each point is; normal and height. For the grown trees (`flags.w`).
+    #[texture(109, dimension = "2d_array")]
+    #[sampler(111)]
+    pub tile_albedo: Option<Handle<Image>>,
+    #[texture(110, dimension = "2d_array")]
+    pub tile_normal: Option<Handle<Image>>,
 }
 
 impl bevy::pbr::MaterialExtension for TreeBakeExtension {
@@ -3955,114 +3970,174 @@ pub struct TreeKind {
     /// Relative share of the planting points of its group (broadleaf or palm).
     pub weight: f32,
     pub palm: bool,
+    /// What `docs/trade_wind/grow_trees.py` grew, if it did.
+    pub grown: Option<Grown>,
 }
 
-/// The real trees around the camera, in cells of [`TREE_CELL`] metres.
+/// A grown plant's place in the forest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grown {
+    pub sort: Sort,
+    /// Its crown's radius in metres, at scale 1.
+    pub radius: f32,
+}
+
+/// The sorts of grown plants, each with two or three variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Sort {
+    /// The great dark domes (mape, mango).
+    Mape,
+    /// Purau: lower, paler, sprawling.
+    Purau,
+    /// Albizia: wide pale umbrellas standing over the rest.
+    Albizia,
+    /// The small trees between them.
+    Small,
+    /// The shrubs of ridges and steep slopes.
+    Scrub,
+    /// Thickets of false staghorn fern.
+    Fern,
+}
+
+impl Grown {
+    /// By the name of the plant's file (`Mape_A`).
+    pub fn named(name: &str) -> Option<Self> {
+        let (sort, radius) = match name {
+            "Mape_A" => (Sort::Mape, 7.2),
+            "Mape_B" => (Sort::Mape, 6.2),
+            "Mape_C" => (Sort::Mape, 8.2),
+            "Purau_A" => (Sort::Purau, 5.0),
+            "Purau_B" => (Sort::Purau, 4.2),
+            "Purau_C" => (Sort::Purau, 5.8),
+            "Albizia_A" => (Sort::Albizia, 9.5),
+            "Albizia_B" => (Sort::Albizia, 8.0),
+            "Small_A" => (Sort::Small, 3.0),
+            "Small_B" => (Sort::Small, 2.6),
+            "Small_C" => (Sort::Small, 3.4),
+            "Scrub_A" => (Sort::Scrub, 2.2),
+            "Scrub_B" => (Sort::Scrub, 1.7),
+            "Scrub_C" => (Sort::Scrub, 2.8),
+            "Fern_A" => (Sort::Fern, 2.6),
+            "Fern_B" => (Sort::Fern, 2.0),
+            _ => return None,
+        };
+        Some(Self { sort, radius })
+    }
+}
+
+/// The grown plants the island uses, in the forest's order.
+pub const GROWN: [&str; 16] = [
+    "Mape_A", "Mape_B", "Mape_C", "Purau_A", "Purau_B", "Purau_C", "Albizia_A", "Albizia_B", "Small_A", "Small_B", "Small_C", "Scrub_A",
+    "Scrub_B", "Scrub_C", "Fern_A", "Fern_B",
+];
+/// The kinds of leaf, in the order of their tiles' layers (`LAYERS` in `grow_trees.py`).
+pub const FOLIAGE_TILES: [&str; 5] = ["broad", "purau", "feather", "scrub", "fern"];
+
+/// The foliage tiles, for the grown trees' material.
+#[derive(Resource, Clone)]
+pub struct FoliageTiles {
+    pub albedo: Handle<Image>,
+    pub normal: Handle<Image>,
+}
+
+/// The real trees around the camera, planted in blocks of [`BLOCK_CELLS`] by as many cells.
 #[derive(Resource)]
 pub struct Forest {
     pub kinds: Vec<TreeKind>,
     /// Each kind's bark and leaf materials with the bake, made once the bake exists.
     baked: Vec<(Handle<TreeMaterial>, Handle<TreeMaterial>)>,
-    cells: HashMap<(i32, i32), CellTrees>,
-    /// Cells being planted on background threads, and the band each is planted for: its trees,
-    /// or (in [`PROXY_BAND`]) its voxel canopy.
-    pending: HashMap<(i32, i32), (u8, Task<Planted>)>,
+    blocks: HashMap<(i32, i32), Block>,
+    /// Blocks being planted on background threads.
+    pending: HashMap<(i32, i32), (bool, Task<BlockTrees>)>,
     /// The kinds again, for those threads.
     shared: Arc<Vec<TreeKind>>,
-    /// The voxel canopies' material: their vertex colours lit through the island's bake.
-    proxy_material: Option<Handle<TreeMaterial>>,
 }
 
-/// A cell as it stands.
-struct CellTrees {
-    /// The band it was planted for ([`band_for`]).
-    band: u8,
-    /// Its trees' leaves by kind, or its voxel canopy.
-    entities: Vec<Entity>,
-    /// Their bark, where it is drawn ([`LEAVES_ONLY`]).
-    bark: Vec<Entity>,
-    /// Where its trees stand, by kind.
-    trees: Vec<(usize, bevy::pbr::experimental::meshlet::MeshletCell)>,
+/// A block's trees: for each of its cells, where they stand, by kind.
+pub type BlockTrees = Vec<Vec<(usize, bevy::pbr::experimental::meshlet::MeshletCell)>>;
+
+struct Block {
+    trees: BlockTrees,
+    /// Whether its small plants are in it ([`fine_plants`]).
+    fine: bool,
+    drawn: Drawn,
+    /// How high its highest tree's foot stands, metres.
+    top: f32,
 }
 
-/// A cell planted: its trees by kind, or its voxel canopy.
-enum Planted {
-    Trees(Vec<Vec<Transform>>),
-    Proxy(Option<Mesh>),
+/// How a block is drawn.
+enum Drawn {
+    /// Cell by cell, near: each cell's leaves by kind, and its bark where that is drawn
+    /// ([`LEAVES_ONLY`]).
+    Cells(Vec<(Vec<Entity>, Vec<Entity>)>),
+    /// As one, far off ([`WHOLE_BLOCKS`]): one entity for all its trees of a kind.
+    Whole(Vec<Entity>),
+    /// Not at all: it lies under the sea of cloud the camera is above ([`CloudFloor`]).
+    Hidden,
+}
+
+/// The closed sea of cloud the camera is above, if it is (the journey's chapter 5): the height of
+/// its crests over the middle of the high island, and where that is (`journey::cloud_floor`). What
+/// stands under its hollows is not seen, and 150,000 clusters of forest were drawn there.
+#[derive(Resource, Default, PartialEq)]
+pub struct CloudFloor(pub Option<(f32, Vec2)>);
+
+impl Drawn {
+    fn despawn(&mut self, commands: &mut Commands) {
+        let mut all = |entities: &mut Vec<Entity>| {
+            for entity in entities.drain(..) {
+                commands.entity(entity).despawn();
+            }
+        };
+        match self {
+            Drawn::Cells(cells) => cells.iter_mut().for_each(|(leaves, bark)| {
+                all(leaves);
+                all(bark);
+            }),
+            Drawn::Whole(leaves) => all(leaves),
+            Drawn::Hidden => {}
+        }
+    }
 }
 
 impl Forest {
     pub fn new(kinds: Vec<TreeKind>) -> Self {
         let shared = Arc::new(kinds.clone());
-        Self { kinds, baked: Vec::new(), cells: HashMap::default(), pending: HashMap::default(), shared, proxy_material: None }
+        Self { kinds, baked: Vec::new(), blocks: HashMap::default(), pending: HashMap::default(), shared }
     }
 }
 
-/// From this far (metres to a cell's nearest point) a cell of trees is drawn as one voxel
-/// canopy (the HLOD of the bench: surface nets over the crowns of the very trees the cell
-/// would plant, `forest_patch_proxy`), not as its trees. (`HLOD_FROM`)
-///
-/// Past the last tree by default, so never: a tree's own coarse levels are voxels of its own
-/// leaves, a few dozen triangles at a kilometre, and with the canopy planted as a forest's and
-/// not four times as dense, trees all the way to [`tree_radius`] cost 1 ms more than canopies
-/// from 450 m on. The canopies drew a hard line there, leafy crowns on one side and smooth dark
-/// lumps in rows on the other.
-fn hlod_from() -> f32 {
-    static FROM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *FROM.get_or_init(|| super::env_or("HLOD_FROM", f32::INFINITY))
-}
-
-/// The band of cells drawn as voxel canopies.
-const PROXY_BAND: u8 = 9;
-
-/// The leaves' colour of each kind for its voxel canopy (sRGB, as `forest_patch_proxy` takes
-/// it): the trees' own greens seen from some hundreds of metres, the palms a little yellower,
-/// each kind its own shade.
-fn proxy_colour(kind: &TreeKind, index: usize) -> Vec3 {
-    // (matched to the trees' models where they hand over: a deep olive, not a bright green)
-    let base = if kind.palm { Vec3::new(0.21, 0.27, 0.1) } else { Vec3::new(0.15, 0.23, 0.075) };
-    base * (0.88 + 0.24 * hash2(index as i32 * 7 + 3, 11))
-}
-
-/// The voxel canopy of cell `key`: its trees and its neighbours' (so the canopies of
-/// neighbouring cells meet), their crowns as ellipsoids.
-fn plant_proxy(dem: &Dem, kinds: &[TreeKind], key: (i32, i32)) -> Option<Mesh> {
-    let mut trees: Vec<(Transform, usize)> = Vec::new();
-    for dj in -1..=1 {
-        for di in -1..=1 {
-            for (kind, transforms) in plant_cell(dem, kinds, (key.0 + di, key.1 + dj)).into_iter().enumerate() {
-                trees.extend(transforms.into_iter().map(|t| (t, kind)));
-            }
-        }
-    }
-    let crowns: Vec<bevy::pbr::experimental::meshlet::MeshletAabb> = kinds
-        .iter()
-        .map(|k| bevy::pbr::experimental::meshlet::MeshletAabb {
-            center: k.crown.truncate(),
-            half_extent: Vec3::new(k.crown.w, k.crown.w * 0.6, k.crown.w),
-        })
-        .collect();
-    let colours: Vec<Vec3> = kinds.iter().enumerate().map(|(i, k)| proxy_colour(k, i)).collect();
-    let min = Vec2::new(key.0 as f32, key.1 as f32) * TREE_CELL;
-    super::forest_patch_proxy(&crowns, &colours, &trees, min, TREE_CELL, 4.0)
-}
-
-/// Cells planted at once on background threads. Planting a cell takes about half a
-/// millisecond (the ground under each of its 64 points, rivers, slopes): done in `Update`,
-/// 24 a frame, it cost 15 ms of every frame of a fast flight and still fell behind.
-const PLANTING_AT_ONCE: usize = 96;
+/// Blocks planted at once on background threads (each takes one some ten milliseconds: the ground
+/// under each of its points, rivers, slopes).
+const PLANTING_AT_ONCE: usize = 12;
 
 /// Side in metres of a cell of streamed trees.
-const TREE_CELL: f32 = 64.0;
-/// Trees stand within this many metres of the camera.
-/// Real trees stand within this many metres of the camera (`TREE_RADIUS`).
+pub const TREE_CELL: f32 = 64.0;
+/// Cells along a block's side, and the block's own in metres. Trees are planted, kept and drawn
+/// far off by the block: by the cell, six kilometres of forest would be 27,000 cells and some
+/// 300,000 entities to look after every frame.
+pub const BLOCK_CELLS: i32 = 4;
+pub const BLOCK: f32 = TREE_CELL * BLOCK_CELLS as f32;
+/// Out to here a block has its small trees, shrubs and ferns too (grown plants:
+/// `planting::plant_block`); past it they are a pixel or two, and the ground is drawn as them.
+/// (`FINE_PLANTS`)
+fn fine_plants() -> f32 {
+    static REACH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *REACH.get_or_init(|| super::env_or("FINE_PLANTS", 1400.0))
+}
+/// From this far (metres to its nearest point) a block is drawn as one, without its understory,
+/// hidden under the canopy. Its trees are the same, where they were: a tree this far off is one
+/// cluster of a few dozen triangles, the coarsest voxels of its own leaves.
+const WHOLE_BLOCKS: f32 = 1000.0;
+/// Trees stand within this many metres of the camera (`TREE_RADIUS`); the canopy the terrain
+/// draws carries the forest past them.
+///
+/// Six kilometres: on a photograph of these mountains every crown can be told for about as far.
+/// (2.2 km before, when a far tree cost a few clusters and not one, and past it the slopes were a
+/// painted canopy that read as cobbles.)
 pub fn tree_radius() -> f32 {
     static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    // (the trees' models only where they look as they should: past a kilometre their thinned,
-    // broadened trees drew the hills as rubble, dark and light blotches, where the canopy the
-    // terrain draws is the soft forest of a photograph; it carries the forest to the horizon.
-    // 6 km before, then 7.8)
-    *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 2200.0))
+    *RADIUS.get_or_init(|| super::env_or("TREE_RADIUS", 6000.0))
 }
 /// Spacing in metres of the fine planting grid: palms, the understory, the high scrub.
 const TREE_SPACING: f32 = 8.0;
@@ -4087,7 +4162,7 @@ fn understory_share() -> f32 {
 }
 
 /// Coconut palms per planting point: along the shore and over the coastal plain.
-fn palm_density(dem: &Dem, x: f32, z: f32) -> f32 {
+pub fn palm_density(dem: &Dem, x: f32, z: f32) -> f32 {
     let inland = dem.inland_distance(x, z);
     if dem.model(x, z) <= 0.5 || inland < 12.0 || !dry_foot(dem, x, z, 1.2) {
         return 0.0;
@@ -4102,7 +4177,7 @@ fn palm_density(dem: &Dem, x: f32, z: f32) -> f32 {
 /// shoreline wanders some 20 m about the model's, see [`Dem::ground_at`]) at least `above`
 /// metres up at the foot and a metre and a half around it, above the swash. (Palms 12 m
 /// inland by the model stood in the sea where the drawn shore had wandered inland.)
-fn dry_foot(dem: &Dem, x: f32, z: f32, above: f32) -> bool {
+pub fn dry_foot(dem: &Dem, x: f32, z: f32, above: f32) -> bool {
     dem.ground(x, z) >= above
         && [(1.5, 0.0), (-1.5, 0.0), (0.0, 1.5), (0.0, -1.5)].iter().all(|&(dx, dz)| dem.ground(x + dx, z + dz) >= above * 0.6)
 }
@@ -4110,15 +4185,9 @@ fn dry_foot(dem: &Dem, x: f32, z: f32, above: f32) -> bool {
 /// The trees of one cell, by kind: positions from a jittered grid, kept by forest cover (for
 /// broadleaf trees) or by [`palm_density`].
 /// From this far (metres to a cell's nearest point) a cell draws its trees' leaves alone: their
-/// trunks and twigs are a pixel wide and inside the crowns, and were half of the forest's
-/// entities, 80,000 of them, whose upkeep made every few frames late. (Only the bark comes and
-/// goes: the leaves stay as they are, so nothing is seen to change there.)
+/// trunks and twigs are a pixel wide and inside the crowns. (Only the bark comes and goes: the
+/// leaves stay as they are, so nothing is seen to change there.)
 const LEAVES_ONLY: f32 = 700.0;
-
-/// What a cell of trees this far off is planted as: 0 its trees, [`PROXY_BAND`] one voxel canopy.
-fn band_for(distance: f32) -> u8 {
-    if distance > hlod_from() { PROXY_BAND } else { 0 }
-}
 
 fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32)) -> Vec<Vec<Transform>> {
     let broadleaf: Vec<usize> = (0..kinds.len()).filter(|&k| !kinds[k].palm).collect();
@@ -4227,8 +4296,8 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32)) -> Vec<Vec<Transfo
     out
 }
 
-/// Spawns the tree cells within [`TREE_RADIUS`] of the camera, nearest first and a few per
-/// frame, and despawns cells that are out of reach again.
+/// Plants the blocks within [`tree_radius`] of the camera, nearest first, on background threads,
+/// and draws each for its distance; those out of reach again go.
 pub fn stream_trees(
     mut commands: Commands,
     forest: Option<ResMut<Forest>>,
@@ -4238,8 +4307,8 @@ pub fn stream_trees(
     standard: Res<Assets<StandardMaterial>>,
     mut tree_materials: ResMut<Assets<TreeMaterial>>,
     origin: Res<MapOrigin>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut images: ResMut<Assets<Image>>,
+    floor: Res<CloudFloor>,
+    tiles: Option<Res<FoliageTiles>>,
 ) {
     use bevy::pbr::experimental::meshlet::{MeshletCell, MeshletMesh3d, MeshletTwoSided, MeshletWindSway};
     let (Some(mut forest), Some(island), Some(camera), Some(tree_bake)) =
@@ -4247,8 +4316,10 @@ pub fn stream_trees(
     else {
         return;
     };
+    let forest = &mut *forest;
     if forest.baked.is_empty() {
-        let mut make = |h: &Handle<StandardMaterial>, crown: Vec4, leaf: bool| {
+        let mut make = |h: &Handle<StandardMaterial>, crown: Vec4, leaf: bool, grown: bool| {
+            let tiles = tiles.as_deref().filter(|_| grown);
             tree_materials.add(TreeMaterial {
                 base: standard.get(h).cloned().unwrap_or_default(),
                 extension: TreeBakeExtension {
@@ -4256,186 +4327,181 @@ pub fn stream_trees(
                     // (in map coordinates: the shader adds `globals.origin` to its positions)
                     bake_grid: tree_bake.grid,
                     bounce: tree_bake.bounce.clone(),
-                    crown,
-                    flags: Vec4::new(if leaf && super::env_or("CROWNS", 1u8) != 0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0),
+                    // (a grown tree's own surfaces say how open they are: it has no crown)
+                    crown: if grown { Vec4::ZERO } else { crown },
+                    flags: Vec4::new(
+                        if leaf && super::env_or("CROWNS", 1u8) != 0 { 1.0 } else { 0.0 },
+                        0.0,
+                        0.0,
+                        if grown && leaf { 1.0 } else { 0.0 },
+                    ),
                     relief_near: crate::relief::map(0),
                     relief_far: crate::relief::map(1),
+                    tile_albedo: tiles.map(|t| t.albedo.clone()),
+                    tile_normal: tiles.map(|t| t.normal.clone()),
                 },
             })
         };
         // (variants of one species share theirs)
         let mut made: HashMap<AssetId<StandardMaterial>, (Handle<TreeMaterial>, Handle<TreeMaterial>)> = HashMap::default();
-        let baked = forest
+        forest.baked = forest
             .kinds
             .iter()
             .map(|k| {
                 made.entry(k.leaf_material.id())
-                    .or_insert_with(|| (make(&k.bark_material, k.crown, false), make(&k.leaf_material, k.crown, true)))
+                    .or_insert_with(|| {
+                        let grown = k.grown.is_some();
+                        (make(&k.bark_material, k.crown, false, grown), make(&k.leaf_material, k.crown, true, grown))
+                    })
                     .clone()
             })
             .collect();
-        forest.baked = baked;
-        // (the voxel canopies: vertex colours, the bake's light and shade)
-        forest.proxy_material = Some(tree_materials.add(TreeMaterial {
-            // (the crowns' light and shade over each lump: the canopy texture the bench's
-            // proxies always had)
-            base: StandardMaterial {
-                base_color: Color::WHITE,
-                base_color_texture: Some(super::images_canopy(&mut images)),
-                perceptual_roughness: 0.9,
-                reflectance: 0.2,
-                ..default()
-            },
-            extension: TreeBakeExtension {
-                bake: tree_bake.bake.clone(),
-                bake_grid: tree_bake.grid,
-                bounce: tree_bake.bounce.clone(),
-                crown: Vec4::ZERO,
-                flags: Vec4::new(0.0, 0.0, 1.0, 0.0),
-                relief_near: crate::relief::map(0),
-                relief_far: crate::relief::map(1),
-            },
-        }));
     }
     let eye = origin.map(camera.translation()).xz();
-    let reach = (tree_radius() / TREE_CELL).ceil() as i32 + 1;
-    let centre = ((eye.x / TREE_CELL).floor() as i32, (eye.y / TREE_CELL).floor() as i32);
-    let distance = |key: (i32, i32)| {
-        let lo = Vec2::new(key.0 as f32, key.1 as f32) * TREE_CELL;
-        eye.clamp(lo, lo + Vec2::splat(TREE_CELL)).distance(eye)
+    // Metres from the eye to the nearest point of a square of the map
+    let distance = |corner: Vec2, side: f32| eye.clamp(corner, corner + Vec2::splat(side)).distance(eye);
+    let block_corner = |key: (i32, i32)| Vec2::new(key.0 as f32, key.1 as f32) * BLOCK;
+    let cell_corner = |key: (i32, i32), cell: usize| {
+        block_corner(key) + Vec2::new((cell as i32 % BLOCK_CELLS) as f32, (cell as i32 / BLOCK_CELLS) as f32) * TREE_CELL
     };
-    // Whether a cell planted for `band` can stay as it is at distance `d` (bands change with
-    // 100 m of hysteresis)
-    let settled = |d: f32, band: u8| {
-        let wanted = band_for(d);
-        wanted == band || band_for(d + 100.0 * (wanted as f32 - band as f32).signum()) == band
-    };
-    // Cells left behind go at once; a cell in the wrong band stays until its replacement
-    // is planted (taken away first, it left a hole in the forest for as long as that took)
-    let forest = &mut *forest;
     let (kinds, baked) = (&forest.kinds, &forest.baked);
-    forest.cells.retain(|key, cell| {
-        let d = distance(*key);
-        if d > tree_radius() + TREE_CELL {
-            for &entity in cell.entities.iter().chain(&cell.bark) {
-                commands.entity(entity).despawn();
+    let root = origin.root;
+    let leaves = |commands: &mut Commands, kind: usize, trees: MeshletCell| {
+        commands
+            .spawn((
+                ChildOf(root),
+                MeshletMesh3d(kinds[kind].leaves.clone()),
+                MeshMaterial3d(baked[kind].1.clone()),
+                MeshletWindSway(super::TREE_SWAY * if kinds[kind].palm { 3.0 } else { 1.0 }),
+                MeshletTwoSided,
+                trees,
+            ))
+            .id()
+    };
+    let bark = |commands: &mut Commands, kind: usize, trees: MeshletCell| {
+        commands
+            .spawn((
+                ChildOf(root),
+                MeshletMesh3d(kinds[kind].bark.clone()),
+                MeshMaterial3d(baked[kind].0.clone()),
+                MeshletWindSway(super::TREE_SWAY),
+                trees,
+            ))
+            .id()
+    };
+    let draw = |commands: &mut Commands, trees: &BlockTrees, whole: bool| -> Drawn {
+        if !whole {
+            let cells = trees.iter().map(|cell| (cell.iter().map(|(kind, t)| leaves(commands, *kind, t.clone())).collect(), Vec::new()));
+            return Drawn::Cells(cells.collect());
+        }
+        let mut all: Vec<Vec<Transform>> = vec![Vec::new(); kinds.len()];
+        for (kind, t) in trees.iter().flatten() {
+            let large = match kinds[*kind].grown {
+                Some(grown) => !matches!(grown.sort, Sort::Small | Sort::Scrub | Sort::Fern),
+                None => kinds[*kind].palm || kinds[*kind].weight >= 1.0,
+            };
+            if large {
+                all[*kind].extend_from_slice(&t.instances);
             }
+        }
+        let some = all.into_iter().enumerate().filter(|(_, t)| !t.is_empty());
+        Drawn::Whole(some.map(|(kind, t)| leaves(commands, kind, MeshletCell::new(t))).collect())
+    };
+    forest.blocks.retain(|key, block| {
+        let d = distance(block_corner(*key), BLOCK);
+        if d > tree_radius() + BLOCK {
+            block.drawn.despawn(&mut commands);
             return false;
         }
-        // The bark comes and goes with distance (with 60 m of hysteresis)
-        if cell.bark.is_empty() && d < LEAVES_ONLY {
-            cell.bark = cell
-                .trees
-                .iter()
-                .map(|(kind, trees)| {
-                    commands
-                        .spawn((
-                            ChildOf(origin.root),
-                            MeshletMesh3d(kinds[*kind].bark.clone()),
-                            MeshMaterial3d(baked[*kind].0.clone()),
-                            MeshletWindSway(super::TREE_SWAY),
-                            trees.clone(),
-                        ))
-                        .id()
-                })
-                .collect();
-        } else if d > LEAVES_ONLY + 60.0 {
-            for entity in cell.bark.drain(..) {
-                commands.entity(entity).despawn();
+        // (a tree stands up to 35 m above its foot)
+        let hollows = |(top, centre): (f32, Vec2)| {
+            let at = block_corner(*key) + BLOCK * 0.5;
+            crate::game::journey::cloud_floor(top, centre, at).0 - crate::game::journey::FLOOR_RELIEF
+        };
+        if floor.0.is_some_and(|floor| block.top + 35.0 < hollows(floor)) {
+            if !matches!(block.drawn, Drawn::Hidden) {
+                block.drawn.despawn(&mut commands);
+                block.drawn = Drawn::Hidden;
+            }
+            return true;
+        } else if matches!(block.drawn, Drawn::Hidden) {
+            block.drawn = draw(&mut commands, &block.trees, d > WHOLE_BLOCKS);
+        }
+        // (with 80 m of hysteresis)
+        let whole = matches!(block.drawn, Drawn::Whole(_));
+        if (whole && d < WHOLE_BLOCKS) || (!whole && d > WHOLE_BLOCKS + 80.0) {
+            block.drawn.despawn(&mut commands);
+            block.drawn = draw(&mut commands, &block.trees, !whole);
+        }
+        // Near by, the bark comes and goes with distance, cell by cell
+        if let Drawn::Cells(cells) = &mut block.drawn {
+            for (k, (_, wood)) in cells.iter_mut().enumerate() {
+                let d = distance(cell_corner(*key, k), TREE_CELL);
+                if wood.is_empty() && d < LEAVES_ONLY {
+                    *wood = block.trees[k].iter().map(|(kind, t)| bark(&mut commands, *kind, t.clone())).collect();
+                } else if d > LEAVES_ONLY + 60.0 {
+                    for entity in wood.drain(..) {
+                        commands.entity(entity).despawn();
+                    }
+                }
             }
         }
         true
     });
-    forest.pending.retain(|key, (band, _)| {
-        let d = distance(*key);
-        d <= tree_radius() && settled(d, *band)
-    });
+    forest.pending.retain(|key, _| distance(block_corner(*key), BLOCK) <= tree_radius());
+    let grown = kinds.iter().any(|kind| kind.grown.is_some());
+    let fine_at = |key: (i32, i32)| grown && distance(block_corner(key), BLOCK) < fine_plants();
     // What the background threads have finished
     let mut finished = Vec::new();
-    for (&key, (band, task)) in forest.pending.iter_mut() {
-        if let Some(planted) = block_on(future::poll_once(task)) {
-            finished.push((key, *band, planted));
+    for (&key, (fine, task)) in forest.pending.iter_mut() {
+        if let Some(trees) = block_on(future::poll_once(task)) {
+            finished.push((key, *fine, trees));
         }
     }
-    for (key, band, planted) in finished {
+    for (key, fine, trees) in finished {
         forest.pending.remove(&key);
-        if let Some(old) = forest.cells.remove(&key) {
-            for entity in old.entities.into_iter().chain(old.bark) {
-                commands.entity(entity).despawn();
-            }
+        // (its large trees again, where they were, and the small ones among them)
+        if let Some(mut coarse) = forest.blocks.remove(&key) {
+            coarse.drawn.despawn(&mut commands);
         }
-        let mut entities = Vec::new();
-        let planted = match planted {
-            Planted::Trees(planted) => planted,
-            Planted::Proxy(mesh) => {
-                // (no shadows: past the shadows' reach anyway, and the bake has the hills')
-                if let (Some(mesh), Some(material)) = (mesh, forest.proxy_material.clone()) {
-                    entities.push(
-                        commands
-                            .spawn((ChildOf(origin.root), Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), bevy::light::NotShadowCaster))
-                            .id(),
-                    );
-                }
-                forest.cells.insert(key, CellTrees { band, entities, bark: Vec::new(), trees: Vec::new() });
-                continue;
-            }
-        };
-        // (the bark follows next frame, if the cell is near)
-        let mut trees = Vec::new();
-        for (kind, transforms) in planted.into_iter().enumerate() {
-            if transforms.is_empty() {
-                continue;
-            }
-            let k = &forest.kinds[kind];
-            let cell = MeshletCell::new(transforms);
-            entities.push(
-                commands
-                    .spawn((
-                        ChildOf(origin.root),
-                        MeshletMesh3d(k.leaves.clone()),
-                        MeshMaterial3d(forest.baked[kind].1.clone()),
-                        MeshletWindSway(super::TREE_SWAY * if k.palm { 3.0 } else { 1.0 }),
-                        MeshletTwoSided,
-                        cell.clone(),
-                    ))
-                    .id(),
-            );
-            trees.push((kind, cell));
-        }
-        forest.cells.insert(key, CellTrees { band, entities, bark: Vec::new(), trees });
+        let drawn = draw(&mut commands, &trees, distance(block_corner(key), BLOCK) > WHOLE_BLOCKS);
+        let top = trees.iter().flatten().flat_map(|(_, t)| t.instances.iter()).map(|t| t.translation.y).fold(f32::MIN, f32::max);
+        forest.blocks.insert(key, Block { trees, fine, drawn, top });
     }
-    // Cells to plant: missing ones, and those in the wrong band; the nearest first
+    // Blocks to plant, the nearest first
     let room = PLANTING_AT_ONCE.saturating_sub(forest.pending.len());
     if room == 0 {
         return;
     }
+    let reach = (tree_radius() / BLOCK).ceil() as i32 + 1;
+    let centre = ((eye.x / BLOCK).floor() as i32, (eye.y / BLOCK).floor() as i32);
     let mut wanted: Vec<((i32, i32), f32)> = (-reach..=reach)
         .flat_map(|di| (-reach..=reach).map(move |dj| (centre.0 + di, centre.1 + dj)))
-        .filter(|key| !forest.pending.contains_key(key))
-        .map(|key| (key, distance(key)))
-        .filter(|(key, d)| *d <= tree_radius() && forest.cells.get(key).is_none_or(|cell| !settled(*d, cell.band)))
+        .filter(|key| !forest.pending.contains_key(key) && forest.blocks.get(key).is_none_or(|block| !block.fine && fine_at(*key)))
+        .map(|key| (key, distance(block_corner(key), BLOCK)))
+        .filter(|(_, d)| *d <= tree_radius())
         .collect();
     if wanted.len() > room {
         wanted.select_nth_unstable_by(room, |a, b| a.1.total_cmp(&b.1));
         wanted.truncate(room);
     }
     let pool = AsyncComputeTaskPool::get();
-    for (key, d) in wanted {
-        let band = band_for(d);
+    for (key, _) in wanted {
         let (dem, kinds) = (island.dem.clone(), forest.shared.clone());
-        forest.pending.insert(
-            key,
-            (
-                band,
-                pool.spawn(async move {
-                    if band == PROXY_BAND {
-                        Planted::Proxy(plant_proxy(&dem, &kinds, key))
-                    } else {
-                        Planted::Trees(plant_cell(&dem, &kinds, key))
-                    }
-                }),
-            ),
-        );
+        let fine = fine_at(key);
+        let plant = pool.spawn(async move {
+            if grown {
+                return crate::planting::plant_block(&dem, &kinds, key, fine);
+            }
+            (0..BLOCK_CELLS * BLOCK_CELLS)
+                .map(|k| {
+                    let cell = (key.0 * BLOCK_CELLS + k % BLOCK_CELLS, key.1 * BLOCK_CELLS + k / BLOCK_CELLS);
+                    let planted = plant_cell(&dem, &kinds, cell).into_iter().enumerate();
+                    planted.filter(|(_, t)| !t.is_empty()).map(|(kind, t)| (kind, MeshletCell::new(t))).collect()
+                })
+                .collect()
+        });
+        forest.pending.insert(key, (fine, plant));
     }
 }
 

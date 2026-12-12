@@ -2648,7 +2648,7 @@ fn sun_at(clock: f32) -> (Vec3, f32) {
 /// The sea of cloud of chapters 5 and 6: its crests' altitude over the middle of the high island.
 const FLOOR_TOP: f32 = 1720.0;
 /// How far its heaps stand above its hollows, metres.
-const FLOOR_RELIEF: f32 = 300.0;
+pub const FLOOR_RELIEF: f32 = 300.0;
 /// How much lower its crests are far out to sea, and how far out half of that is reached.
 const FLOOR_DROP: f32 = 700.0;
 const FLOOR_RADIUS: f32 = 16_000.0;
@@ -2784,7 +2784,12 @@ fn weather(
     mut skies: Query<(&Weather, &mut Transform, &mut Visibility, &MeshMaterial3d<WeatherMaterial>), (Without<Camera3d>, Without<DirectionalLight>)>,
     mut bolts: Query<(&mut Transform, &mut Visibility), (With<Bolt>, Without<Camera3d>, Without<DirectionalLight>, Without<Weather>)>,
     (mut lit_for, mut made, mut shown, mut struck, mut base_ev, mut ground): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>, Local<Option<f32>>, Local<Option<(Handle<Image>, Vec4)>>),
-    (island, mut images): (Option<Res<tahiti::Island>>, ResMut<Assets<Image>>),
+    (island, mut images, mut hidden_under, mut fill): (
+        Option<Res<tahiti::Island>>,
+        ResMut<Assets<Image>>,
+        ResMut<tahiti::CloudFloor>,
+        ResMut<GlobalAmbientLight>,
+    ),
 ) {
     let dt = time.delta_secs().min(0.05);
     let Ok((camera, eye, fog_now, exposure, air)) = cameras.single_mut() else {
@@ -2982,6 +2987,17 @@ fn weather(
     let tower_on = ease(&mut shown[0], sky.tower);
     let squall_on = ease(&mut shown[1], sky.wall.is_some());
     let sea_on = ease(&mut shown[2], sky.floor.is_some());
+    // Once above the sea of cloud and it is whole, the forest under its hollows is not drawn
+    let centre = j.places.as_ref().map_or(Vec2::ZERO, |p| p.tahiti_top.xz());
+    let under = sky.floor.filter(|top| sea_on >= 1.0 && eye_map.y > cloud_floor(*top, centre, eye_map.xz()).0).map(|top| (top, centre));
+    hidden_under.set_if_neq(tahiti::CloudFloor(under));
+    // A sunlit sea of cloud lights what stands above it from below, as snow does: the summits'
+    // shaded sides, which see nothing else, were black
+    let bright = if under.is_some() { 11_000.0 * towards.y.max(0.0).sqrt() * (1.0 - 0.8 * sky.dark) } else { 0.0 };
+    if (fill.brightness - bright).abs() > 20.0 {
+        fill.color = Color::srgb(1.0, 0.97, 0.95);
+        fill.brightness += (bright - fill.brightness) * (1.0 - (-1.5 * dt).exp());
+    }
     // The physical air's haze over the land stops growing past a distance: on the clear days
     // of the design (chapters 2 and 3: "you can see 40 km", Tahiti green across the channel)
     // nearer than on the hazy ones, where 14 km of it turned Tahiti into a blue ghost from

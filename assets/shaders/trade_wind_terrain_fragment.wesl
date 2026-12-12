@@ -23,6 +23,9 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+import super::trade_wind_land::relief_at;
+@if(!PREPASS_PIPELINE)
+import super::trade_wind_land::leaf_light;
 
 /// x, y: distances where the canopy rises to full height; z, w: where the lower canopy among
 /// the trees rises from the ground.
@@ -45,10 +48,6 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(124) var<uniform> map_origin: vec4<f32>;
 /// The bake's bounce (coloured by the surfaces it came off), relative to the open sky's light
 const BOUNCE_LIGHT: f32 = 1.0;
-
-/// Sky light relative to sunlight on the terrain, to split the baked sun shadow from the sky's
-/// occlusion when both are applied through the albedo.
-const SKY_SHARE: f32 = 0.35;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(111) var mud_albedo: texture_2d<f32>;
 /// (one sampler for every sediment texture, one for the sand's: a stage has 16 at most)
@@ -595,6 +594,175 @@ const FOREST_GRADE: vec3<f32> = vec3<f32>(1.15, 0.62, 0.95);
 @group(constants::MATERIAL_BIND_GROUP) @binding(130) var relief_near: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(131) var relief_far: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(132) var relief_sampler: sampler;
+/// The foliage tiles (`docs/trade_wind/grow_trees.py`), as the trees' shader has them: albedo and
+/// how open each point is; normal (across in x and y, outwards in z) and height.
+@group(constants::MATERIAL_BIND_GROUP) @binding(133) var tile_albedo: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(134) var tile_normal: texture_2d_array<f32>;
+/// The tiles' sides in metres.
+const TILE_METRES: array<f32, 5> = array<f32, 5>(9.0, 7.5, 9.0, 5.0, 5.0);
+const BROAD: i32 = 0;
+const SCRUB: i32 = 3;
+const FERN: i32 = 4;
+/// The photoscanned walls among the mountains' layers (`docs/trade_wind/cliff_tile.py`).
+const RIBS: i32 = 3;
+const BROKEN: i32 = 4;
+const MOSSY: i32 = 5;
+
+/// Coordinates on the plane across `axis`, the way its textures hang: up in the world is up in
+/// the picture.
+fn on_wall(v: vec3<f32>, axis: u32) -> vec2<f32> {
+    if axis == 0u {
+        return vec2<f32>(v.z, -v.y);
+    }
+    if axis == 1u {
+        return v.xz;
+    }
+    return vec2<f32>(v.x, -v.y);
+}
+/// The world direction of the picture's up on that plane.
+fn wall_up(axis: u32) -> vec3<f32> {
+    return select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), axis == 1u);
+}
+
+/// A layer of photoscanned wall at `p`: colour (height in alpha), and a tilt for the normal (how
+/// green it is in `green`, occlusion in w).
+struct WallTexel {
+    colour: vec4<f32>,
+    tilt: vec4<f32>,
+    green: f32,
+}
+
+fn wall_texel(layer: i32, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, tile: f32, b: Biplanar, n: vec3<f32>) -> WallTexel {
+    let uv_a = on_wall(p, b.major) / tile;
+    let uv_b = on_wall(p, b.median) / tile + vec2<f32>(0.37, 0.61);
+    let ca = textureSampleGrad(mountain_colour, mountain_sampler, uv_a, layer, on_wall(dx, b.major) / tile, on_wall(dy, b.major) / tile);
+    let cb = textureSampleGrad(mountain_colour, mountain_sampler, uv_b, layer, on_wall(dx, b.median) / tile, on_wall(dy, b.median) / tile);
+    let na = textureSampleGrad(mountain_normal, mountain_sampler, uv_a, layer, on_wall(dx, b.major) / tile, on_wall(dy, b.major) / tile);
+    let nb = textureSampleGrad(mountain_normal, mountain_sampler, uv_b, layer, on_wall(dx, b.median) / tile, on_wall(dy, b.median) / tile);
+    let ta = na.xy * 2.0 - 1.0;
+    let tb = nb.xy * 2.0 - 1.0;
+    let tilt = (plane_u(b.major) * ta.x + wall_up(b.major) * ta.y) * b.w.x + (plane_u(b.median) * tb.x + wall_up(b.median) * tb.y) * b.w.y;
+    var out: WallTexel;
+    out.colour = ca * b.w.x + cb * b.w.y;
+    out.tilt = vec4<f32>(tilt - n * dot(tilt, n), na.w * b.w.x + nb.w * b.w.y);
+    out.green = na.z * b.w.x + nb.z * b.w.y;
+    return out;
+}
+
+/// A kind of foliage laid over the ground at `p`: albedo (how open in alpha) and a tilt for the
+/// normal (height in w).
+struct LeafTexel {
+    colour: vec4<f32>,
+    tilt: vec4<f32>,
+}
+
+fn leaf_texel(layer: i32, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, b: Biplanar, n: vec3<f32>) -> LeafTexel {
+    let tile = TILE_METRES[layer];
+    let uv_a = on_wall(p, b.major) / tile;
+    let uv_b = on_wall(p, b.median) / tile + vec2<f32>(0.41, 0.17);
+    let ca = textureSampleGrad(tile_albedo, mountain_sampler, uv_a, layer, on_wall(dx, b.major) / tile, on_wall(dy, b.major) / tile);
+    let cb = textureSampleGrad(tile_albedo, mountain_sampler, uv_b, layer, on_wall(dx, b.median) / tile, on_wall(dy, b.median) / tile);
+    let na = textureSampleGrad(tile_normal, mountain_sampler, uv_a, layer, on_wall(dx, b.major) / tile, on_wall(dy, b.major) / tile);
+    let nb = textureSampleGrad(tile_normal, mountain_sampler, uv_b, layer, on_wall(dx, b.median) / tile, on_wall(dy, b.median) / tile);
+    let ta = na.xy * 2.0 - 1.0;
+    let tb = nb.xy * 2.0 - 1.0;
+    // (these are laid out with the picture's down as the plane's second direction)
+    let tilt = (plane_u(b.major) * ta.x - wall_up(b.major) * ta.y) * b.w.x + (plane_u(b.median) * tb.x - wall_up(b.median) * tb.y) * b.w.y;
+    var out: LeafTexel;
+    out.colour = ca * b.w.x + cb * b.w.y;
+    out.tilt = vec4<f32>(tilt - n * dot(tilt, n), na.w * b.w.x + nb.w * b.w.y);
+    return out;
+}
+
+/// What covers the land at a point: plants, and rock where they cannot hold.
+struct LandCover {
+    leaf: vec3<f32>,
+    leaf_normal: vec3<f32>,
+    /// How open the leaves there are to the light.
+    open: f32,
+    rock: vec3<f32>,
+    rock_normal: vec3<f32>,
+    rock_open: f32,
+    /// The share of it that is rock.
+    bare: f32,
+}
+
+/// `p`: on the map; `dx`, `dy`: its change from pixel to pixel; `n`: the ground's normal; `wood`:
+/// how much of a wood stands over it; `slope_from`: from what steepness (1 less the normal's
+/// height) rock shows.
+fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, wood: f32) -> LandCover {
+    var out: LandCover;
+    let b = biplanar(n);
+    let size = max(length(dx), length(dy));
+    let m = p.xz;
+    let steep = 1.0 - n.y;
+
+    // Plants: ferns and shrubs in drifts, as `planting.rs` plants them; under trees, the wood's
+    // own undergrowth
+    let drift = value_noise(m / 47.0 + 3.0) * 0.55 + value_noise(m / 17.0 - 1.0) * 0.3 + value_noise(m / 5.3 + 9.0) * 0.15;
+    let ferny = smoothstep(0.42, 0.58, drift + 0.16 * smoothstep(0.2, 0.45, steep) - 0.3 * wood);
+    var fern: LeafTexel;
+    var shrub: LeafTexel;
+    if ferny > 0.005 {
+        fern = leaf_texel(FERN, p, dx, dy, b, n);
+    }
+    if ferny < 0.995 {
+        shrub = leaf_texel(select(SCRUB, BROAD, wood > 0.5), p, dx, dy, b, n);
+    }
+    let fern_w = smoothstep(0.3, 0.7, ferny + (fern.tilt.w - shrub.tilt.w) * 0.35 * step(0.005, ferny) * step(ferny, 0.995));
+    var colour = mix(shrub.colour, fern.colour, fern_w);
+    var tilt = mix(shrub.tilt.xyz, fern.tilt.xyz, fern_w);
+    // They grow in mounds, two sizes of them, on whatever plane the ground lies
+    let q = on_wall(p, b.major);
+    let warp = (vec2<f32>(value_noise(q / 4.1), value_noise(q / 4.1 + 17.0)) - 0.5) * 2.6;
+    let small = crowns(q + warp, 2.7);
+    let large = crowns(q * 1.02 + warp * 1.7 + vec2<f32>(31.0, 12.0), 6.8);
+    let w_small = 1.0 - smoothstep(0.5, 1.7, size);
+    let w_large = 1.0 - smoothstep(1.4, 4.5, size);
+    let mound = mix(0.68, 0.25 + 0.75 * small.z, w_small) * mix(0.72, 0.42 + 0.58 * large.z, w_large);
+    let lean = clamp(small.xy, vec2<f32>(-1.3), vec2<f32>(1.3)) * 0.62 * w_small + clamp(large.xy, vec2<f32>(-1.2), vec2<f32>(1.2)) * 0.42 * w_large;
+    let mound_tilt = (plane_u(b.major) * lean.x - wall_up(b.major) * lean.y);
+    // (each mound a tone of its own, and each drift)
+    let own = hash2(floor((q + warp) / 2.7) - 512.0 * floor((q + warp) / 2.7 / 512.0));
+    let tone = mix(0.95, 0.72 + 0.5 * own.x, w_small) * (0.78 + 0.44 * value_noise(m / 29.0 + 5.0));
+    let hue = mix(vec3<f32>(0.88, 0.98, 1.04), vec3<f32>(1.14, 1.03, 0.88), value_noise(m / 71.0 + 13.0));
+    out.leaf = colour.rgb * tone * hue;
+    out.leaf_normal = normalize(n + mound_tilt - n * dot(mound_tilt, n) + tilt * 0.55);
+    out.open = colour.a * mound * mix(1.05, 0.3, wood);
+
+    // Rock: where the ground stands up, more of it the steeper, in runs down the slope
+    let along = dot(m, normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-4, 0.0)));
+    let runs = value_noise(vec2<f32>(along / 7.0, p.y / 46.0)) * 0.6 + value_noise(vec2<f32>(along / 2.3 + 5.0, p.y / 17.0)) * 0.25 + value_noise(m / 61.0 + 2.0) * 0.4;
+    let share = saturate((steep - 0.5) * 3.4 + (runs - 0.62) * 1.5);
+    if share > 0.01 {
+        let ribs = wall_texel(RIBS, p, dx, dy, 23.0, b, n);
+        let broken = wall_texel(BROKEN, p + vec3<f32>(7.0, 3.0, 11.0), dx, dy, 7.6, b, n);
+        let mossy = wall_texel(MOSSY, p + vec3<f32>(-5.0, 9.0, 2.0), dx, dy, 58.0, b, n);
+        // The face's large forms, the fractures in them, its broadest light and shade
+        let mean = 0.0575;
+        var rock = broken.colour.rgb * pow(luminance(ribs.colour.rgb) / mean, 0.9) * pow(max(luminance(mossy.colour.rgb) / mean, 0.05), 0.5);
+        rock *= 0.72 + 0.5 * value_noise(m / 33.0 + p.y / 41.0);
+        let near = 1.0 - smoothstep(0.02, 0.12, size);
+        var detail_tilt = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        if near > 0.0 {
+            let grain = mountain_texel(ROCK, p, dx, dy, 2.6, b, n);
+            rock *= mix(1.0, pow(max(luminance(grain.colour.rgb) / luminance(ROCK_MEAN), 0.05), 0.6), near);
+            detail_tilt = mix(detail_tilt, grain.tilt, near);
+        }
+        // (moss on it, as the scans have it and in the seeps)
+        let seep = smoothstep(0.6, 0.85, value_noise(vec2<f32>(along / 3.1 + 40.0, p.y / 60.0)));
+        let moss = saturate(mossy.green * 1.3 + seep * 0.35 + smoothstep(0.62, 0.35, steep) * 0.5);
+        rock = mix(rock, vec3<f32>(0.04, 0.055, 0.016) * (0.5 + ribs.colour.a), moss * 0.75);
+        rock *= 1.0 - 0.45 * seep * (1.0 - moss);
+        out.rock = rock;
+        out.rock_normal = normalize(n + ribs.tilt.xyz * 1.15 + broken.tilt.xyz * 0.6 + mossy.tilt.xyz * 0.8 + detail_tilt.xyz * 0.5);
+        out.rock_open = ribs.tilt.w * mix(1.0, broken.tilt.w, 0.7) * mix(1.0, mossy.tilt.w, 0.6) * detail_tilt.w;
+        // What stands out is bare, what lies in holds plants
+        let stands = ribs.colour.a * 0.5 + mossy.colour.a * 0.35 + broken.colour.a * 0.15;
+        out.bare = smoothstep(0.35, 0.6, share * 1.25 + (stands - 0.5) * 0.8 - colour.a * 0.0 - 0.15);
+    }
+    return out;
+}
 
 // ---- The land's relief and light around the camera (`relief.rs`): the terrain's and the trees'
 // shaders hold the same code ----
@@ -602,42 +770,6 @@ const RELIEF_SPACING: vec2<f32> = vec2<f32>(4.0, 12.0);
 const RELIEF_SIDE: f32 = 2048.0;
 /// How far from the camera a level goes, in texels: its tiles less the one the camera is in.
 const RELIEF_REACH: f32 = 768.0;
-
-struct Relief {
-    /// The ground's normal, finer than the mesh's.
-    normal: vec3<f32>,
-    /// The sun seen, 0 to 1, with the sharp edge of a shadow cast by land.
-    sun: f32,
-    /// The share of the sky seen.
-    sky: f32,
-    /// How much of this there is here: 0 past its reach and where it is not traced yet.
-    weight: f32,
-}
-
-fn relief_at(map: vec2<f32>) -> Relief {
-    let off = abs(map - view.world_position.xz - globals.origin);
-    let far = max(off.x, off.y);
-    let a = textureSampleLevel(relief_near, relief_sampler, map / (RELIEF_SIDE * RELIEF_SPACING.x), 0.0);
-    let b = textureSampleLevel(relief_far, relief_sampler, map / (RELIEF_SIDE * RELIEF_SPACING.y), 0.0);
-    let reach = RELIEF_SPACING * RELIEF_REACH;
-    let wa = (1.0 - smoothstep(reach.x * 0.8, reach.x, far)) * smoothstep(0.0, 0.05, a.a);
-    let wb = (1.0 - smoothstep(reach.y * 0.8, reach.y, far)) * smoothstep(0.0, 0.05, b.a) * (1.0 - wa);
-    let total = wa + wb;
-    var out: Relief;
-    out.weight = total;
-    if total <= 0.0 {
-        out.normal = vec3<f32>(0.0, 1.0, 0.0);
-        out.sun = 1.0;
-        out.sky = 1.0;
-        return out;
-    }
-    let xz = (a.xy * wa + b.xy * wb) / total;
-    out.normal = normalize(vec3<f32>(xz.x, sqrt(max(1.0 - dot(xz, xz), 0.01)), xz.y));
-    // (each level's depth in the shadow first: mixed as depths, two edges gave a third)
-    out.sun = (smoothstep(0.5, -0.5, a.b) * wa + smoothstep(0.5, -0.5, b.b) * wb) / total;
-    out.sky = (a.a * wa + b.a * wb) / total;
-    return out;
-}
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -655,7 +787,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let far = smoothstep(900.0, 2200.0, distance);
     // (and from the traced relief where it reaches, every gully of a few metres lit and shaded on
     // its own: from where the mesh's triangles get wider than that)
-    let relief = relief_at(in.world_position.xz + globals.origin);
+    let relief = relief_at(in.world_position.xz + globals.origin, relief_near, relief_far, relief_sampler);
     let coarse = mix(pbr_input.world_normal, baked_normal, far);
     pbr_input.world_normal = normalize(mix(coarse, relief.normal, relief.weight * smoothstep(160.0, 450.0, distance)));
     pbr_input.N = pbr_input.world_normal;
@@ -1015,185 +1147,25 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.85, floor_w);
     }
 
-    // The high crests above the tree line (`Dem::summit`): open ground in the wind and the
-    // cloud. Moss and low fern in patches of several greens, yellowing grass on the drier
-    // spurs, and the island's dark basalt breaking through wherever the ground steepens or
-    // the soil thins; up close the river stones' photograph, darkened, is the rock's face.
-    // (the position's screen derivatives for the mountains' textures, taken here, where every
-    // pixel of the quad still runs)
+    // ---- What covers the land (`land_cover`): all of it but sand, sediment and, past the last
+    // real trees, the forest drawn above ----
     let dp_x = dpdx(in.world_position.xyz);
     let dp_y = dpdy(in.world_position.xyz);
-    let open = (1.0 - smoothstep(0.0, 1.5, canopy)) * (1.0 - saturate(sand_share * 3.0)) * (1.0 - saturate(mud_share * 3.0))
-        * smoothstep(450.0, 700.0, in.world_position.y);
-    if open > 0.01 {
-        let pm = in.world_position.xz + map_origin.xy;
-        let p = in.world_position.xz;
-        let size = length(fwidth(in.world_position.xyz));
-        let near_o = 1.0 - smoothstep(0.5, 3.0, size);
-        let mid_o = 1.0 - smoothstep(3.0, 12.0, size);
-        let n1 = value_noise(pm / 37.0);
-        let n2 = value_noise(pm / 9.0 + 3.0);
-        let n3 = value_noise(pm / 2.1 + 7.0);
-        let n4 = value_noise(pm / 95.0 + 21.0);
-        let tone = 0.72 + 0.56 * (n1 * 0.4 + mix(0.5, n2, mid_o) * 0.35 + mix(0.5, n3, near_o) * 0.25);
-        // A closed mat of plants, as Tahiti's and Moorea's crests are on photographs: dark
-        // shrubs (dwarf Metrosideros, Vaccinium), the uluhe fern's yellow-green in sweeps over
-        // the gentler slopes, the rosettes of 'ie'ie and sedge; olive sedge and grass on the
-        // highest tops (`plant_cover`, `scrub_species`)
-        let sweeps = smoothstep(0.55, 0.75, n4 * 0.55 + n1 * 0.3 + mix(0.5, n2, mid_o) * 0.15);
-        let bias = sweeps * 0.45 - 0.1;
-        let pm3 = vec3<f32>(pm.x, in.world_position.y, pm.y);
-        let cover = plant_cover(pm3, dp_x, dp_y, pbr_input.world_normal, scrub_mean(bias));
-        var ground = cover.colour.rgb;
-        ground = mix(ground, vec3<f32>(0.085, 0.085, 0.04) * (0.7 + 0.6 * n2), smoothstep(0.62, 0.8, n1 * 0.5 + n4 * 0.5) * smoothstep(1700.0, 2000.0, in.world_position.y) * 0.6);
-        ground *= 0.85 + 0.3 * n1;
-        let slope_o = 1.0 - pbr_input.world_normal.y;
-        // Basalt through it: in outcrops tens of metres across where the ground steepens,
-        // more of it the higher (the summits' teeth are rock), not in specks
-        let outcrop = value_noise(pm / 16.0 + 11.0) * 0.65 + value_noise(pm / 5.0 + 4.0) * 0.25 + mix(0.5, value_noise(pm / 1.7), near_o) * 0.1;
-        // (a slope of 40 degrees still carries the carpet; past 55 the rock shows through in
-        // patches, past 65 most of it is rock; the summits' teeth have more)
-        let rocky = smoothstep(0.62, 0.74, outcrop * 0.6 + smoothstep(0.25, 0.55, slope_o) * 0.62 + 0.22 * smoothstep(1750.0, 2150.0, in.world_position.y));
-        // (dark basalt with a film of moss; high up, grey and crusted with lichen, as on the
-        // crests' photographs)
-        let rock_c = rock_cover(pm3, dp_x, dp_y, pbr_input.world_normal, vec3<f32>(0.045, 0.047, 0.042) * (0.8 + 0.4 * n2),
-            smoothstep(900.0, 1500.0, in.world_position.y) * smoothstep(0.45, 0.7, value_noise(pm / 19.0 + 3.0)) * 0.6);
-        let rock_share = height_blend(rocky, rock_c.colour.a, cover.colour.a);
-        let rock = rock_c.colour.rgb;
-        // (moss in the rock's hollows)
-        ground = mix(ground, rock, rock_share);
-        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, ground, open), 1.0);
-        let N_o = pbr_input.world_normal;
-        let T_o = normalize(vec3<f32>(1.0, 0.0, 0.0) - N_o * N_o.x);
-        let B_o = cross(T_o, N_o);
-        let tilt_o = mix(cover.tilt, rock_c.tilt, rock_share);
-        pbr_input.N = normalize(pbr_input.N + tilt_o.xyz * open);
-        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, tilt_o.w, open));
-        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.92, open);
-        // (a mat of leaves is a volume: what the eye sees of it is mostly leaves in their own
-        // shade, even where single plants are below a pixel)
-        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, 0.8, open * (1.0 - rock_share)));
-        pbr_input.specular_occlusion *= mix(1.0, 0.4, open * (1.0 - rock_share));
-    }
-
-    // Bare rock on the sheerest faces: grey scars where the cliff sheds its forest, streaked
-    // down the fall line, in patches (as on the walls around Lake Vaihiria)
-    let face = 1.0 - pbr_input.world_normal.y;
-    let scar_patch = value_noise((in.world_position.xz + map_origin.xy) / 45.0 + vec2<f32>(4.0, 9.0));
-    // (rare: the photographs show forest on all but a few of the sheerest faces)
-    let scar = smoothstep(0.62, 0.75, face) * smoothstep(0.78, 0.86, scar_patch) * 0.8;
-    if scar > 0.0 {
-        let streak = value_noise(vec2<f32>(dot(in.world_position.xz + map_origin.xy, vec2<f32>(0.7, 0.7)) / 3.0, in.world_position.y / 25.0));
-        // (the photographed rock, a dark weathered basalt, streaked: flat and pale, the scars
-        // read as patches of paint on the walls)
-        let pm_s = vec3<f32>(in.world_position.x + map_origin.x, in.world_position.y, in.world_position.z + map_origin.y);
-        let scar_rock = rock_cover(pm_s, dp_x, dp_y, pbr_input.world_normal, vec3<f32>(0.052, 0.052, 0.047) * (0.7 + 0.5 * streak), 0.0);
-        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, scar_rock.colour.rgb, scar), 1.0);
-        pbr_input.N = normalize(mix(pbr_input.N, normalize(pbr_input.world_normal + scar_rock.tilt.xyz), scar));
-    }
-
-    // Cliffs: these islands are stacks of lava flows, and a sheer face shows them: layers a
-    // few metres thick, each its own shade of dark basalt, a shadowed seam between them,
-    // cracked into columns; ferns and moss on every ledge and seep, so most of a face is
-    // green and only its steepest runs are bare. (Without this a wall was one flat tone.)
-    // (high up, where the soil is thin and the wind strips it, the layers show on gentler
-    // faces: from 45 degrees on the summits, from 55 below)
-    let cliff_from = mix(0.42, 0.3, smoothstep(1300.0, 1900.0, in.world_position.y));
-    let cliff = smoothstep(cliff_from, cliff_from + 0.26, face) * (1.0 - present) * (1.0 - sand_share) * smoothstep(0.3, 2.0, in.world_position.y);
-    if cliff > 0.0 {
-        let pm = in.world_position.xz + map_origin.xy;
-        let h = in.world_position.y;
-        let size = length(fwidth(in.world_position.xyz));
-        // (detail smaller than a few pixels fades to its mean, or it shimmers)
-        // (the layers fade sooner than other detail: from a kilometre their even bands read
-        // as a contour map's lines)
-        let near_w = 1.0 - smoothstep(0.5, 2.2, size);
-        let mid_w = 1.0 - smoothstep(6.0, 20.0, size);
-        let bare_up_l = smoothstep(1500.0, 1900.0, h);
-        let along = dot(pm, vec2<f32>(0.71, 0.71));
-        let across = dot(pm, vec2<f32>(-0.71, 0.71));
-        // (flows that thicken, thin and dip: no level line across a whole face)
-        let waver = value_noise(pm / 55.0) * 7.0 + value_noise(pm / 140.0 + 3.0) * 16.0 + value_noise(pm / 8.0) * 1.1;
-        // (flows of uneven thickness: no two layers alike)
-        let layer = (h + waver) / 6.5 + value_noise(vec2<f32>(h / 21.0, 1.7)) * 1.8
-            // (on the summits' cones, broken and slanting: level all round, they made rings)
-            + bare_up_l * (value_noise(pm / 23.0 + 8.0) * 2.5 + dot(pm, vec2<f32>(0.03, 0.017)));
-        let tone = hash2(vec2<f32>(floor(layer), 3.0)).x;
-        let f = fract(layer);
-        let seam = smoothstep(0.0, 0.14, f) * (1.0 - smoothstep(0.86, 1.0, f));
-        let joints = value_noise(vec2<f32>(along / 1.3, h / 30.0)) * 0.5 + value_noise(vec2<f32>(across / 1.3, h / 30.0)) * 0.5;
-        let grain = value_noise(pm / 0.9 + h) * 0.5 + 0.5 * value_noise(vec2<f32>(along, h) / 3.5);
-        let layered = near_w * (1.0 - 0.8 * bare_up_l);
-        // (dark basalt under a film of algae and lichen: a little green in its grey)
-        var rock = vec3<f32>(0.05, 0.052, 0.046)
-            * mix(0.9, 0.7 + 0.5 * tone, layered)
-            * mix(0.9, 0.62 + 0.38 * seam, layered)
-            * mix(1.0, 0.75 + 0.5 * joints, near_w)
-            * mix(1.0, 0.8 + 0.4 * grain, near_w);
-        // Wet streaks down the fall line, dark, where water seeps
-        let seep = smoothstep(0.62, 0.8, value_noise(vec2<f32>(along / 7.0, across / 7.0)) * 0.7 + value_noise(vec2<f32>(along / 2.2, h / 60.0)) * 0.3);
-        rock *= mix(1.0, 0.6, seep * mid_w);
-        // Green: on the ledges (the top of each layer), in patches, and wherever the face eases
-        let ledge = smoothstep(0.7, 0.95, f) * near_w;
-        // (along the layers more than down them: growth follows the ledges)
-        // (each fine term fading to its mean where a pixel grows past it: read from a
-        // kilometre and more, they drew a woven hatch over every green wall)
-        let patches = value_noise(pm / 16.0 + vec2<f32>(5.0, 1.0)) * 0.5 + mix(0.5, value_noise(vec2<f32>(along / 11.0, h / 4.0)), near_w) * 0.5;
-        // (high up, on the summits, a little more of it bare: thin soil, wind, cloud-soaked
-        // rock that sheds its moss in falls. Only a little: on photographs Tahiti's walls are
-        // green to their crests, moss, fern and shrub on faces of 60 and 70 degrees, and the
-        // rock shows in runs down the sheerest of them and on the teeth; bare from 45
-        // degrees, the summits' cones were grey-mauve sugar loaves)
-        let bare_up = smoothstep(1500.0, 2100.0, h);
-        // (runs of bare rock down the fall line, a few metres wide, tens long, where the face
-        // is sheerest: chutes the falls and slides keep clean)
-        let chute = smoothstep(0.62, 0.84, value_noise(vec2<f32>(along / 9.0, h / 110.0)) * 0.75 + mix(0.5, value_noise(vec2<f32>(along / 3.1, h / 40.0)), near_w) * 0.25)
-            * smoothstep(0.55, 0.78, face);
-        let green = saturate(smoothstep(0.3, 0.55, patches + (0.86 - face) * 1.6 - 0.12 * bare_up - chute * 0.7) + ledge * mix(0.7, 0.5, bare_up) + seep * 0.3);
-        // (the same mat of plants as on the open tops, a little darker and mossier on the walls)
-        let sweep = smoothstep(0.5, 0.75, value_noise(pm / 70.0 + 13.0) * 0.6 + value_noise(pm / 23.0 + 5.0) * 0.4);
-        let pm3_c = vec3<f32>(pm.x, h, pm.y);
-        let cover_c = plant_cover(pm3_c, dp_x, dp_y, pbr_input.world_normal, scrub_mean(sweep * 0.4 - 0.2));
-        // (its lava layers' shades, read through the photographed rock; high up, grey and
-        // crusted with lichen, as on the crests' photographs)
-        let rock_cc = rock_cover(pm3_c, dp_x, dp_y, pbr_input.world_normal, rock / 0.85,
-            smoothstep(800.0, 1400.0, h) * smoothstep(0.45, 0.7, value_noise(pm / 17.0 + 9.0)) * 0.5);
-        let bare_c = height_blend(1.0 - green, rock_cc.colour.a, cover_c.colour.a);
-        // (the walls' plants as dark as the forest beside them: lit as an open slope, with no
-        // canopy's shade, they stood out as pale lime panels on every mountain)
-        var face_colour = mix(cover_c.colour.rgb * 0.6, rock_cc.colour.rgb, bare_c);
-        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, 0.75, cliff * (1.0 - bare_c)));
-        // Fluting: ribs and chutes down every wall, tens of metres apart, as rain carves the
-        // walls of every steep volcanic island; their lit and shaded sides, and the dark of the
-        // chutes, where the mesh is too coarse to hold them (without them, from a kilometre or
-        // two, a wall was a flat plane of green). Wavy, never ruled; each size fading where it
-        // shrinks under four pixels
-        let n_w = pbr_input.world_normal;
-        let across_w = normalize(vec2<f32>(-n_w.z, n_w.x) + vec2<f32>(1e-4, 0.0));
-        let u_w = dot(pm, across_w);
-        let wall_w = smoothstep(0.42, 0.68, face);
-        let wobble = value_noise(vec2<f32>(u_w / 90.0, h / 300.0)) * 5.0 + value_noise(vec2<f32>(u_w / 31.0 + 4.0, h / 120.0)) * 1.6;
-        let ribs_a = 6.2832 * u_w / 46.0 + wobble;
-        let ribs_b = 6.2832 * u_w / 17.0 + wobble * 1.7 + 1.3;
-        let w_a = (1.0 - smoothstep(6.0, 14.0, size)) * wall_w;
-        let w_b = (1.0 - smoothstep(2.5, 5.0, size)) * wall_w;
-        // (the sides' slope across the wall, and the chutes' darkness at the troughs)
-        let tilt_f = cos(ribs_a) * 0.45 * w_a + cos(ribs_b) * 0.3 * w_b;
-        let chutes = mix(1.0, 0.62 + 0.38 * smoothstep(-0.9, 0.3, sin(ribs_a)), w_a) * mix(1.0, 0.78 + 0.22 * smoothstep(-0.9, 0.3, sin(ribs_b)), w_b);
-        face_colour *= chutes;
-        pbr_input.N = normalize(pbr_input.N + vec3<f32>(across_w.x, 0.0, across_w.y) * tilt_f * cliff);
-        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, face_colour, cliff), 1.0);
-        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(0.86, 0.95, green), cliff);
-        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.2), cliff);
-        // Each layer's face leans out a little under its ledge: a tilt in the normal (on the
-        // bare rock only: over the ferns the layers' seams drew a net over every green slope)
-        // (and not on the summits' cones, where level layers ringed each one like a beehive)
-        let tilt_c = mix(cover_c.tilt, rock_cc.tilt, bare_c);
-        pbr_input.N = normalize(pbr_input.N + tilt_c.xyz * cliff);
-        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, tilt_c.w, cliff));
-        let bare = near_w * cliff * (1.0 - green) * (1.0 - 0.85 * bare_up_l);
-        pbr_input.N = normalize(pbr_input.N + vec3<f32>(0.0, (0.5 - f) * 0.25 * bare, 0.0));
-        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, 0.6 + 0.4 * seam, bare));
+    var plants = 0.0;
+    var cover_here: LandCover;
+    let land = (1.0 - saturate(sand_share * 3.0)) * (1.0 - saturate(mud_share * 3.0)) * (1.0 - present) * smoothstep(0.4, 1.4, in.world_position.y);
+    if land > 0.005 {
+        let on_map = in.world_position.xyz + vec3<f32>(map_origin.x, 0.0, map_origin.y);
+        cover_here = land_cover(on_map, dp_x, dp_y, pbr_input.world_normal, density * (1.0 - floor_w));
+        // (the litter drawn near by under the trees stays)
+        let litter = floor_w * (1.0 - cover_here.bare);
+        let rock = land * (1.0 - litter);
+        pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, cover_here.rock, rock), 1.0);
+        pbr_input.N = normalize(mix(pbr_input.N, cover_here.rock_normal, rock * step(0.001, cover_here.bare)));
+        pbr_input.diffuse_occlusion *= mix(1.0, cover_here.rock_open, rock * step(0.001, cover_here.bare));
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.82, rock);
+        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.35), rock);
+        plants = rock * (1.0 - cover_here.bare);
     }
 
     // Under the sea, no glint: the water lies against the bed, so wet sand and silt are matte
@@ -1203,19 +1175,31 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.95, submerged);
     pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.0), submerged);
 
-    // Through the albedo, as Bevy's lighting has no hook for a baked sun shadow: the light a
-    // point gets, sun (if it sees it) plus the sky it sees, relative to full sun plus sky
+    // The sun's shadow falls on the sun's light; the sky's light comes with the share of the sky
+    // a point sees, and what the sunlit land round it sends back. (Both went through the albedo
+    // once, for want of a hook for a baked shadow, and the shade lost three quarters of the sky's
+    // light with the sun's: a twentieth as light as the sun beside it, where it is a fifth)
     let bounce = textureSample(bounce_map, bake_sampler, bake_uv).rgb * BOUNCE_LIGHT;
-    let lit = (sun_seen + SKY_SHARE * (sky_seen + bounce)) / (1.0 + SKY_SHARE);
-    // (on the sun too, as the trees: see `trade_wind_tree.wesl`)
     pbr_input.directional_shadow_factor *= sun_seen;
-    pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * lit, 1.0);
+    pbr_input.diffuse_occlusion *= sky_seen + bounce;
+    pbr_input.specular_occlusion *= sky_seen;
 
     var out: FragmentOutput;
 @if(PREPASS_PIPELINE) {
     out = deferred_output(in, pbr_input);
 } @else {
-    out.color = apply_pbr_lighting(pbr_input);
+    out.color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if plants < 0.995 {
+        out.color = apply_pbr_lighting(pbr_input);
+    }
+    // (leaves by the light of leaves, as the trees': `leaf_light`)
+    if plants > 0.005 {
+        let n = cover_here.leaf_normal;
+        let up = normalize(pbr_input.world_normal + vec3<f32>(0.0, 0.8, 0.0));
+        let gets_sun = sun_seen * smoothstep(0.12, 0.55, cover_here.open);
+        let lit = leaf_light(in.position, in.world_position, pbr_input.world_normal, n, up, cover_here.leaf, cover_here.open, gets_sun, vec3<f32>(sky_seen) + bounce);
+        out.color = vec4<f32>(mix(out.color.rgb, lit, plants), 1.0);
+    }
     // No infinity or NaN past this point: one spreads through the frame's full-screen passes
     // and blacks it out
     out.color = vec4<f32>(select(min(out.color.rgb, vec3<f32>(4000.0)), vec3<f32>(0.0), out.color.rgb != out.color.rgb), out.color.a);

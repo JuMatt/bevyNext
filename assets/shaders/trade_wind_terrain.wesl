@@ -19,9 +19,10 @@ import bevy_pbr::render::{
 /// Added to the sand share of the fine patch's vertices.
 const PATCH_MARK: f32 = 4.0;
 
-/// Height share of the canopy kept among the real trees: a closed lower canopy the trees' crowns
-/// stand out of, so no ground shows between them.
-const UNDER: f32 = 0.5;
+/// Height share of the canopy kept among the real trees: none. (Half of it, to close the gaps
+/// between the trees, stood over the small plants and drew scales on every steep slope; the
+/// grown trees close the canopy themselves)
+const UNDER: f32 = 0.0;
 /// How light the lower canopy is beside the tops of the trees: it lies in the crowns' shade,
 /// the dark between the crowns of any photograph from the air. (At 0.75, sunlit green domes
 /// showed through every gap)

@@ -93,6 +93,9 @@ mod props;
 // The land's relief and light, traced on worker threads around the camera
 #[path = "meshlet_forest/relief.rs"]
 mod relief;
+// Where the island's grown plants stand
+#[path = "meshlet_forest/planting.rs"]
+mod planting;
 #[cfg(target_os = "macos")]
 #[path = "meshlet_forest/metalfx.rs"]
 mod metalfx;
@@ -125,11 +128,11 @@ use bevy::{
     light::{
         atmosphere::ScatteringMedium, Atmosphere, AtmosphereEnvironmentMapLight,
         CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster,
-        FogVolume, ShadowCascadeUpdateInterval, SunDisk, VolumetricFog, VolumetricLight,
+        CascadeShadowConfig, FogVolume, HeldShadowCascades, ShadowCascadeUpdateInterval, SunDisk, VolumetricFog, VolumetricLight,
     },
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
-        MeshletAabb, MeshletBuildSettings, MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin,
+        MeshletAabb, MeshletBuildSettings, MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin, MeshletProxy,
         MeshletTwoSided, MeshletWind, MeshletWindSway,
         MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     },
@@ -320,9 +323,14 @@ impl Config {
                 .collect::<Vec<_>>()
                 .join(",")
         };
+        // The plants `docs/trade_wind/grow_trees.py` grows, which took the kit's place
+        // (`FOREST=kit` for that)
+        let grown = env_or("FOREST", "grown".to_string()) == "grown";
         let mut tree_paths = list(
             "TREE",
-            if island {
+            if island && grown {
+                tahiti::GROWN.map(|name| format!("trade_wind/grown/{name}.glb")).join(",")
+            } else if island {
                 kit(&["Tree_Island_01", "Tree_Island_02", "Tree_Island_03", "Tree_Jacaranda"])
             } else {
                 variants(if valley { "Tree_English_Oak_Forest_01" } else { "Tree_Japanese_Medlar_01" })
@@ -331,7 +339,9 @@ impl Config {
         let canopy_variants = tree_paths.len();
         tree_paths.extend(list(
             "SHRUB",
-            if island {
+            if island && grown {
+                String::new()
+            } else if island {
                 // (the understory of a tropical forest, planted 7 to 13 m tall under the canopy)
                 kit(&["Tree_Small_02"])
             } else if valley {
@@ -373,9 +383,9 @@ impl Config {
             // of error: its trees take their shade from the bake beyond 140 m, and three
             // cascades over 450 m at 2048 cost 21 ms of a 47 ms frame low over the forest;
             // these cost 5)
-            cascades: env_or("CASCADES", if valley || island { 2 } else { 4 }),
+            cascades: env_or("CASCADES", if valley { 2 } else { 4 }),
             shadow_distance: env_or("SHADOW_DIST", if valley { 200.0 } else if island { 300.0 } else { 600.0 }),
-            shadow_map: env_or("SHADOW_MAP", if island { 1024 } else { 2048 }),
+            shadow_map: env_or("SHADOW_MAP", 2048),
             terrain_shadows: env_or("TERRAIN_SHADOWS", 1u8) != 0,
             cascade_every: env_or("CASCADE_EVERY", if island { 3 } else { 2 }),
             meadow: layout == "meadow" || valley || island,
@@ -999,6 +1009,7 @@ fn main() {
         .init_resource::<tahiti::SandMarks>()
         .add_systems(PostUpdate, tahiti::apply_sand_marks.after(tahiti::apply_origin))
         .init_resource::<tahiti::SunBake>()
+        .init_resource::<tahiti::CloudFloor>()
         .add_systems(Update, day_grade)
         .add_systems(PostStartup, |config: Res<Config>, mut bake: ResMut<tahiti::SunBake>| {
             // (the bakes made at load were for the configured sun: what free flight's sunset
@@ -1343,6 +1354,10 @@ fn setup(
                 // island 20 km off; physical air laid a pale blue curtain over everything from
                 // the first kilometre. `AERIAL_ONSET`, metres; 0 = physical)
                 aerial_view_onset: env_or("AERIAL_ONSET", if config.tahiti.is_some() { 4_000.0 } else { 0.0 }),
+                // (a marine air's haze is mostly salt and water, near white; the air's own is blue,
+                // and the mountains' shade a few kilometres off was bluer than any photograph's.
+                // `AERIAL_BLUE`, 1 = physical)
+                aerial_view_saturation: env_or("AERIAL_BLUE", if config.tahiti.is_some() { 0.6 } else { 1.0 }),
                 ..default()
             },
         ));
@@ -1405,13 +1420,24 @@ fn setup(
             shadow_maps_enabled: true,
             ..default()
         },
-        CascadeShadowConfigBuilder {
-            num_cascades: config.cascades,
-            first_cascade_far_bound: 30.0_f32.min(config.shadow_distance * 0.25),
-            maximum_distance: config.shadow_distance,
-            ..default()
-        }
-        .build(),
+        if config.tahiti.is_some() && config.cascades == 4 {
+            // Two that follow the view near by; two that lie around the camera and are kept
+            // (`HeldShadowCascades`), so that crowns shade each other as far as they can be told
+            // apart
+            CascadeShadowConfig {
+                bounds: vec![28.0, 120.0, env_or("SHADOW_MID", 520.0), env_or("SHADOW_FAR", 2400.0)],
+                overlap_proportion: 0.2,
+                minimum_distance: 0.1,
+            }
+        } else {
+            CascadeShadowConfigBuilder {
+                num_cascades: config.cascades,
+                first_cascade_far_bound: 30.0_f32.min(config.shadow_distance * 0.25),
+                maximum_distance: config.shadow_distance,
+                ..default()
+            }
+            .build()
+        },
         ShadowCascadeUpdateInterval(config.cascade_every),
         // A little larger than the true 0.53 degrees, as the eye and a camera's glare make it
         // look at sunset (`SUN_SIZE` in degrees)
@@ -1422,6 +1448,9 @@ fn setup(
     )).id();
     if let Some(sun) = sun_shafts {
         commands.entity(sun_entity).insert(VolumetricLight);
+        if config.tahiti.is_some() && config.cascades == 4 {
+            commands.entity(sun_entity).insert(HeldShadowCascades { from: 2, width: 1.3, slack: 0.12, depth: 6000.0, max_age: 240 });
+        }
         // The air around the camera, where the sun's shadows cut shafts: a box that follows
         // the camera (the shafts only exist inside the shadow cascades anyway)
         commands.spawn((
@@ -1511,9 +1540,16 @@ fn setup(
         // The mountains' photographed moss, rock and lichen rock, one layer each (colour with
         // height in alpha; normal with occlusion in alpha): `docs/trade_wind/mountain_textures.py`
         let mountain = [("diffh", true), ("nor", false)].map(|(map, srgb)| {
-            let paths = ["moss", "rock", "lichen"].map(|layer| format!("trade_wind/pbr/textures/mountain_{layer}_{map}_2k.png"));
+            // (then the photoscanned walls of `docs/trade_wind/cliff_tile.py`)
+            let paths = ["moss", "rock", "lichen", "ribs", "broken", "mossy"].map(|layer| format!("trade_wind/pbr/textures/mountain_{layer}_{map}_2k.png"));
             images.add(texture_array_with_mips(&paths, srgb))
         });
+        let tiles = ["albedo", "normal"].map(|map| {
+            let paths = tahiti::FOLIAGE_TILES.map(|kind| format!("trade_wind/grown/tiles/{kind}_{map}.png"));
+            images.add(texture_array_with_mips(&paths, map == "albedo"))
+        });
+        let tiles = tahiti::FoliageTiles { albedo: tiles[0].clone(), normal: tiles[1].clone() };
+        commands.insert_resource(tiles.clone());
         tahiti::spawn(
             &mut commands,
             dem.clone(),
@@ -1525,6 +1561,7 @@ fn setup(
             sand,
             sediment,
             mountain,
+            tiles,
             sun_rotation(&config) * Vec3::Z,
             &mut river_materials,
             &mut map_origin,
@@ -1878,12 +1915,24 @@ fn bake_when_loaded(
         "expected both bark and leaf geometry in {tree}"
     );
 
+    // A grown tree's leaves give way to its crown's closed surface, from where a leaf is two or
+    // three pixels long
+    let shell = grown_name(&tree).map(crown_shell);
     let bake = |part: &str, soup: Soup| {
         let start = Instant::now();
         info!("Building the {part} cluster hierarchy, this is the slow step...");
         // (leaves are drawn two-sided; twigs may go where they are too small to see)
-        let meshlet_mesh = MeshletMesh::from_mesh_with(
+        let meshlet_mesh = MeshletMesh::from_mesh_with_proxy(
             &soup.into_mesh(),
+            shell.as_ref().filter(|_| part == "leaves").map(|mesh| MeshletProxy {
+                mesh,
+                mesh_error: env_or("LEAF_ERROR", 0.05),
+                error: env_or("SHELL_ERROR", 0.22),
+                // (judged at the resolution that is rendered, they lost their lobes at 200 m;
+                // what is shown has twice that)
+                error_scale: env_or("SHELL_DETAIL", 3.0),
+                simplify: 0.04,
+            }),
             MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
             MeshletBuildSettings { two_sided: part == "leaves" && !config.back_faces, drop_small_pieces: part == "bark" },
         )
@@ -1907,7 +1956,8 @@ fn bake_when_loaded(
         meshlet_mesh
     };
     let bark = bake("bark", bark);
-    let leaves = bake("leaves", leaves.shade_as_crown());
+    // (a grown tree's leaves know how deep in the crown they are)
+    let leaves = bake("leaves", if shell.is_some() { leaves } else { leaves.shade_as_crown() });
     report_tree(&bark, &leaves);
 
     let Phase::Baking { pending, done } = &mut *phase else {
@@ -2343,6 +2393,30 @@ struct SpeciesTextures {
     leaf: [Handle<Image>; 3],
 }
 
+/// The name of a plant `docs/trade_wind/grow_trees.py` grew, from its asset path.
+fn grown_name(path: &str) -> Option<&str> {
+    path.strip_prefix("trade_wind/grown/")?.strip_suffix(".glb")
+}
+
+/// The closed surface of a grown plant's crown (`grow_trees.py` describes the file).
+fn crown_shell(name: &str) -> Mesh {
+    let root = std::env::var("BEVY_ASSET_ROOT")
+        .or_else(|_| std::env::var("CARGO_MANIFEST_DIR"))
+        .unwrap_or_else(|_| ".".into());
+    let path = PathBuf::from(root).join(format!("assets/trade_wind/grown/{name}.shell"));
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (run docs/trade_wind/grow_trees.py)", path.display()));
+    assert!(bytes.starts_with(b"TWSH"), "{}: not a crown's shell", path.display());
+    let word = |i: usize| <[u8; 4]>::try_from(&bytes[i * 4..i * 4 + 4]).unwrap();
+    let (vertices, indices) = (u32::from_le_bytes(word(1)) as usize, u32::from_le_bytes(word(2)) as usize);
+    let float = |i: usize| f32::from_le_bytes(word(3 + i));
+    let at = |v: usize, k: usize| float(v * 8 + k);
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, (0..vertices).map(|v| [at(v, 0), at(v, 1), at(v, 2)]).collect::<Vec<_>>())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, (0..vertices).map(|v| [at(v, 3), at(v, 4), at(v, 5)]).collect::<Vec<_>>())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, (0..vertices).map(|v| [at(v, 6), at(v, 7)]).collect::<Vec<_>>())
+        .with_inserted_indices(Indices::U32((0..indices).map(|i| u32::from_le_bytes(word(3 + vertices * 8 + i))).collect()))
+}
+
 /// The species of a tree of the island's kit, from its asset path: the file's name without its
 /// variant's letter (`docs/trade_wind/tree_kit.py`).
 fn kit_species(path: &str) -> Option<&str> {
@@ -2506,6 +2580,37 @@ fn plant_forest(
         .iter()
         .enumerate()
         .map(|(index, path)| {
+            // The grown trees: one pair of materials for all of them (each material is a
+            // full-screen pass of the meshlets'): their leaves share an atlas
+            if grown_name(path).is_some() {
+                if let Some(pair) = kit_materials.get("grown") {
+                    return pair.clone();
+                }
+                let mut load = |path: String, srgb: bool| images.add(texture_with_mips(&path, srgb));
+                let bark = ["diff", "nor_gl", "arm"].map(|map| load(format!("trade_wind/pbr/textures/Tree_Island_01_bark_{map}_1k.png"), map == "diff"));
+                let leaf = ["albedo", "normal", "arm"].map(|map| load(format!("trade_wind/grown/atlas_{map}.png"), map == "albedo"));
+                let bark = materials.add(StandardMaterial {
+                    base_color_texture: Some(bark[0].clone()),
+                    normal_map_texture: Some(bark[1].clone()),
+                    metallic_roughness_texture: Some(bark[2].clone()),
+                    occlusion_texture: Some(bark[2].clone()),
+                    perceptual_roughness: 1.0,
+                    metallic: 1.0,
+                    ..default()
+                });
+                let leaf = materials.add(StandardMaterial {
+                    base_color_texture: Some(leaf[0].clone()),
+                    normal_map_texture: Some(leaf[1].clone()),
+                    metallic_roughness_texture: Some(leaf[2].clone()),
+                    perceptual_roughness: 1.0,
+                    metallic: 1.0,
+                    reflectance: 0.3,
+                    diffuse_transmission: 0.25,
+                    ..default()
+                });
+                kit_materials.insert("grown".to_string(), (bark.clone(), leaf.clone()));
+                return (bark, leaf);
+            }
             // The island's kit: one pair of materials for a species' variants (each material is
             // a full-screen pass of the meshlets'), its leaves' green already in their atlas
             if let Some(name) = kit_species(path) {
@@ -2638,6 +2743,7 @@ fn plant_forest(
                     0.35
                 },
                 palm: false,
+                grown: config.tree_paths.get(index).and_then(|path| grown_name(path)).and_then(tahiti::Grown::named),
             })
             .collect();
         // A species' variants share their materials, and so one crown to shade by: their mean
@@ -2695,6 +2801,7 @@ fn plant_forest(
                 widen: (1.0, 1.0),
                 weight: 1.0,
                 palm: true,
+                grown: None,
             });
         }
         commands.insert_resource(tahiti::Forest::new(kinds));
@@ -2978,11 +3085,12 @@ fn run_sweep(
     let (Some(Phase::Ready), Some(tree)) = (phase.as_deref(), tree) else {
         return;
     };
-    // `STILL_IMAGE=1`: the still is read from the upscaled image and not from the window (which
-    // is black while the screen is locked or the window covered). It has no interface on it.
+    // `STILL_IMAGE=1`: the still is the picture the window would show, upscaled and sharpened, but
+    // drawn into an image (the window is black while the screen is locked or it is covered). It
+    // has no interface on it.
     let still = || match upscaled.as_ref().filter(|_| env_or("STILL_IMAGE", 0u8) != 0) {
-        // (2: the image before the upscale, which is drawn whether or not the window is)
-        Some(images) => Screenshot::image(if env_or("STILL_IMAGE", 0u8) == 2 { images.input.clone() } else { images.output.clone() }),
+        // (2: the image before the upscale)
+        Some(images) => Screenshot::image(images.shown.as_ref().unwrap_or(&images.input).clone()),
         None => Screenshot::primary_window(),
     };
 
@@ -3015,7 +3123,7 @@ fn run_sweep(
             if config.tahiti.is_some() {
                 let elevation = if config.sun_pitch.is_nan() { 0.7 } else { config.sun_pitch.to_radians().abs().max(0.03) };
                 let reach = (30.0 / elevation.tan()).min(600.0);
-                lod_settings.shadow_caster_distance = env_or("SHADOW_CASTERS", config.shadow_distance + reach);
+                lod_settings.shadow_caster_distance = env_or("SHADOW_CASTERS", reach);
             }
 
             for mut light in &mut lights {
@@ -3904,6 +4012,8 @@ fn stream_grass(
                     flags: Vec4::new(0.0, 0.0, 1.0, 0.0),
                     relief_near: crate::relief::map(0),
                     relief_far: crate::relief::map(1),
+                    tile_albedo: None,
+                    tile_normal: None,
                 },
             })
         };

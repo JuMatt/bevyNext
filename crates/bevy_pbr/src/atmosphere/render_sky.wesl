@@ -68,6 +68,9 @@ fn main(in: FullscreenVertexOutput) -> RenderSkyOutput {
             inscattering = result.inscattering;
             transmittance = result.transmittance;
         }
+        // (`AtmosphereSettings::aerial_view_saturation`)
+        let grey = dot(inscattering, vec3<f32>(0.2126, 0.7152, 0.0722));
+        inscattering = mix(vec3<f32>(grey), inscattering, settings.aerial_view_saturation);
     }
 
     // exposure compensation
