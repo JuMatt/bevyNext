@@ -636,9 +636,10 @@ pub fn set_free_midday(midday: bool) {
     FREE_MIDDAY.store(midday, Ordering::Relaxed);
 }
 
-/// Free flight's midday: the sun at half past noon, the hour's light through the atmosphere,
-/// as the journey's clock has it (`sun_at`).
-const FREE_MIDDAY_CLOCK: f32 = 12.5;
+/// Free flight's midday: the sun two hours past its height, 39 degrees up in the north-west: full
+/// day, and still the light and shade that give the mountains their form (at half past noon it
+/// stood over them and flattened them). The hour's light is the journey's (`sun_at`).
+const FREE_MIDDAY_CLOCK: f32 = 14.0;
 
 /// Free flight (the menu's, before the journey's end) at its chosen hour: the sun put where
 /// the hour has it, the sky's light, the clouds' and the island's lighting bakes after it (each
@@ -1226,7 +1227,11 @@ fn story(
             // the air where the picture is taken from, looking at what it shows
             match std::env::var("JOURNEY_VIEW").as_deref() {
                 Ok("ridge") => {
-                    c.j.clock_to = 11.4;
+                    // (mid-morning, as the photograph it is judged by: the sun 38 degrees up and
+                    // level with the eye's left, raking the ridges into lit faces and black
+                    // shade; towards noon it stood nearly overhead and flattened them.
+                    // `JOURNEY_HOUR`)
+                    c.j.clock_to = env_or("JOURNEY_HOUR", 9.8);
                     c.j.sky = Sky { cover: 0.72, cloud_base: 1450.0, tower: true, visibility: 240_000.0, ..Sky::fair() };
                     let at = c.p.ridge + Vec3::Y * 90.0;
                     // (the canoe small in the lagoon below, on the way to Tahiti: where the
@@ -2694,6 +2699,10 @@ pub struct WeatherMaterial {
     #[texture(6)]
     #[sampler(7)]
     ground: Handle<Image>,
+    /// The cumulus' cube of billows (`crate::cloud_detail`).
+    #[texture(8, dimension = "3d")]
+    #[sampler(9)]
+    detail: Handle<Image>,
     /// Later in the blended pass the higher this is: the veil over the world, then the things
     /// that haze themselves.
     order: f32,
@@ -2894,6 +2903,7 @@ fn weather(
             bevy::render::render_resource::TextureFormat::R8Unorm,
             bevy::asset::RenderAssetUsages::RENDER_WORLD,
         ));
+        let detail = clouds.iter().next().map(|(_, m)| m.detail.clone()).unwrap_or_else(|| images.add(crate::cloud_detail()));
         for (k, what) in [Weather::Veil, Weather::Tower, Weather::Squall, Weather::CloudSea].into_iter().enumerate() {
             let material = weathers.add(WeatherMaterial {
                 kind: Vec4::new([3.0, 0.0, 1.0, 2.0][k], 0.0, 0.0, 0.0),
@@ -2903,6 +2913,7 @@ fn weather(
                 haze: Vec4::new(0.6, 0.7, 0.8, 100_000.0),
                 ground_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
                 ground: flat.clone(),
+                detail: detail.clone(),
                 order: (k + 1) as f32 * 1.0e6,
             });
             commands.spawn((what, Mesh3d(cube.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
@@ -3054,7 +3065,7 @@ fn weather(
                 // slopes to the height the air condenses at: with its floor at the tower's
                 // base, nothing under it had a pixel, and from Moorea's ridge, a little below
                 // that base, the island looked cut off flat at the eye's level)
-                let (low, high) = if cap > 0.0 { (base.min(860.0), top.max(3500.0)) } else { (base, top) };
+                let (low, high) = if cap > 0.0 { (base.min(1400.0), top.max(5300.0)) } else { (base, top) };
                 t.translation = origin.render(Vec3::new(tower_at.x + lean.x * 0.5, (low + high) * 0.5, tower_at.z + lean.y * 0.5));
                 t.scale = Vec3::new(reach, (high - low) * 0.5, reach);
             }

@@ -402,6 +402,28 @@ photograph of the chapter 3 view. After any change to midday's light, forest, wa
 grade, take the same view (`GAME=1 JOURNEY=3,5 JOURNEY_VIEW=ridge`), compare them region by region
 and say why ours is not as good: tuning, a missing feature, or something a trick can fake.
 
+The user on that photograph, the same day: it is not its composition that matters but its
+**rendering**: look and fidelity, "as detailed as it looks on that photo"; the sea is fine;
+mountains, detail, vegetation, sky and clouds do not match; use any advanced technique, and if Bevy
+has none, develop it.
+
+What was found against it (12 December), each a fault or a missing thing, not taste:
+- The sky was twice too bright and washed out at every hour: the window's pale blue clear colour
+  shone through the atmosphere at a fixed brightness. Black now; the sky measures (132, 177, 233)
+  high up where the photograph has (135, 181, 222).
+- Physical air laid a pale blue curtain over everything from the first kilometre; it now begins
+  gradually (`AtmosphereSettings::aerial_view_onset`, `AERIAL_ONSET`, 4 km; the fair-weather veil
+  likewise).
+- The island's tone curve (TonyMcMapface) is soft: by day a photograph's curve goes before it
+  (`day_grade`: contrast in stops about middle grey; `DAY_CONTRAST`, `DAY_EXPOSURE`,
+  `DAY_SATURATION`), by the sun's height and strength; at a low sun the eye opens
+  (`LOW_SUN_EXPOSURE`). Bevy's grade has two faults met on the way: between shadows and midtones it
+  blended in the highlights' settings (fixed), and `gamma` is the inverse of what its
+  documentation says.
+- Tahiti's cap of cloud wrapped the island from 950 m up; it now stands on the summit, made of the
+  cumulus' own billows (`cap_density`), at no cost.
+- Free flight's midday is at 14:00 (39 degrees of sun, light and shade), not half past noon.
+
 What remains, most important first (as of 10 December 2026, evening, when the user paused the
 work; items 1 to 3 brought up to date on 12 December; nothing here has been played by hand, and the user judges the look against photographs:
 "it has to look as a photo, from afar as from up close"; build it good up close first, and

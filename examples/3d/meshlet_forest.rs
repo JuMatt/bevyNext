@@ -50,7 +50,7 @@
 //! | `VIEW`        | -       | With `LAYOUT=tahiti`: `teahupoo`, the aerial shot of the Teahupo'o break at sunset; `vaihiria`, Lake Vaihiria from above its inlet. |
 //! | `BLOOM`       | 0 (`tahiti`: 1) | Bevy's `Bloom::NATURAL`. |
 //! | `AUTO_EXPOSURE` | 0     | Bevy's histogram auto-exposure on top of the fixed exposure. |
-//! | `TONEMAP`     | agx     | `agx`, `tony` (TonyMcMapface) or `aces`. |
+//! | `TONEMAP`     | agx (`valley`, `tahiti`: tony) | `agx`, `tony` (TonyMcMapface), `aces`, or `none`: the scene's own light, to measure it (with `EV100=16.5`, so nothing clips). |
 //! | `EV100`       | 13.5    | With `SKY`: camera exposure. |
 //! | `STAGES`      | all     | Comma-separated stage numbers to measure, e.g. `1,3`. The empty scene (0) always runs. |
 //! | `CASCADES`    | 4 (`valley`, `tahiti`: 2) | Sun shadow cascades. |
@@ -853,6 +853,8 @@ fn main() {
     }
     let config = Config::from_env();
     let wind = config.wind;
+    // Whether the atmosphere draws the sky
+    let sky = config.look && config.sky;
     // More clusters in view than slots makes the culling write outside its buffers, which
     // corrupts other GPU memory (garbage vertices, black frames, stalls); the valley at 1080p
     // needs more than 2^22
@@ -900,6 +902,11 @@ fn main() {
         .insert_resource(ClearColor(if env_or("CLEAR_DEBUG", 0u8) != 0 {
             // (to tell a pixel nothing painted from one painted wrongly)
             Color::srgb(1.0, 0.0, 1.0)
+        } else if sky {
+            // (space: the atmosphere adds its light to what is behind it. It was the flat sky's
+            // pale blue below, which shone through the air at a fixed brightness, by day and by
+            // night: the sky twice too bright and washed out, and the land dark beside it)
+            Color::BLACK
         } else {
             Color::srgb(0.55, 0.72, 0.9)
         }))
@@ -975,6 +982,7 @@ fn main() {
         .init_resource::<tahiti::SandMarks>()
         .add_systems(PostUpdate, tahiti::apply_sand_marks.after(tahiti::apply_origin))
         .init_resource::<tahiti::SunBake>()
+        .add_systems(Update, day_grade)
         .add_systems(PostStartup, |config: Res<Config>, mut bake: ResMut<tahiti::SunBake>| {
             // (the bakes made at load were for the configured sun: what free flight's sunset
             // swaps back to)
@@ -1150,6 +1158,8 @@ fn setup(
     let tonemapping = match env_or("TONEMAP", default_tonemap.to_string()).as_str() {
         "tony" => Tonemapping::TonyMcMapface,
         "aces" => Tonemapping::AcesFitted,
+        // (to measure the scene's own light: with `EV100=16.5`, so nothing clips)
+        "none" => Tonemapping::None,
         _ => Tonemapping::AgX,
     };
     // With MetalFX, the camera renders into an image the scaler reads
@@ -1298,6 +1308,10 @@ fn setup(
                 // where the journey's chapter 3 wants it green under its cap of cloud. Further
                 // off, the journey's own veil fades the world into the horizon. `AERIAL_MAX`)
                 aerial_view_lut_max_distance: env_or("AERIAL_MAX", if config.tahiti.is_some() { 14_000.0 } else { 3.2e4 }),
+                // (`targets/target_midday_ridge.jpg`: black shade in the forest below, a blue
+                // island 20 km off; physical air laid a pale blue curtain over everything from
+                // the first kilometre. `AERIAL_ONSET`, metres; 0 = physical)
+                aerial_view_onset: env_or("AERIAL_ONSET", if config.tahiti.is_some() { 4_000.0 } else { 0.0 }),
                 ..default()
             },
         ));
@@ -1688,6 +1702,46 @@ impl Soup {
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
             .with_inserted_indices(Indices::U32(self.indices))
     }
+}
+
+/// The island's grade by daylight, against `targets/target_midday_ridge.jpg`: a photograph's
+/// curve, its contrast in stops about middle grey (shade goes black, sunlit things bright), a
+/// little lighter. It comes in as the sun climbs from 6 to 22 degrees: sunsets keep the softer
+/// grade they were made with, and the eye opens for them (`LOW_SUN_EXPOSURE`, stops; less what
+/// the journey has opened it by already). (`DAY_CONTRAST`, 1 = none; `DAY_EXPOSURE` in stops;
+/// `DAY_SATURATION`)
+fn day_grade(
+    time: Res<Time>,
+    lights: Query<(&GlobalTransform, &DirectionalLight)>,
+    mut cameras: Query<(&mut bevy::render::view::ColorGrading, &Exposure)>,
+    mut base: Local<Option<(bevy::render::view::ColorGrading, f32)>>,
+    mut day: Local<Option<f32>>,
+) {
+    let (Some((sun, light)), Ok((mut grading, exposure))) = (lights.iter().next(), cameras.single_mut()) else {
+        return;
+    };
+    let (base, base_ev) = &*base.get_or_insert_with(|| (grading.clone(), exposure.ev100));
+    let height = sun.back().y.clamp(-1.0, 1.0).asin().to_degrees();
+    let t = ((height - 6.0) / 16.0).clamp(0.0, 1.0);
+    // (by its strength too: the journey's nights are lit by this light from overhead, faintly)
+    let strong = ((light.illuminance / light_consts::lux::RAW_SUNLIGHT - 0.05) / 0.2).clamp(0.0, 1.0);
+    let wanted = t * t * (3.0 - 2.0 * t) * strong;
+    // (eased: lightning turns the sun for a few frames)
+    let now = day.get_or_insert(wanted);
+    *now += (wanted - *now) * (1.0 - (-1.2 * time.delta_secs()).exp());
+    let mix = |from: f32, to: f32| from + (to - from) * *now;
+    let contrast = mix(1.0, env_or("DAY_CONTRAST", 1.28));
+    let mut new = base.clone();
+    let open = (env_or("LOW_SUN_EXPOSURE", 1.3_f32) - (base_ev - exposure.ev100).max(0.0)).max(0.0);
+    new.global.exposure = mix(base.global.exposure + open, env_or("DAY_EXPOSURE", 0.25));
+    new.global.post_saturation = mix(base.global.post_saturation, env_or("DAY_SATURATION", 1.08));
+    new.midtones.contrast = mix(base.midtones.contrast, 1.0);
+    for section in [&mut new.shadows, &mut new.midtones, &mut new.highlights] {
+        // 0.18 (x / 0.18) ^ contrast, as the grade's own (x gain) ^ (1 / gamma)
+        section.gamma = 1.0 / contrast;
+        section.gain = 0.18_f32.powf((1.0 - contrast) / contrast);
+    }
+    *grading = new;
 }
 
 fn bake_when_loaded(

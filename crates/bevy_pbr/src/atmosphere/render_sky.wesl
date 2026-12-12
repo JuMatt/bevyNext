@@ -58,7 +58,9 @@ fn main(in: FullscreenVertexOutput) -> RenderSkyOutput {
         }
         inscattering += sun_radiance * transmittance;
     } else {
-        let t = ndc_to_camera_dist(vec3(uv_to_ndc(in.uv), depth));
+        // (`AtmosphereSettings::aerial_view_onset`)
+        let seen = ndc_to_camera_dist(vec3(uv_to_ndc(in.uv), depth));
+        let t = seen * seen / max(seen + settings.aerial_view_onset, 1.0);
         inscattering = sample_aerial_view_lut(in.uv, t);
         transmittance = sample_transmittance_lut_segment(r, mu, t);
         if should_raymarch {

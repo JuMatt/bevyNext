@@ -37,6 +37,10 @@ import bevy_pbr::prepass::utils::prepass_depth;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> ground_rect: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var ground_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var ground_sampler: sampler;
+/// A cube of noise that repeats (`cloud_detail` in `meshlet_forest.rs`). Red: billows, round
+/// bulges of three sizes, 3, 6 and 12 across; green: smooth noise; blue: finer billows.
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var detail_texture: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var detail_sampler: sampler;
 
 /// The land's height under a map point, metres (0 at sea).
 fn ground_at(xz: vec2<f32>) -> f32 {
@@ -140,8 +144,10 @@ fn box_span(eye: vec3<f32>, ray: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -> 
 
 // ---------------------------------------------------------------- the tower
 
-/// The lowest a cap's base comes down the slopes, metres.
-const CAP_LOW: f32 = 950.0;
+/// Where a cap's base lies, metres: the height at which the trade wind's air condenses, a little
+/// under the highest summits, and how far the tallest of its towers stand above it.
+const CAP_LOW: f32 = 1780.0;
+const CAP_TALL: f32 = 4300.0;
 
 /// Density 0 to 1 of the tower of cloud at a map point: a cluster of cumulus turrets on a flat
 /// base, narrowing as they rise, the tallest spreading into an anvil that leans downwind.
@@ -186,43 +192,47 @@ fn tall_density(p: vec3<f32>, detailed: bool) -> f32 {
     return saturate(d * 3.2);
 }
 
-/// What the high island wears on a fair day, seen from near: a cap of cumulus sitting on the
-/// mountains themselves. It lies over the land that rises above the height at which the trade
-/// wind's air condenses as it is driven up the slopes; its base is that height, ragged, and the
-/// slopes above it are inside it; its top a broad heap of turrets. (A dome about the summit,
-/// as it was, left the flanks in front of it clear from Moorea and cut the island off flat at
-/// the eye's level.)
+/// What the high island wears on a fair day, seen from near (`targets/target_midday_ridge.jpg`):
+/// a bank of cumulus over the whole of its mountains, its base flat at the height where the
+/// trade wind's air condenses, just touching the highest summit, its top towers of very
+/// different heights, the tallest over the middle. The slopes and every other peak stand clear
+/// below it. (It came down to 950 m and wrapped the mountain: from Moorea Tahiti was a flat
+/// slab with a row of cones on it, its skyline gone.)
 fn cap_density(p: vec3<f32>, detailed: bool) -> f32 {
-    // (the land's height smoothed over a kilometre or so: the cap heaps over the mountain's
-    // mass, not over each ridge)
-    var ground = ground_at(p.xz);
-    if detailed {
-        ground = (ground * 2.0 + ground_at(p.xz + vec2<f32>(700.0, 400.0)) + ground_at(p.xz - vec2<f32>(400.0, 700.0))) * 0.25;
-    }
-    let base = CAP_LOW + 160.0 * (noise3(p / vec3<f32>(900.0, 400.0, 900.0)) - 0.5);
-    // Turrets: lumps a kilometre or two across, rising slowly
-    let q = (p + vec3<f32>(0.0, -globals.time * 3.0, 0.0)) / 1500.0;
-    let lumps = noise3(q) * 0.62 + noise3(q * 2.13 + vec3<f32>(7.3, 1.1, 4.7)) * 0.38;
-    let h = (p.y - base) / 2200.0;
-    if h <= 0.0 || h >= 1.0 {
+    let above = p.y - CAP_LOW;
+    if above <= -60.0 || above >= CAP_TALL {
         return 0.0;
     }
-    // Higher up it stands over higher land only: a heap rounding over the mountain, its sides
-    // sloping in, not walls standing on the line where the land passes a height
-    let over = (ground - (CAP_LOW - 450.0) - h * h * 900.0) / 500.0;
-    var d = over - 0.25 + (lumps - 0.5) * 1.3;
-    if d <= -0.5 {
+    // Over the mountains' mass: the land's height, smoothed over a few kilometres
+    let reach = 2400.0;
+    let mass = (ground_at(p.xz + vec2<f32>(reach, reach * 0.3)) + ground_at(p.xz - vec2<f32>(reach, reach * 0.3))
+        + ground_at(p.xz + vec2<f32>(-reach * 0.3, reach)) + ground_at(p.xz - vec2<f32>(-reach * 0.3, reach))) * 0.25;
+    let body = saturate((mass - 300.0) / 600.0);
+    if body <= 0.0 {
         return 0.0;
     }
-    d *= smoothstep(0.0, 0.035, h);
-    if d <= 0.0 {
+    // Its towers: how high the cloud stands here
+    let drift = vec2<f32>(globals.time * 1.5, 0.0);
+    let big = noise2((p.xz + drift) / 5200.0 + 3.7);
+    let mid = noise2((p.xz + drift) / 2100.0 + 11.3);
+    let heaps = smoothstep(0.25, 0.85, big) * 0.65 + mid * 0.35;
+    let middle = smoothstep(700.0, 1500.0, mass);
+    let top = CAP_TALL * body * (0.1 + 0.3 * heaps + 0.6 * middle * (0.35 + 0.65 * big));
+    // Metres into the cloud from its top and sides, then out and in again by the bulges a
+    // cumulus is made of at every size
+    var d = (top - above) * 0.55;
+    if d <= -330.0 {
         return 0.0;
     }
-    if detailed {
-        let b = noise3(p / 620.0) * 0.6 + noise3(p / 260.0 + vec3<f32>(3.0, 9.0, 1.0)) * 0.4;
-        d -= (1.0 - saturate(d * 1.6)) * b * 0.8;
+    let rise = vec3<f32>(0.0, -globals.time * 2.5, 0.0);
+    let bulges = textureSampleLevel(detail_texture, detail_sampler, (p + rise) / 3400.0, select(2.0, 0.0, detailed));
+    d += (bulges.r - 0.5) * 680.0 * body;
+    if detailed && d < 400.0 {
+        let fine = textureSampleLevel(detail_texture, detail_sampler, (p + rise) / 1250.0 + vec3<f32>(0.31, 0.12, 0.73), 0.0);
+        d += (fine.r - 0.5) * 240.0;
     }
-    return saturate(d * 3.2);
+    // (the base ragged by a few tens of metres)
+    return saturate(d / 130.0) * smoothstep(0.0, 90.0, above + 60.0 * bulges.g);
 }
 
 fn tower(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32> {
@@ -231,7 +241,7 @@ fn tower(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32>
     let reach = extent.x * mix(2.6, 1.95, extent.w);
     let centre = place.xy + extent.yz * 0.5;
     let low = vec3<f32>(centre.x - reach, mix(place.z, CAP_LOW - 80.0, extent.w), centre.y - reach);
-    let high_top = mix(place.w, 3400.0, extent.w);
+    let high_top = mix(place.w, CAP_LOW + CAP_TALL, extent.w);
     let high = vec3<f32>(centre.x + reach, high_top, centre.y + reach);
     let span = box_span(eye, ray, low, high);
     let t0 = span.x;
@@ -270,12 +280,15 @@ fn tower(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32>
             optical += tower_density(p + towards_sun * (light_step * f32(j)), false);
         }
         let tau = optical * light_step * sigma;
-        let sun_through = exp(-tau) + 0.55 * exp(-tau * 0.22);
+        // (what is scattered on and on inside: less of it in a cap, whose shaded side and base
+        // are grey-blue on a photograph, half as bright as its tops)
+        let sun_through = exp(-tau) + mix(0.55, 0.3, extent.w) * exp(-tau * 0.22);
         let h = saturate((p.y - place.z) / (place.w - place.z));
         let powder = 1.0 - exp(-d * 5.0);
         // (the base in the shade of all that stands on it)
         let ambient = mix(sea_below, sky_above, smoothstep(0.0, 0.35, h));
-        var scattered = sunlight * sun_through * phase * 12.566 * mix(0.55, 1.0, powder) * 0.8 + ambient;
+        var scattered = (sunlight * sun_through * phase * 12.566 * mix(0.55, 1.0, powder) * 0.8 + ambient)
+            * mix(1.0, 0.62, extent.w);
         // Lightning in its heart
         scattered += vec3<f32>(0.7, 0.8, 1.0) * kind.z * 2.5 * exp(-length(p.xz - place.xy) / (extent.x * 0.6)) * (1.0 - h);
         let through = exp(-d * sigma * dt);
@@ -723,6 +736,10 @@ fn haze_veil(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
     if ray.y < -1e-4 {
         distance = min(distance, max(eye.y, 0.0) / -ray.y);
     }
+    // (on a clear day it begins far off, as the physical air's haze does: see
+    // `AtmosphereSettings::aerial_view_onset`; close weather hides what is near)
+    let onset = 18000.0 * smoothstep(40000.0, 120000.0, haze.w);
+    distance = distance * distance / (distance + onset);
     let hidden = haze_between(eye, ray, distance);
     if hidden < 0.003 {
         return vec4<f32>(0.0);
