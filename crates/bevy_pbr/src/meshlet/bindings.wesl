@@ -85,10 +85,11 @@ struct InstancedOffset {
 }
 
 /// What a cluster does as it comes or goes (`fade_code` in `from_mesh.rs`): nothing; it is drawn
-/// pixel by pixel; or, from here on, leaf by leaf.
+/// pixel by pixel; or, from here on, leaf by leaf (the last: those left stay as large as they are).
 const MESHLET_FADE_NONE: u32 = 0u;
 const MESHLET_FADE_PIXELS: u32 = 1u;
 const MESHLET_FADE_PIECES: u32 = 2u;
+const MESHLET_FADE_KEPT_PIECES: u32 = 6u;
 
 /// An entry of `meshlet_raster_clusters`: a cluster of an instance, what it does (`MESHLET_FADE_`),
 /// and how far it is: the share of its pixels, or of its pieces, 1.5 times over at most.
@@ -124,9 +125,11 @@ fn raster_share(cluster: InstancedOffset) -> f32 {
 fn meshlet_piece_scale(kind: u32, share: f32, piece: u32, pieces: u32) -> f32 {
     let rank = (f32(piece) + 0.5) / f32(pieces);
     let left = saturate((1.0 - rank / max(share, 1.0e-4)) / 0.3);
+    let shrunk = left * left * (3.0 - 2.0 * left);
+    if kind == MESHLET_FADE_KEPT_PIECES { return shrunk; }
     // (of all the pieces of its run: a cluster holds the first half of them, the first quarter...)
     let of_all = share / f32(1u << (kind - MESHLET_FADE_PIECES));
-    return left * left * (3.0 - 2.0 * left) * clamp(sqrt(0.5 / max(of_all, 1.0e-4)), 1.0, 2.0);
+    return shrunk * clamp(sqrt(0.5 / max(of_all, 1.0e-4)), 1.0, 2.0);
 }
 
 const CENTIMETERS_PER_METER = 100.0;

@@ -3,6 +3,7 @@ import package::meshlet::bindings::{
     MESHLET_FADE_NONE,
     MESHLET_FADE_PIXELS,
     MESHLET_FADE_PIECES,
+    MESHLET_FADE_KEPT_PIECES,
     pack_raster_cluster,
     get_aabb,
     get_aabb_error,
@@ -71,12 +72,14 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     let code = get_aabb_child_offset(&aabb_error_offset);
     if code != 0u {
         fade = code >> 29u;
-        let between = vec2<f32>(f32(extractBits(code, 15u, 14u)), f32(extractBits(code, 0u, 15u))) / 2048.0;
+        let kept = fade == MESHLET_FADE_KEPT_PIECES;
+        let between = vec2<f32>(f32(extractBits(code, 15u, select(14u, 12u, kept))), f32(extractBits(code, 0u, 15u))) / 2048.0;
         let tolerated = tolerated_error(lod_sphere, instance_id, constants.lod_pixel_error, lod_camera);
         if fade == MESHLET_FADE_PIXELS {
             share = smoothstep(between.x, between.y, tolerated);
         } else {
-            share = foliage_share(tolerated, between) * f32(1u << (fade - MESHLET_FADE_PIECES));
+            let halvings = select(fade - MESHLET_FADE_PIECES, extractBits(code, 27u, 2u), kept);
+            share = foliage_share(tolerated, between) * f32(1u << halvings);
         }
     }
     // (an orthographic view without a camera to judge by is a shadow map that is kept: what is in

@@ -97,6 +97,8 @@ mod relief;
 #[path = "meshlet_forest/cumulus.rs"]
 mod cumulus;
 // Where the island's grown plants stand
+#[path = "meshlet_forest/palms.rs"]
+mod palms;
 #[path = "meshlet_forest/planting.rs"]
 mod planting;
 #[path = "meshlet_forest/canopy_shade.rs"]
@@ -2506,9 +2508,11 @@ fn grown_foliage(name: &str) -> MeshletMesh {
             shell_simplify: 0.05,
             core_simplify: 0.07,
             core: &core,
+            core_until: 0.0,
             levels: &levels,
             patches: &patches,
             thin: [corners, last],
+            keep_size: false,
         },
         MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     )
@@ -2899,7 +2903,7 @@ fn plant_forest(
         let frond_material = materials.add(StandardMaterial {
             // (tones per leaflet and dry tips from the texture)
             base_color: Color::WHITE,
-            base_color_texture: Some(images.add(tahiti::palm_frond_texture())),
+            base_color_texture: Some(images.add(palms::texture())),
             // (as the forest's leaves: glossier, the fronds mirrored the sky and read grey-blue
             // beside it)
             perceptual_roughness: 0.7,
@@ -2907,25 +2911,15 @@ fn plant_forest(
             diffuse_transmission: 0.2,
             ..default()
         });
-        for seed in 0..5 {
-            let (trunk, fronds) = tahiti::palm_meshes(seed);
-            let far = tahiti::palm_far(seed);
-            let bake = |mesh: &Mesh, two_sided: bool| {
-                let settings = MeshletBuildSettings { two_sided, drop_small_pieces: false };
-                // (as the grown trees' leaves give way to their shells; later than they do, some
-                // 150 m off: a palm is its fronds' combs against the sky, and a blade with a cut
-                // edge is a banana leaf)
-                let proxy = two_sided.then_some(MeshletProxy { mesh: &far, mesh_error: 0.035, error: 0.5, error_scale: 3.0, simplify: 0.06 });
-                MeshletMesh::from_mesh_with_proxy(mesh, proxy, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR, settings)
-                    .expect("palm converts to a meshlet mesh")
-            };
+        for seed in 0..palms::PALMS {
+            let trunk = MeshletMesh::from_mesh(&palms::trunk(seed), MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR)
+                .expect("a palm's trunk converts to a meshlet mesh");
             kinds.push(tahiti::TreeKind {
-                bark: meshlets.add(bake(&trunk, false)),
-                leaves: meshlets.add(bake(&fronds, true)),
+                bark: meshlets.add(trunk),
+                leaves: meshlets.add(palms::foliage(seed)),
                 bark_material: trunk_material.clone(),
                 leaf_material: frond_material.clone(),
-                // (the fronds' head, about 9 to 14 m up)
-                crown: Vec4::new(0.8 * tahiti::palm_lean(seed) * tahiti::palm_height(seed), tahiti::palm_height(seed), 0.0, 4.5),
+                crown: palms::crown(seed),
                 scale: (0.85, 1.15),
                 widen: (1.0, 1.0),
                 weight: 1.0,

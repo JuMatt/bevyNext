@@ -89,6 +89,9 @@ pub struct MeshletFoliage<'a> {
     pub core_simplify: f32,
     /// What is seen between the leaves while the shell is not there.
     pub core: &'a Mesh,
+    /// The error from which the core is gone: where the shell is whole, or later if some of the core
+    /// shows outside it.
+    pub core_until: f32,
     /// The leaves' levels of detail, the finest first, each with all the leaves in the same order.
     /// The last is the one that is thinned: every piece of it (a leaf, or part of one) is four
     /// points and two triangles, the first point the one it shrinks into.
@@ -98,6 +101,10 @@ pub struct MeshletFoliage<'a> {
     pub patches: &'a [u32],
     /// The errors between which the leaves go, one after the other ([`foliage_share`]).
     pub thin: [f32; 2],
+    /// Those left stay as large as they are. Otherwise they grow as the others go, up to twice
+    /// their size, so that a crown of loose leaves keeps its grain; but where leaves stand along
+    /// an outline, as a palm's leaflets on their frond, they grow out of it.
+    pub keep_size: bool,
 }
 
 /// A level of detail of a [`MeshletFoliage`]'s leaves.
@@ -164,6 +171,13 @@ fn foliage_share_error(share: f32, thin: [f32; 2]) -> f32 {
 fn fade_code(kind: u32, between: [f32; 2]) -> u32 {
     let fixed = |v: f32, bits: u32| ((v * 2048.0).round() as u32).clamp(1, (1 << bits) - 1);
     (kind << 29) | (fixed(between[0], 14) << 15) | fixed(between[1], 15)
+}
+
+/// The same for a cluster whose pieces keep their size ([`MeshletFoliage::keep_size`]), that holds
+/// the first `1 / (1 << halvings)` of its run's: the kind is 6, the next two bits are for that.
+fn kept_fade_code(halvings: u32, between: [f32; 2]) -> u32 {
+    let fixed = |v: f32, bits: u32| ((v * 2048.0).round() as u32).clamp(1, (1 << bits) - 1);
+    (6 << 29) | (halvings << 27) | (fixed(between[0], 12) << 15) | fixed(between[1], 15)
 }
 
 impl MeshletMesh {
@@ -825,7 +839,7 @@ fn add_core(
         }
         // (a group is judged by its own sphere, and the shell over it by others: some way past
         // where the shell is whole)
-        group.parent_error = foliage.shell_in[1] * 1.25;
+        group.parent_error = foliage.core_until.max(foliage.shell_in[1] * 1.25);
         all_groups.push(group);
     }
     bvh.add_lod(first_group, all_groups);
@@ -958,7 +972,7 @@ fn add_leaves(
                     for point in first_point..first_point + points {
                         meshlet.vertices.push(first_vertices[index] + point as u32);
                         // (pieces left by others grow, to twice their size at most)
-                        let reach = if thinned { 2.0 } else { 1.0 };
+                        let reach = if thinned && !foliage.keep_size { 2.0 } else { 1.0 };
                         let at = root + (position(&level.vertices[point]) - root) * reach;
                         aabb.min = aabb.min.min(at);
                         aabb.max = aabb.max.max(at);
@@ -987,7 +1001,9 @@ fn add_leaves(
                     aabb,
                     lod_group_sphere: sphere,
                     error: from,
-                    fade: if thinned {
+                    fade: if thinned && foliage.keep_size {
+                        kept_fade_code(halvings as u32, foliage.thin)
+                    } else if thinned {
                         fade_code(2 + halvings as u32, foliage.thin)
                     } else {
                         0
