@@ -229,6 +229,9 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
                     continue;
                 }
                 let Place { cover, stature, slope, ridge, wild, palm, height } = place;
+                // Where a tree has come down: light gets in, and low growth with it
+                let gap = smooth(0.2, 0.3, fbm(p.x / 38.0 - 21.0, p.y / 38.0 + 8.0, 2));
+                let cover = cover * (1.0 - [0.9, 0.7, 0.3, 0.0][size] * gap);
                 // Crests carry no tall trees: wind, and a soil a hand deep
                 let crest = smooth(3.0, 11.0, ridge) * smooth(60.0, 260.0, height);
                 let hollow = smooth(2.0, 12.0, -ridge);
@@ -241,7 +244,9 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
                         let chance = smooth(0.2, 0.6, cover) * smooth(1.25, 0.75, slope) * (1.0 - crest) * smooth(0.3, 0.65, stature);
                         // Albizia stands in drifts on the open lower slopes
                         let drift = smooth(0.12, 0.24, patch) * smooth(750.0, 450.0, height) * smooth(1.0, 0.6, slope);
-                        (if h(3) < 0.75 * drift { &albizia } else { &mape }, chance * 0.9, 0.82 + 0.42 * h(6) + 0.1 * hollow)
+                        // (one in a dozen stands over the rest)
+                        let giant = if h(8) < 0.08 { 0.45 } else { 0.0 };
+                        (if h(3) < 0.75 * drift { &albizia } else { &mape }, chance * 0.9, 0.7 + 0.5 * h(6) + 0.1 * hollow + giant)
                     }
                     1 => {
                         if h(3) < palm * 1.6 && !palms.is_empty() {
@@ -257,7 +262,7 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
                     _ => {
                         // Whatever is left: ferns on the crests and the sunny steeps, shrubs
                         // else; nothing on bare walls
-                        let holds = smooth(3.4, 2.5, slope);
+                        let holds = smooth(4.4, 3.0, slope);
                         let ferny = 0.3 + 0.45 * crest + 1.5 * fbm(p.x / 60.0 + 3.0, p.y / 60.0 - 1.0, 3) + 0.2 * smooth(0.7, 1.4, slope);
                         (if h(3) < ferny { &fern } else { &scrub }, wild * holds * (0.55 + 0.45 * smooth(0.35, 0.0, cover)), 0.7 + 0.6 * h(6))
                     }

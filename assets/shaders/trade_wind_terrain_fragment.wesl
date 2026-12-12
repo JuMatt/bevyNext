@@ -10,7 +10,7 @@
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
-    mesh_view_bindings::{view, globals},
+    mesh_view_bindings::{view, globals, lights},
 };
 
 @if(PREPASS_PIPELINE)
@@ -674,6 +674,47 @@ fn leaf_texel(layer: i32, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, b: Biplana
     return out;
 }
 
+/// The forest from the air, past the last real trees (and as they are in sum: colours, how open,
+/// how lit, matched to them where they end): crowns and groups of crowns on whatever plane the
+/// slope lies, each with its lit top and its dark rim, fading to their mean where a pixel grows
+/// past them; kinds of tree in drifts, as `planting.rs` plants them.
+fn far_forest(p: vec3<f32>, size: f32, n: vec3<f32>, tall: f32) -> LandCover {
+    var out: LandCover;
+    let b = biplanar(n);
+    let m = p.xz;
+    let q = on_wall(p, b.major);
+    let warp = (vec2<f32>(value_noise(q / 21.0), value_noise(q / 21.0 + 17.0)) - 0.5) * 9.0;
+    let crown = mix(5.5, 10.0, smoothstep(0.25, 0.8, tall));
+    let one = crowns(q + warp, crown);
+    let group = crowns(q * 0.97 + warp + vec2<f32>(37.0, 11.0), crown * 2.3);
+    let w_one = 1.0 - smoothstep(crown * 0.3, crown * 0.8, size);
+    let w_group = 1.0 - smoothstep(crown * 0.7, crown * 1.8, size);
+    let height = mix(0.74, 0.3 + 0.7 * one.z, w_one) * mix(0.82, 0.6 + 0.4 * group.z, w_group);
+    let lean = clamp(one.xy, vec2<f32>(-1.2), vec2<f32>(1.2)) * 0.6 * w_one + clamp(group.xy, vec2<f32>(-1.1), vec2<f32>(1.1)) * 0.3 * w_group;
+    let tilt = plane_u(b.major) * lean.x - wall_up(b.major) * lean.y;
+    out.leaf_normal = normalize(n + tilt - n * dot(tilt, n));
+    // Dark domes, the paler purau, albizia in drifts; each crown its own tone
+    let own = hash2(floor((q + warp) / crown) - 512.0 * floor((q + warp) / crown / 512.0));
+    let pale = smoothstep(0.3, 0.75, value_noise(m / 170.0 - 7.0) * 0.65 + value_noise(m / 61.0 + 3.0) * 0.2 + mix(0.5, own.y, w_one) * 0.3);
+    var colour = mix(vec3<f32>(0.047, 0.062, 0.022), vec3<f32>(0.083, 0.104, 0.035), pale);
+    colour *= mix(1.0, 0.74 + 0.58 * own.x, w_one) * (0.84 + 0.32 * value_noise(m / 420.0 + 21.0));
+    colour *= mix(vec3<f32>(0.92, 0.99, 1.03), vec3<f32>(1.1, 1.02, 0.92), value_noise(m / 310.0 + 2.0));
+    out.leaf = colour;
+    out.open = FAR_OPEN * height;
+    return out;
+}
+
+/// How open the canopy is taken to be in sum, and how much of its sunlit side is seen: all of it
+/// with the sun behind the eye, little against the sun, when every crown turns its shade to the
+/// eye. Measured on the real trees, so that nothing changes where they end.
+const FAR_OPEN: f32 = 0.46;
+const FAR_SUN: vec2<f32> = vec2<f32>(0.16, 0.5);
+
+fn sunlit_crowns(to_eye: vec3<f32>, to_sun: vec3<f32>) -> f32 {
+    let t = saturate(0.5 + 0.5 * dot(to_eye, to_sun));
+    return mix(FAR_SUN.x, FAR_SUN.y, t * t * (3.0 - 2.0 * t));
+}
+
 /// What covers the land at a point: plants, and rock where they cannot hold.
 struct LandCover {
     leaf: vec3<f32>,
@@ -688,9 +729,9 @@ struct LandCover {
 }
 
 /// `p`: on the map; `dx`, `dy`: its change from pixel to pixel; `n`: the ground's normal; `wood`:
-/// how much of a wood stands over it; `slope_from`: from what steepness (1 less the normal's
-/// height) rock shows.
-fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, wood: f32) -> LandCover {
+/// how much of a wood stands over it; `alone`: 1 where the shrubs and ferns are too far to stand
+/// on it themselves, and it has to look like them.
+fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, wood: f32, alone: f32) -> LandCover {
     var out: LandCover;
     let b = biplanar(n);
     let size = max(length(dx), length(dy));
@@ -715,33 +756,48 @@ fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, wood: f3
     // They grow in mounds, two sizes of them, on whatever plane the ground lies
     let q = on_wall(p, b.major);
     let warp = (vec2<f32>(value_noise(q / 4.1), value_noise(q / 4.1 + 17.0)) - 0.5) * 2.6;
-    let small = crowns(q + warp, 2.7);
-    let large = crowns(q * 1.02 + warp * 1.7 + vec2<f32>(31.0, 12.0), 6.8);
-    let w_small = 1.0 - smoothstep(0.5, 1.7, size);
-    let w_large = 1.0 - smoothstep(1.4, 4.5, size);
-    let mound = mix(0.68, 0.25 + 0.75 * small.z, w_small) * mix(0.72, 0.42 + 0.58 * large.z, w_large);
-    let lean = clamp(small.xy, vec2<f32>(-1.3), vec2<f32>(1.3)) * 0.62 * w_small + clamp(large.xy, vec2<f32>(-1.2), vec2<f32>(1.2)) * 0.42 * w_large;
-    let mound_tilt = (plane_u(b.major) * lean.x - wall_up(b.major) * lean.y);
+    let small = crowns(q + warp, 1.9);
+    let large = crowns(q * 1.02 + warp * 1.7 + vec2<f32>(31.0, 12.0), 5.4);
+    let w_small = 1.0 - smoothstep(0.35, 1.2, size);
+    let w_large = 1.0 - smoothstep(1.2, 4.0, size);
+    let mound = mix(0.68, 0.3 + 0.7 * small.z, w_small) * mix(0.74, 0.5 + 0.5 * large.z, w_large);
+    let lean = clamp(small.xy, vec2<f32>(-1.0), vec2<f32>(1.0)) * 0.5 * w_small + clamp(large.xy, vec2<f32>(-0.9), vec2<f32>(0.9)) * 0.34 * w_large;
+    // (further off, where none stand on it, thickets of them: what is left of the crests' rough
+    // coat where a pixel grows past the single mounds. Smooth, the bare shoulders of every
+    // mountain were as if sprayed on)
+    let thicket = crowns(q * 0.98 + warp * 2.0 + vec2<f32>(-11.0, 47.0), 10.5);
+    let w_thicket = (1.0 - smoothstep(3.0, 9.0, size)) * alone;
+    let deep = mix(1.0, 0.34 + 0.72 * thicket.z, w_thicket);
+    let broad = clamp(thicket.xy, vec2<f32>(-1.1), vec2<f32>(1.1)) * 0.5 * w_thicket;
+    let mound_tilt = (plane_u(b.major) * (lean.x + broad.x) - wall_up(b.major) * (lean.y + broad.y));
     // (each mound a tone of its own, and each drift)
-    let own = hash2(floor((q + warp) / 2.7) - 512.0 * floor((q + warp) / 2.7 / 512.0));
-    let tone = mix(0.95, 0.72 + 0.5 * own.x, w_small) * (0.78 + 0.44 * value_noise(m / 29.0 + 5.0));
+    let own = hash2(floor((q + warp) / 1.9) - 512.0 * floor((q + warp) / 1.9 / 512.0));
+    let tone = mix(0.95, 0.72 + 0.5 * own.x, w_small) * (0.78 + 0.44 * value_noise(m / 29.0 + 5.0)) * mix(1.0, 0.78, alone);
     let hue = mix(vec3<f32>(0.88, 0.98, 1.04), vec3<f32>(1.14, 1.03, 0.88), value_noise(m / 71.0 + 13.0));
     out.leaf = colour.rgb * tone * hue;
     out.leaf_normal = normalize(n + mound_tilt - n * dot(mound_tilt, n) + tilt * 0.55);
-    out.open = colour.a * mound * mix(1.05, 0.3, wood);
+    // (between the shrubs and ferns that stand on it the ground is in their shade)
+    out.open = colour.a * mound * deep * mix(1.05, 0.3, wood) * mix(0.5, 0.95, alone);
 
     // Rock: where the ground stands up, more of it the steeper, in runs down the slope
     let along = dot(m, normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-4, 0.0)));
     let runs = value_noise(vec2<f32>(along / 7.0, p.y / 46.0)) * 0.6 + value_noise(vec2<f32>(along / 2.3 + 5.0, p.y / 17.0)) * 0.25 + value_noise(m / 61.0 + 2.0) * 0.4;
-    let share = saturate((steep - 0.5) * 3.4 + (runs - 0.62) * 1.5);
+    let share = saturate((steep - 0.56) * 3.4 + (runs - 0.62) * 1.5);
     if share > 0.01 {
-        let ribs = wall_texel(RIBS, p, dx, dy, 23.0, b, n);
+        let ribs = wall_texel(RIBS, p, dx, dy, 27.0, b, n);
         let broken = wall_texel(BROKEN, p + vec3<f32>(7.0, 3.0, 11.0), dx, dy, 7.6, b, n);
         let mossy = wall_texel(MOSSY, p + vec3<f32>(-5.0, 9.0, 2.0), dx, dy, 58.0, b, n);
         // The face's large forms, the fractures in them, its broadest light and shade
+        // (measured on the photograph: a face runs from the near black of its cracks and chutes
+        // to the pale of its dry ribs, five times as light)
         let mean = 0.0575;
-        var rock = broken.colour.rgb * pow(luminance(ribs.colour.rgb) / mean, 0.9) * pow(max(luminance(mossy.colour.rgb) / mean, 0.05), 0.5);
-        rock *= 0.72 + 0.5 * value_noise(m / 33.0 + p.y / 41.0);
+        let form = pow(max(luminance(ribs.colour.rgb) / mean, 0.02), 1.5) * smoothstep(0.02, 0.4, ribs.colour.a);
+        let cracks = pow(max(luminance(broken.colour.rgb) / mean, 0.03), 1.1);
+        let blocks = pow(max(luminance(mossy.colour.rgb) / mean, 0.05), 0.7);
+        var rock = vec3<f32>(0.066, 0.060, 0.050) * form * mix(1.0, cracks, 0.8) * blocks;
+        rock *= 0.6 + 0.8 * value_noise(m / 33.0 + p.y / 41.0);
+        // (rust in places)
+        rock *= mix(vec3<f32>(1.0), vec3<f32>(1.28, 1.02, 0.74), smoothstep(0.5, 0.85, value_noise(m / 19.0 + p.y / 23.0 + 30.0)));
         let near = 1.0 - smoothstep(0.02, 0.12, size);
         var detail_tilt = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         if near > 0.0 {
@@ -755,8 +811,8 @@ fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, wood: f3
         rock = mix(rock, vec3<f32>(0.04, 0.055, 0.016) * (0.5 + ribs.colour.a), moss * 0.75);
         rock *= 1.0 - 0.45 * seep * (1.0 - moss);
         out.rock = rock;
-        out.rock_normal = normalize(n + ribs.tilt.xyz * 1.15 + broken.tilt.xyz * 0.6 + mossy.tilt.xyz * 0.8 + detail_tilt.xyz * 0.5);
-        out.rock_open = ribs.tilt.w * mix(1.0, broken.tilt.w, 0.7) * mix(1.0, mossy.tilt.w, 0.6) * detail_tilt.w;
+        out.rock_normal = normalize(n + ribs.tilt.xyz * 1.5 + broken.tilt.xyz * 0.7 + mossy.tilt.xyz * 1.0 + detail_tilt.xyz * 0.5);
+        out.rock_open = ribs.tilt.w * ribs.tilt.w * mix(1.0, broken.tilt.w, 0.8) * mix(1.0, mossy.tilt.w, 0.7) * detail_tilt.w;
         // What stands out is bare, what lies in holds plants
         let stands = ribs.colour.a * 0.5 + mossy.colour.a * 0.35 + broken.colour.a * 0.15;
         out.bare = smoothstep(0.35, 0.6, share * 1.25 + (stands - 0.5) * 0.8 - colour.a * 0.0 - 0.15);
@@ -794,10 +850,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Past the shadow maps (450 m), where the forest is drawn, the bake that counts the
     // neighbouring crowns too (the bounce bake's alpha), as the shadow maps do nearer
     // (and from 30 to 140 m, as the trees do: see `trade_wind_tree.wesl`)
-    let crowns_sun = textureSample(bounce_map, bake_sampler, bake_uv).a;
-    let crown_shade = saturate(crowns_sun / max(baked.z, 0.02));
-    // (the bake knows where the forest is: on bare ground its share is 1)
-    let sun_seen = mix(baked.z, relief.sun, relief.weight) * mix(1.0, crown_shade, smoothstep(30.0, 140.0, distance));
+    // (the crowns' shade on each other comes from the far shadow maps and from how open each
+    // point is, no longer from the bake)
+    let sun_seen = mix(baked.z, relief.sun, relief.weight);
     let sky_seen = mix(1.0, mix(baked.w, relief.sky, relief.weight), 0.85);
     // How much forest there is here, from the canopy's height above the ground (cover times
     // `CANOPY_HEIGHT`, 24 m, times its bumps, about 0.78): the stand-in for crowns only as
@@ -807,69 +862,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let tall = stature(in.world_position.y);
     let cover = saturate(canopy / (24.0 * 0.78 * max(tall, 0.15)));
     let density = smoothstep(0.12, 0.6, cover);
-    let present = select(0.0, smoothstep(fade.z, fade.w, distance), canopy > 0.5) * density;
+    // (as soon as the ground drawn as canopy begins to rise among the last trees)
+    let present = select(0.0, smoothstep(fade.x, mix(fade.x, fade.y, 0.3), distance), canopy > 0.5) * smoothstep(0.02, 0.16, cover);
+    var forest: LandCover;
     if present > 0.0 {
-        // Metres one pixel covers here
-        let footprint = length(fwidth(in.world_position.xyz));
-        // (domain-warped: a cell pattern read as fish scales, the warp breaks its regularity)
-        let p_raw = in.world_position.xz + map_origin.xy;
-        let p2 = p_raw + vec2<f32>(value_noise(p_raw / 23.0), value_noise(p_raw / 23.0 + 17.0)) * 9.0;
-        // Rainforest canopy as the air sees it: cauliflower crowns at three sizes (single
-        // crowns of 5 and 10 m, groups of 28 m), each scale fading to its average where it
-        // shrinks below a pixel
-        // (the cloud forest's dwarf trees have smaller crowns)
-        let crown_size = mix(0.5, 1.0, smoothstep(0.2, 0.8, tall));
-        let tiny = crowns(p2 + vec2<f32>(3.1, 7.9), 4.6 * crown_size);
-        let small = crowns(p2, 10.0 * crown_size);
-        let large = crowns(p2 + vec2<f32>(37.0, 11.0), 28.0 * crown_size);
-        let w_tiny = 1.0 - smoothstep(0.4, 1.6, footprint);
-        let w_small = 1.0 - smoothstep(0.8, 3.2, footprint);
-        // (groups of crowns stay in view much further: past the last real trees they are what
-        // gives the forest its speckle, as the trees' own geometry does before)
-        let w_large = 1.0 - smoothstep(6.0, 16.0, footprint);
-        // Far away, where single crowns and their groups are below a pixel, the canopy still has
-        // structure: stands of emergent trees (80 m) and patches of different forest (230 m),
-        // each with a sunlit and a shaded side, so the mountains keep their texture
-        let stands = crowns(p2 * 0.97 + vec2<f32>(91.0, -23.0), 80.0);
-        let patches = crowns(p2 + vec2<f32>(-310.0, 140.0), 230.0);
-        let w_stands = 1.0 - smoothstep(30.0, 90.0, footprint);
-        let slope = tiny.xy * w_tiny * 0.6 + small.xy * w_small * 0.9 + large.xy * w_large * 0.6
-            + stands.xy * w_stands * 0.15;
-        let height = mix(0.75, tiny.z, w_tiny * 0.5) * mix(0.75, small.z, w_small)
-            * mix(0.8, 0.6 + 0.4 * large.z, w_large)
-            * mix(0.85, 0.7 + 0.3 * stands.z, w_stands) * (0.8 + 0.2 * patches.z);
-        let n = normalize(pbr_input.world_normal + vec3<f32>(slope.x, 0.0, slope.y) * present);
-        pbr_input.N = n;
-        // Gaps between crowns are deep and dark, crown tops catch the light. Matched to the
-        // real trees where they end (measured on a render across the hand-over): as dark on
-        // average, a little less blue, and as speckled, so the eye finds no edge
-        let shade = mix(1.0, 0.12 + 1.0 * height, present);
-        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), FOREST_GRADE, present), 1.0);
-        // Species: each crown its own green, from dark glossy to pale lime, in larger patches
-        // too, and here and there a pale, silvery crown (as the photographs show: flowering
-        // or Cecropia-like trees)
-        let cell = floor(p2 / 10.0);
-        let crown_hue = hash2(cell).x * w_small;
-        let patch_hue = value_noise(p2 / 140.0) * 0.6 + value_noise(p2 / 37.0) * 0.4;
-        let hue = mix(0.5, crown_hue, 0.7) * 0.55 + patch_hue * 0.45;
-        var tint = mix(vec3<f32>(0.62, 0.8, 0.62), vec3<f32>(1.45, 1.35, 0.7), hue);
-        let silver = step(0.94, hash2(cell + 71.0).y) * w_small;
-        tint = mix(tint, vec3<f32>(1.9, 2.0, 1.5), silver * 0.6);
-        // The cloud forest: mossy, darker, an olive and grey-green cast (moss and lichen on
-        // every branch, tree ferns between the dwarf trees)
-        let cloud_forest = 1.0 - smoothstep(0.3, 0.75, tall);
-        tint = mix(tint, tint * vec3<f32>(0.82, 0.86, 0.8), cloud_forest);
-        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), tint, present), 1.0);
-        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * shade, 1.0);
-        // A canopy is a volume: the sky lights its top, little gets into it. Even where its
-        // crowns are below a pixel, most of what the eye sees is leaves in their own shade
-        // (without this, far forest read as a bright, lit carpet)
-        let far = smoothstep(2.0, 12.0, footprint);
-        pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, (0.45 + 0.55 * height) * mix(1.0, 0.55, far), present));
-        // Leaves seen in bulk are matte: a sheen here turned whole mountainsides sky-grey
-        pbr_input.specular_occlusion *= mix(1.0, 0.2, present);
-        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.95, present);
-        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.25), present);
+        forest = far_forest(in.world_position.xyz + vec3<f32>(map_origin.x, 0.0, map_origin.y), length(fwidth(in.world_position.xyz)), pbr_input.world_normal, tall);
     }
 
     // Beach sand. A photographed fine sand at its real size (2 m a tile, a millimetre a texel:
@@ -1156,7 +1153,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let land = (1.0 - saturate(sand_share * 3.0)) * (1.0 - saturate(mud_share * 3.0)) * (1.0 - present) * smoothstep(0.4, 1.4, in.world_position.y);
     if land > 0.005 {
         let on_map = in.world_position.xyz + vec3<f32>(map_origin.x, 0.0, map_origin.y);
-        cover_here = land_cover(on_map, dp_x, dp_y, pbr_input.world_normal, density * (1.0 - floor_w));
+        cover_here = land_cover(on_map, dp_x, dp_y, pbr_input.world_normal, density * (1.0 - floor_w), smoothstep(950.0, 1450.0, distance));
         // (the litter drawn near by under the trees stays)
         let litter = floor_w * (1.0 - cover_here.bare);
         let rock = land * (1.0 - litter);
@@ -1189,16 +1186,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     out = deferred_output(in, pbr_input);
 } @else {
     out.color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    if plants < 0.995 {
+    if plants + present < 0.995 {
         out.color = apply_pbr_lighting(pbr_input);
     }
     // (leaves by the light of leaves, as the trees': `leaf_light`)
+    if present > 0.005 {
+        let up = normalize(pbr_input.world_normal + vec3<f32>(0.0, 0.8, 0.0));
+        let gets_sun = sun_seen * sunlit_crowns(pbr_input.V, lights.directional_lights[0].direction_to_light) * smoothstep(0.02, 0.3, forest.open);
+        let lit = leaf_light(in.position, in.world_position, pbr_input.world_normal, forest.leaf_normal, up, forest.leaf, forest.open, gets_sun, vec3<f32>(sky_seen) + bounce);
+        // (what is bare of forest here is drawn by what follows: `land`)
+        out.color = vec4<f32>(mix(out.color.rgb, lit, present), 1.0);
+    }
     if plants > 0.005 {
         let n = cover_here.leaf_normal;
         let up = normalize(pbr_input.world_normal + vec3<f32>(0.0, 0.8, 0.0));
         let gets_sun = sun_seen * smoothstep(0.12, 0.55, cover_here.open);
         let lit = leaf_light(in.position, in.world_position, pbr_input.world_normal, n, up, cover_here.leaf, cover_here.open, gets_sun, vec3<f32>(sky_seen) + bounce);
-        out.color = vec4<f32>(mix(out.color.rgb, lit, plants), 1.0);
+        out.color = vec4<f32>(mix(out.color.rgb, lit, plants / max(1.0 - present, plants)), 1.0);
     }
     // No infinity or NaN past this point: one spreads through the frame's full-screen passes
     // and blacks it out

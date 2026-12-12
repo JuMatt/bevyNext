@@ -137,15 +137,16 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
         // The sun gets in where it stands in the part of the sky this point sees: a cone round
         // the way out, as wide as the point is open; and to the leaves that others do not cover
         let edge = sqrt(1.0 - min(open * 1.1, 1.0));
-        out.sun = smoothstep(edge - 0.3, edge + 0.2, dot(bent, sun)) * mix(cavity, 1.0, 0.25);
+        out.sun = smoothstep(edge - 0.3, edge + 0.2, dot(bent, sun)) * mix(cavity, 1.0, 0.1);
     } else {
         // (see `grow`: the first band is open, the last sees nothing)
         let band = floor(fract(in.uv.x) * 8.0);
-        open = 0.78 * (1.0 - (band + 0.5) / 8.0);
-        out.albedo = leaf_albedo;
+        // (as light in sum as the crown's surface that takes its place: measured on the same trees)
+        open = 0.86 * (1.0 - (band + 0.5) / 8.0);
+        out.albedo = leaf_albedo * 1.18;
         out.normal = leaf_normal;
         out.sky = open;
-        out.sun = smoothstep(0.02, 0.42, open);
+        out.sun = smoothstep(0.0, 0.3, open);
     }
     // Each plant a tone of its own, between a yellow and a blue green, lighter or darker; and
     // some in flush, the new leaves paler and redder
@@ -277,6 +278,7 @@ fn fragment(
     let sky_seen = mix(mix(baked.a, relief.sky, relief.weight), 1.0, select(0.35, 0.0, tree_flags.z > 0.5));
     let bounce = bounce_sample.rgb * BOUNCE_LIGHT;
     let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0));
+    let leaf_open = pbr_input.diffuse_occlusion.r;
     // (as the terrain: the sun's shadow on the sun's light, the share of the sky on the sky's)
     pbr_input.diffuse_occlusion *= select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
     pbr_input.specular_occlusion *= select(sky_seen, 1.0, outside);
@@ -304,6 +306,12 @@ fn fragment(
         let tint = select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
         let sun = select(sun_seen, 1.0, outside) * f.sun;
         out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), f.normal, f.bent, f.albedo, f.sky, sun, tint), 1.0);
+    } else if tree_flags.x > 0.5 {
+        // Palms and other leaves that are not the grown trees': the same light
+        let tint = select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
+        let sun = select(sun_seen, 1.0, outside) * crown_sun;
+        let up = normalize(pbr_input.N + vec3<f32>(0.0, 1.2, 0.0));
+        out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), pbr_input.N, up, pbr_input.material.base_color.rgb, leaf_open * 0.8, sun, tint), 1.0);
     } else {
         out.color = apply_pbr_lighting(pbr_input);
     }

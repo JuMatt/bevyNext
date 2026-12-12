@@ -604,7 +604,21 @@ impl Dem {
         } else {
             massif
         };
-        let detail = (rough + fine + gullies + crest + strata) * beach * (0.25 + 0.75 * clear) + massif;
+        // Walls: chutes the rain has cut down every sheer face and the ribs of rock between them,
+        // some thirty metres apart and smaller ones in those. The model's cells hold none of it,
+        // nor do the faces shaped after photographs: they stood as smooth as plaster. (Noise on
+        // the map: the steeper the face the taller it draws it out)
+        let wall = ((slope - 0.8) / 0.7).clamp(0.0, 1.0);
+        let flutes = if wall > 0.0 && keep(13.0) + keep(36.0) > 0.0 {
+            let ridged = |px: f32, pz: f32, o: u32| {
+                let r = 1.0 - (fbm(px, pz, o) * 2.3).abs().min(1.0);
+                r * r
+            };
+            ((ridged(x / 36.0 + 8.0, z / 36.0 - 3.0, 2) - 0.42) * 15.0 * keep(36.0) + (ridged(x / 13.0 - 2.0, z / 13.0 + 9.0, 2) - 0.42) * 5.5 * keep(13.0)) * wall * wall * (0.5 + 0.5 * free)
+        } else {
+            0.0
+        };
+        let detail = (rough + fine + gullies + crest + strata + flutes) * beach * (0.25 + 0.75 * clear) + massif;
         // What 30 m cells cannot hold, down to a metre: hummocks, hollows and roots on land;
         // on the beach a berm where the waves stop, scalloped into cusps, and low dunes behind
         let hummocks = (fbm(x / 6.5 + 5.0, z / 6.5 - 3.0, 3) * 0.28 + fbm(x / 2.1, z / 2.1, 2) * 0.07)
@@ -4168,7 +4182,8 @@ pub fn palm_density(dem: &Dem, x: f32, z: f32) -> f32 {
         return 0.0;
     }
     let shore = (1.0 - ((inland - 40.0) / 250.0).clamp(0.0, 1.0)) * 0.16;
-    let plain = (1.0 - dem.forest_cover(x, z)) * (1.0 - (dem.slope(x, z) * 3.0).min(1.0)) * 0.03;
+    // (on the coastal plain: not on a mountain's bare shoulder)
+    let plain = (1.0 - dem.forest_cover(x, z)) * (1.0 - (dem.slope(x, z) * 3.0).min(1.0)) * 0.03 * (1.0 - ((dem.model(x, z) - 40.0) / 60.0).clamp(0.0, 1.0));
     // In groves: dense here, none there
     shore.max(plain) * (2.2 * (fbm(x / 120.0 + 40.0, z / 120.0, 2) + 0.1)).clamp(0.0, 2.0)
 }
@@ -4682,7 +4697,8 @@ pub fn palm_frond_texture() -> Image {
             let h = hash2(x as i32 * 13 + 7, 3);
             // Mostly green, some leaflets lighter or yellowing
             // (the deep, glossy green of coconut leaflets: the first palette was a fern's)
-            let green = Vec3::new(0.03, 0.075, 0.013).lerp(Vec3::new(0.1, 0.17, 0.032), tone);
+            // (and no greener than the forest behind them, or every shore had a hedge of lime)
+            let green = Vec3::new(0.03, 0.046, 0.013).lerp(Vec3::new(0.094, 0.118, 0.036), tone);
             let yellowed = Vec3::new(0.32, 0.3, 0.09);
             let mut c = green.lerp(yellowed, if h > 0.93 { 0.6 } else { 0.0 });
             // Paler at the base, a dry brown tip

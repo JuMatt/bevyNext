@@ -6,7 +6,8 @@ heads (30 to 60 cm), as a distance field. Everything else is made from that one 
 near and far are the same tree:
 
 - *leaves* (near): sprigs of leaves set on its surface, each a folded leaf of 8 triangles with
-  the photograph of a real leaf (Poly Haven's island trees, CC0), or a frond;
+  the photograph of a real leaf (Poly Haven's island trees, CC0), or a frond; and behind them a
+  *core*, the same surface a forearm further in: what is seen between leaves is more foliage;
 - *shell* (far): its surface itself, closed, with the share of the sky each point sees baked in,
   drawn with the foliage tile below. It takes the leaves' place in the meshlets' hierarchy once
   they are a pixel or two across (`MeshletMesh::from_mesh_with_proxy`): no holes, no shards, and it
@@ -65,11 +66,11 @@ SPECIES = {
 # `count`: leaves on a sprig. `green`: their mean albedo (linear). `droop`: how far they hang.
 # `gloss`: their roughness. `tile`: the foliage tile's side in metres.
 LEAVES = {
-    "broad": dict(source="broad", size=(0.17, 0.27), wide=1.0, count=7, green=(0.040, 0.066, 0.016), droop=0.35, tile=9.0),
-    "purau": dict(source="broad", size=(0.13, 0.2), wide=1.75, count=6, green=(0.072, 0.108, 0.024), droop=0.45, tile=7.5),
-    "feather": dict(source="feather", size=(0.32, 0.5), wide=1.0, count=6, green=(0.066, 0.094, 0.027), droop=0.25, tile=9.0),
-    "scrub": dict(source="broad", size=(0.07, 0.12), wide=0.9, count=8, green=(0.062, 0.084, 0.022), droop=0.2, tile=5.0),
-    "fern": dict(source="feather", size=(0.22, 0.36), wide=0.8, count=5, green=(0.104, 0.124, 0.028), droop=0.5, tile=5.0),
+    "broad": dict(source="broad", size=(0.21, 0.33), wide=1.15, count=7, green=(0.050, 0.067, 0.023), droop=0.35, tile=9.0),
+    "purau": dict(source="broad", size=(0.17, 0.26), wide=1.8, count=6, green=(0.084, 0.105, 0.034), droop=0.45, tile=7.5),
+    "feather": dict(source="feather", size=(0.42, 0.64), wide=1.0, count=7, green=(0.076, 0.094, 0.036), droop=0.25, tile=9.0),
+    "scrub": dict(source="broad", size=(0.1, 0.165), wide=1.1, count=8, green=(0.072, 0.084, 0.030), droop=0.2, tile=5.0),
+    "fern": dict(source="feather", size=(0.3, 0.48), wide=0.85, count=6, green=(0.122, 0.122, 0.038), droop=0.5, tile=5.0),
 }
 LAYERS = list(LEAVES)
 
@@ -248,6 +249,20 @@ def surface(c, soft):
     face = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
     if (face * n[f].sum(1)).sum() < 0:
         f = f[:, ::-1]
+    return p, n, f
+
+
+def core(c, deep):
+    """The surface `deep` metres inside the crown's, coarse: the foliage behind the leaves."""
+    from skimage import measure
+    step = max(1, int(round(0.34 / c["voxel"])))
+    field = ndimage.gaussian_filter(c["field"], step / 2.5)[::step, ::step, ::step]
+    v, f, _, _ = measure.marching_cubes(np.pad(field, 1, constant_values=0.75), -deep)
+    p = (v - 1) * c["voxel"] * step + c["lo"]
+    n = vertex_normals(p, f)
+    g = np.stack(np.gradient(field), -1); i = np.clip(np.round(v - 1).astype(int), 0, np.array(field.shape) - 1)
+    if (n * g[i[:, 0], i[:, 1], i[:, 2]]).sum() < 0:
+        f, n = f[:, ::-1], -n
     return p, n, f
 
 
@@ -507,8 +522,8 @@ def grow(name, outlines):
     floor = spec["crown"] * 0.15 if spec["trunk"] > 1 else -9.0
     sky = openness(c["field"], c["lo"], c["voxel"], p, n, 7.0, floor)
     # Sprigs, evenly over the surface; none in the deepest hollows
-    q, m, area = scatter(p, n, f, 260.0, rng)
-    i = spread(q, spec["sprigs"], rng)
+    q, m, area = scatter(p, n, f, 300.0, rng)
+    i = spread(q, spec["sprigs"] * 0.86, rng)
     q, m = q[i], m[i]
     tree = cKDTree(p)
     dark = sky[tree.query(q)[1]]
@@ -526,8 +541,14 @@ def grow(name, outlines):
     up = np.array([0.0, spec["trunk"], 0.0])
     layer = LAYERS.index(spec["leaf"])
     lu = lu.copy(); lu[:, 1] = (lu[:, 1] + layer) / len(LAYERS)
-    lp, wp, p = lp + up, wp + up, p + up
-    save_glb(f"{OUT}/{name}.glb", name, [(wp, vertex_normals(wp, wt), wu, wt), (lp, vertex_normals(lp, lt), lu, lt)])
+    # The core behind them, as the shell has its texture coordinates (below), and darker
+    cp, cn, cf = core(c, 0.16 + 0.1 * spec["head"])
+    reach = lambda q: (q[:, 1] - p[:, 1].min()) / np.ptp(p[:, 1])
+    cs = sky[tree.query(cp)[1]] * 0.42
+    cu = np.c_[8.0 + layer + 0.02 + 0.93 * np.clip(reach(cp), 0, 1), cs]
+    leaves_and_core = [np.vstack([lp, cp]) + up, np.vstack([vertex_normals(lp, lt), cn]), np.vstack([lu, cu]), np.vstack([lt, cf + len(lp)])]
+    wp, p = wp + up, p + up
+    save_glb(f"{OUT}/{name}.glb", name, [(wp, vertex_normals(wp, wt), wu, wt), leaves_and_core])
     # The shell: position, normal, and where a leaf has texture coordinates: 8 + its tile's layer
     # and how high it is in the crown; how open it is
     with open(f"{OUT}/{name}.shell", "wb") as h:
@@ -536,7 +557,7 @@ def grow(name, outlines):
         rank = (p[:, 1] - p[:, 1].min()) / np.ptp(p[:, 1])
         uv = np.c_[8.0 + layer + 0.02 + 0.93 * rank, sky]
         h.write(np.c_[p, n, uv].astype("<f4").tobytes()); h.write(f.astype("<u4").tobytes())
-    print(f"{name}: {len(c['lobes'])} lobes, {len(c['heads'])} heads, {area:.0f} m2 of surface, {len(stem)} leaves ({len(lt)} triangles), wood {len(wt)}, "
+    print(f"{name}: {len(c['lobes'])} lobes, {len(c['heads'])} heads, {area:.0f} m2 of surface, {len(stem)} leaves ({len(lt)} triangles), core {len(cf)}, wood {len(wt)}, "
           f"shell {len(f)}, openness {sky.mean():.2f}, {time.time() - start:.1f} s", flush=True)
     return c, (p - up, n, f, sky)
 

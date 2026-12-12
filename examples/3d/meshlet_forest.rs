@@ -1353,7 +1353,9 @@ fn setup(
                 // (`targets/target_midday_ridge.jpg`: black shade in the forest below, a blue
                 // island 20 km off; physical air laid a pale blue curtain over everything from
                 // the first kilometre. `AERIAL_ONSET`, metres; 0 = physical)
-                aerial_view_onset: env_or("AERIAL_ONSET", if config.tahiti.is_some() { 4_000.0 } else { 0.0 }),
+                // (measured against the user's photograph: at 4 km an island 25 km off was half
+                // as light again as it is there, and its slopes could not be told apart)
+                aerial_view_onset: env_or("AERIAL_ONSET", if config.tahiti.is_some() { 26_000.0 } else { 0.0 }),
                 // (a marine air's haze is mostly salt and water, near white; the air's own is blue,
                 // and the mountains' shade a few kilometres off was bluer than any photograph's.
                 // `AERIAL_BLUE`, 1 = physical)
@@ -1446,11 +1448,11 @@ fn setup(
         SunDisk { angular_size: env_or("SUN_SIZE", 0.8_f32).to_radians(), intensity: env_or("SUN_DISK", 0.15) },
         Transform::from_rotation(sun_rotation(&config)),
     )).id();
+    if config.tahiti.is_some() && config.cascades == 4 {
+        commands.entity(sun_entity).insert(HeldShadowCascades { from: 2, width: 1.3, slack: 0.12, depth: 6000.0, max_age: 240 });
+    }
     if let Some(sun) = sun_shafts {
         commands.entity(sun_entity).insert(VolumetricLight);
-        if config.tahiti.is_some() && config.cascades == 4 {
-            commands.entity(sun_entity).insert(HeldShadowCascades { from: 2, width: 1.3, slack: 0.12, depth: 6000.0, max_age: 240 });
-        }
         // The air around the camera, where the sun's shadows cut shafts: a box that follows
         // the camera (the shafts only exist inside the shadow cascades anyway)
         commands.spawn((
@@ -1781,11 +1783,14 @@ impl Soup {
 fn day_grade(
     time: Res<Time>,
     lights: Query<(&GlobalTransform, &DirectionalLight)>,
-    mut cameras: Query<(&mut bevy::render::view::ColorGrading, &Exposure)>,
+    mut cameras: Query<(&mut bevy::render::view::ColorGrading, &Exposure, Option<&mut bevy::post_process::bloom::Bloom>)>,
     mut base: Local<Option<(bevy::render::view::ColorGrading, f32)>>,
+    mut glow: Local<Option<f32>>,
+    mut air: Query<&mut FogVolume>,
+    mut shafts: Local<Option<f32>>,
     mut day: Local<Option<f32>>,
 ) {
-    let (Some((sun, light)), Ok((mut grading, exposure))) = (lights.iter().next(), cameras.single_mut()) else {
+    let (Some((sun, light)), Ok((mut grading, exposure, bloom))) = (lights.iter().next(), cameras.single_mut()) else {
         return;
     };
     let (base, base_ev) = &*base.get_or_insert_with(|| (grading.clone(), exposure.ev100));
@@ -1810,6 +1815,17 @@ fn day_grade(
         section.gain = 0.18_f32.powf((1.0 - contrast) / contrast);
     }
     *grading = new;
+    // The glow is the low sun's: by day it lay over the whole picture as a veil, and the dark
+    // between the leaves was grey (`DAY_BLOOM`)
+    if let Some(mut bloom) = bloom {
+        let low = *glow.get_or_insert(bloom.intensity);
+        bloom.intensity = mix(low, env_or("DAY_BLOOM", 0.045));
+    }
+    // (so are the shafts between the trees: by day the air they need was a brown veil)
+    for mut air in &mut air {
+        let low = *shafts.get_or_insert(air.density_factor);
+        air.density_factor = mix(low, low * env_or("DAY_SHAFTS", 0.1));
+    }
 }
 
 fn bake_when_loaded(
