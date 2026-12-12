@@ -99,6 +99,9 @@ mod cumulus;
 // Where the island's grown plants stand
 #[path = "meshlet_forest/planting.rs"]
 mod planting;
+// The clouds' shade on the sea, the wind's marks, the foam's pattern.
+#[path = "meshlet_forest/sea.rs"]
+mod sea;
 #[cfg(target_os = "macos")]
 #[path = "meshlet_forest/metalfx.rs"]
 mod metalfx;
@@ -997,7 +1000,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             metalfx::MetalFxPlugin,
             MaterialPlugin::<CloudMaterial>::default(),
-            cumulus::CumulusPlugin,
+            (cumulus::CumulusPlugin, sea::SeaPlugin),
             MaterialPlugin::<tahiti::OceanMaterial>::default(),
             MaterialPlugin::<tahiti::TerrainMaterial>::default(),
             MaterialPlugin::<tahiti::TreeMaterial>::default(),

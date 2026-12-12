@@ -141,12 +141,50 @@ impl Plugin for CumulusPlugin {
 /// follow the sun's way up from a point to that level (`cloud_shade` in `trade_wind_land.wesl`).
 /// Worked out on a worker thread whenever the sun or the sky has changed.
 #[derive(Resource, Default)]
-struct CloudShade {
+pub struct CloudShade {
     sky: Option<Arc<Grown>>,
     task: Option<Task<Vec<u16>>>,
     ready: Option<Vec<u16>>,
+    /// The last one worked out, for the sea ([`CloudShade::over_sea`]): the sun let through.
+    kept: Option<Arc<Vec<f32>>>,
     /// The sky the map is of: cover, base, and the way to the sun.
     of: Option<(f32, f32, Vec3)>,
+}
+
+impl CloudShade {
+    /// The clouds' shade on the sea at `time` (as the shaders count it), to ask for points of the
+    /// map; none before there are clouds.
+    pub fn over_sea(&self, time: f32) -> Option<SeaShade> {
+        let (map, (_, base, sun)) = (self.kept.clone()?, self.of?);
+        Some(SeaShade { map, lift: sun.xz() / sun.y.max(0.08) * base, drift: WIND * time })
+    }
+}
+
+/// See [`CloudShade::over_sea`].
+pub struct SeaShade {
+    map: Arc<Vec<f32>>,
+    lift: Vec2,
+    drift: Vec2,
+}
+
+impl SeaShade {
+    /// How much of the sun gets to the sea at `p` on the map: `cloud_shade` in
+    /// `trade_wind_land.wesl`, at the sea's level.
+    pub fn at(&self, p: Vec2) -> f32 {
+        let q = p + self.lift;
+        let n = SHADE as i32;
+        let read = |layer: usize, at: Vec2| {
+            let at = at * SHADE as f32 - 0.5;
+            let (i, f) = (at.floor().as_ivec2(), at - at.floor());
+            let texel = |x: i32, y: i32| self.map[layer * SHADE * SHADE + y.rem_euclid(n) as usize * SHADE + x.rem_euclid(n) as usize];
+            let row = |y: i32| texel(i.x, y) * (1.0 - f.x) + texel(i.x + 1, y) * f.x;
+            row(i.y) * (1.0 - f.y) + row(i.y + 1) * f.y
+        };
+        let drifting = read(0, (q - self.drift) / TILE);
+        let on_caps = (q - CAP_CENTRE) / CAP_SIDE + 0.5;
+        let standing = if on_caps.cmpgt(Vec2::splat(0.002)).all() && on_caps.cmplt(Vec2::splat(0.998)).all() { read(1, on_caps) } else { 1.0 };
+        drifting.min(standing)
+    }
 }
 
 #[derive(Resource, Default)]
@@ -248,6 +286,7 @@ fn shade(
     if let Some(task) = &mut shade.task {
         let Some(texels) = block_on(future::poll_once(task)) else { return };
         shade.task = None;
+        shade.kept = Some(Arc::new(texels.iter().step_by(2).map(|&h| unhalf(h)).collect()));
         shade.ready = Some(texels);
     }
     let (Some(sky), Some(sun), Ok(handle)) = (shade.sky.clone(), lights.iter().next(), skies.single()) else {
@@ -436,6 +475,11 @@ fn whole(v: u16) -> f32 {
         return 0.0;
     }
     f32::from_bits((v as u32 & 0x8000) << 16 | (exponent + 127 - 15) << 23 | (v as u32 & 0x3ff) << 13)
+}
+
+fn unhalf(h: u16) -> f32 {
+    let exponent = (h >> 10 & 0x1f) as i32;
+    if exponent == 0 { 0.0 } else { (1.0 + (h & 0x3ff) as f32 / 1024.0) * 2f32.powi(exponent - 15) }
 }
 
 fn half(v: f32) -> u16 {
