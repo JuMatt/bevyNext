@@ -5,7 +5,7 @@
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
-    mesh_view_bindings::{view, globals},
+    mesh_view_bindings::{view, globals, lights},
 };
 
 @if(PREPASS_PIPELINE)
@@ -36,6 +36,12 @@ const BOUNCE_LIGHT: f32 = 1.0;
 /// x: 1 for leaves; y: 1 for a rock; z: 1 for what stands on the ground.
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> tree_flags: vec4<f32>;
 
+/// Half the height of a crown beside its radius, and how far into it the sun gets, in radii.
+const CROWN_TALL: f32 = 0.75;
+const CROWN_OPEN: f32 = 0.3;
+/// The leaves' light seen in bulk beside single leaves'.
+const CROWN_LIGHT: f32 = 1.15;
+
 fn hash2(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
@@ -60,6 +66,10 @@ fn fragment(
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
     pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
 
+    // How much of the sun a point inside its own crown sees, past the shadow maps
+    var crown_sun = 1.0;
+    // 1 at the top of a crown, which stands clear of its neighbours, 0 from below its middle
+    var crown_top = 0.0;
 @if(MESHLET_MESH_MATERIAL_PASS) {
     // The crown as one shape, from the distance where single leaves stop resolving: leaves
     // shaded by the normal of a dome around the crown's centre (lit side, shaded side, darker
@@ -78,6 +88,22 @@ fn fragment(
         // pale bark poked through the distant canopy as light specks)
         let depth = saturate(length(rel / vec3<f32>(radius, radius * 0.6, radius)));
         let inner = smoothstep(0.35, 0.95, depth);
+        // Past the shadow maps nothing shaded a crown but its neighbours (the bake): its inside
+        // and its far side were lit as its top, and the forest from the air had half the
+        // contrast of a photograph. The sun reaches a leaf through what is left of the crown
+        // towards it: the way out of the crown's ellipsoid, thinning exponentially
+        // (a rock or a fern, drawn by this shader too, has no crown: its radius is zero)
+        if crown.w > 0.0 {
+            crown_top = smoothstep(-0.1, 0.6, rel.y / (radius * CROWN_TALL));
+            let to_sun = lights.directional_lights[0].direction_to_light;
+            let size = vec3<f32>(radius, radius * CROWN_TALL, radius);
+            let inside = rel / size;
+            let along = to_sun / size;
+            let a = dot(along, along);
+            let b = dot(inside, along);
+            let way = max((sqrt(max(b * b - a * (dot(inside, inside) - 1.0), 0.0)) - b) / a, 0.0);
+            crown_sun = mix(1.0, 0.04 + 0.96 * exp(-way / (radius * CROWN_OPEN)), smoothstep(120.0, 280.0, distance));
+        }
         if leaf {
             // (flattened: tropical crowns are broader than tall)
             let dome = normalize(vec3<f32>(rel.x, rel.y * 1.6 + radius * 0.35, rel.z));
@@ -87,12 +113,16 @@ fn fragment(
             // outer shell. (Only the diffuse light was dimmed: shaded leaves kept the whole
             // sky's glint and the crowns' shade was blue-grey, where a photograph's is green)
             pbr_input.specular_occlusion *= mix(0.1, 0.5, inner);
+            // Seen in bulk leaves are matte: the dome's normals, all alike, gathered their
+            // glints into a grey film over the whole crown
+            pbr_input.material.reflectance *= 1.0 - 0.8 * far;
+            pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.9, far);
             // Per tree: brightness and a shift between yellow- and blue-green
             let h = hash2(floor(o.xz * 0.37) + 0.5);
             let tone = mix(vec3<f32>(0.86, 0.9, 0.95), vec3<f32>(1.12, 1.08, 0.9), h);
             // (the dome's normals face the sky more than single leaves do: about 20 % more
             // light, measured, mostly taken back so the canopy only gains structure)
-            pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), tone * 0.74, far), pbr_input.material.base_color.a);
+            pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), tone * CROWN_LIGHT, far), pbr_input.material.base_color.a);
         } else {
             let in_crown = 1.0 - smoothstep(0.9, 1.2, depth);
             let shade = mix(1.0, 0.35, in_crown * far);
@@ -115,7 +145,8 @@ fn fragment(
     // the bake's share takes over, so the forest has the same shade near and far, and the near
     // maps add only the detail
     let crown_shade = saturate(bounce_sample.a / max(baked.b, 0.02));
-    let self_shade = mix(1.0, crown_shade, smoothstep(30.0, 140.0, length(vertex_output.world_position.xz - view.world_position.xz)));
+    // (the crowns' tops stand in the sun: their neighbours shade what is below)
+    let self_shade = mix(1.0, mix(crown_shade, 1.0, crown_top), smoothstep(30.0, 140.0, length(vertex_output.world_position.xz - view.world_position.xz)));
     let sun_seen = smoothstep(0.15, 0.85, baked.b) * self_shade;
     // Crowns stand 20 to 30 m above the ground the bake measured: they see more of the sky
     // (things on the ground see what the ground sees: `tree_flags.z`)
@@ -127,7 +158,7 @@ fn fragment(
     // And on the sun itself, as a shadow map would: through the albedo it dimmed only the
     // leaves' diffuse light, while their glint (specular, bright facing a low sun) stayed, and
     // past the near shadow maps the forest sparkled gold where it should be in shade
-    pbr_input.directional_shadow_factor *= select(sun_seen, 1.0, outside);
+    pbr_input.directional_shadow_factor *= select(sun_seen, 1.0, outside) * crown_sun;
 
 @if(MESHLET_MESH_MATERIAL_PASS) {
     // Where a plant or a rock meets the ground little light gets in: its foot is darker, and

@@ -65,7 +65,10 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let shaded = vertex.color.rgb * UNDER_LIGHT;
     var colour = mix(floor, shaded, under_canopy);
     colour = mix(colour, vertex.color.rgb, smoothstep(fade.x, fade.y, distance));
-    out.color = vec4<f32>(select(vertex.color.rgb, colour, canopy > 0.0), vertex.color.a);
+    // (as the canopy rises, not wherever it is above nothing: the fine patch's border lies 3 cm
+    // over the ground, and was shaded as the forest's, a dark band on beaches and through the
+    // water that followed the bird)
+    out.color = vec4<f32>(mix(vertex.color.rgb, colour, smoothstep(0.3, 2.5, canopy)), vertex.color.a);
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_in.instance_index;
     return out;

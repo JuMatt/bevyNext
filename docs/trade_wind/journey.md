@@ -397,8 +397,13 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   (each model's coarse voxel levels taken sooner, or fewer, larger leaves in the models), the
   shadow views' casters cut to the near trees, and the base's 12 ms found.
 
+**The yardstick for midday** (the user, 12 December): `../targets/target_midday_ridge.jpg`, a
+photograph of the chapter 3 view. After any change to midday's light, forest, water, clouds or
+grade, take the same view (`GAME=1 JOURNEY=3,5 JOURNEY_VIEW=ridge`), compare them region by region
+and say why ours is not as good: tuning, a missing feature, or something a trick can fake.
+
 What remains, most important first (as of 10 December 2026, evening, when the user paused the
-work; nothing here has been played by hand, and the user judges the look against photographs:
+work; items 1 to 3 brought up to date on 12 December; nothing here has been played by hand, and the user judges the look against photographs:
 "it has to look as a photo, from afar as from up close"; build it good up close first, and
 carry that out to the distance):
 
@@ -439,32 +444,32 @@ carry that out to the distance):
    showed through the gaps), and leaves inside a crown no longer mirror the open sky (the
    crowns' shade was blue-grey). Free flight at midday no longer begins with a black island:
    midday's lighting is baked while the title is up (`SunBake::ahead`).
-2. **The forest near to far, pristine** (the user: "use the voxel tech we developed for far
-   away, make sure it's all pristine transition from up close to far away"). The island now
-   draws trees' models within `HLOD_FROM` (450 m), one voxel canopy per 64 m cell from there
-   to `TREE_RADIUS` (2.2 km), the terrain's canopy beyond. Still to do:
-   - the line where trees hand over to canopies (darker models, lighter lumps; match colour and
-     height, and break the line: hand over cell by cell at a distance jittered per cell);
-   - the canopies' lumps stand in rows (the planting grid): jitter the crowns' centres, vary
-     their radii, mix two voxel sizes;
-   - "green bulbs fading into trees" as the bird nears the canopy: the terrain's lower canopy
-     (`UNDER`, `UNDER_CANOPY_FADE` 60 to 150 m in `trade_wind_terrain.wesl`) sinking under the
-     real trees; hide it behind the trees or sink it where no crown shows it;
-   - the canopies cast no shadow and take no wind; the far canopy's colours and crown pattern
-     should come from the tree kit itself (one source of truth for near and far).
-3. **The tree kit: five species, three variants each** (the user's figure, "for a start").
-   Now: four canopy models (Poly Haven's island trees 01 to 03, its jacaranda standing for
-   the valleys' feathery Albizia "falcata") and its small tree as the understory, plus the
-   procedural coconut palms (`docs/trade_wind/island_tree.py` converts Poly Haven trees). To
-   reach 5 x 3: three variants of each (in Blender: lattice or bend deformations, crown
-   pruning, different heights, so each reads as its own tree, not a rescale), and the
-   species that make a Tahitian forest read as one, in no CC0 library searched (Poly Haven,
-   ambientCG): tree ferns first, then bananas, pandanus, banyans, mape (Tahitian chestnut)
-   with buttress roots, breadfruit, purau. Built in Blender (`blender --python`, as
-   `props_kit.py` runs), with photographed bark and leaf maps (`leaf_atlas.py`,
-   `photo_leaf_atlas.py`). Keep each model's triangle count down (item 1). Then the planting:
-   species by habitat (palms and purau on the coast, mape and banyans in the valleys, tree
-   ferns and the cloud forest up high, bananas in wet gullies).
+2. **The forest near to far: one forest now (12 December), to be judged by the user.**
+   Every tree to `TREE_RADIUS` (2.2 km) is the tree itself, its own coarse levels being voxels of
+   its own leaves; the terrain's canopy past that, regraded to the trees' colour
+   (`FOREST_GRADE`). The voxel canopies (HLOD) are off (`HLOD_FROM=450` brings them back): they
+   drew a hard line at 450 m, leafy crowns on one side and smooth dark lumps in rows on the
+   other, and real trees cost 1 ms more. Past 700 m only their leaves are drawn (`LEAVES_ONLY`;
+   the bark comes and goes, the leaves stay). Past the shadow maps a crown shades itself (the
+   sun's way through its ellipsoid, `crown_sun` in `trade_wind_tree.wesl`), its top clear of its
+   neighbours' shade; leaves seen in bulk are matte (their gathered glints were a grey film).
+   Still to do: the hand-over at 2.2 km still shows on a low sun or from high up (the terrain's
+   canopy is smoother than trees); no wind on the far canopy.
+3. **The tree kit: five species, three variants each: made (12 December).**
+   `docs/trade_wind/tree_kit.py` makes `assets/trade_wind/kit` (15 trees, not in git) from the
+   converted Poly Haven trees in a minute: 8 triangles a leaf for 24 to 64, leaves half as large
+   again (a crown covers 55 to 79 % of its ground from above, where 33 to 57), twigs of two or
+   three rings, B and C mirrored, twisted, leaning, pruned; leaf atlases graded to a real leaf's
+   reflectance. A species' variants share their materials. The three trees added on 10 December
+   had been drawn with the wrong leaf maps (a plain photograph on black where the bake wants 8
+   bands): most of their leaves were black, and mirrored the sky: the grey-blue crowns.
+   The game bakes a new kit on its first run (35 s); delete the kit's files in
+   `assets/trade_wind/cache` after changing its geometry.
+   Still to do: the species that make a Tahitian forest read as one, which no CC0 library
+   searched has: tree ferns first, then bananas, pandanus, banyans, mape with buttress roots,
+   breadfruit, purau (build them as the palms are, `tahiti::palm_meshes`, or in Blender); then
+   species by habitat (palms and purau on the coast, mape and banyans in the valleys, tree ferns
+   up high, bananas in wet gullies).
 4. **A jungle to walk through, up close**: layers under the canopy (understory shrubs,
    ferns, monstera and broadleaf plants, vines and lianas, fallen trunks, mossy rocks, root
    clusters: Poly Haven has `shrub_01` to `04`, `fern_02`, `anthurium`, `calathea`,

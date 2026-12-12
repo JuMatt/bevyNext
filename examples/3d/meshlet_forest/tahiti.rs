@@ -3949,8 +3949,7 @@ pub struct Forest {
     pub kinds: Vec<TreeKind>,
     /// Each kind's bark and leaf materials with the bake, made once the bake exists.
     baked: Vec<(Handle<TreeMaterial>, Handle<TreeMaterial>)>,
-    /// Entities of each cell, and the distance band it was planted for.
-    cells: HashMap<(i32, i32), (Vec<Entity>, u8)>,
+    cells: HashMap<(i32, i32), CellTrees>,
     /// Cells being planted on background threads, and the band each is planted for: its trees,
     /// or (in [`PROXY_BAND`]) its voxel canopy.
     pending: HashMap<(i32, i32), (u8, Task<Planted>)>,
@@ -3958,6 +3957,18 @@ pub struct Forest {
     shared: Arc<Vec<TreeKind>>,
     /// The voxel canopies' material: their vertex colours lit through the island's bake.
     proxy_material: Option<Handle<TreeMaterial>>,
+}
+
+/// A cell as it stands.
+struct CellTrees {
+    /// The band it was planted for ([`band_for`]).
+    band: u8,
+    /// Its trees' leaves by kind, or its voxel canopy.
+    entities: Vec<Entity>,
+    /// Their bark, where it is drawn ([`LEAVES_ONLY`]).
+    bark: Vec<Entity>,
+    /// Where its trees stand, by kind.
+    trees: Vec<(usize, bevy::pbr::experimental::meshlet::MeshletCell)>,
 }
 
 /// A cell planted: its trees by kind, or its voxel canopy.
@@ -3975,12 +3986,16 @@ impl Forest {
 
 /// From this far (metres to a cell's nearest point) a cell of trees is drawn as one voxel
 /// canopy (the HLOD of the bench: surface nets over the crowns of the very trees the cell
-/// would plant, `forest_patch_proxy`), not as its trees: past it a tree is a few dozen pixels,
-/// and every tree sent to the GPU one by one was most of a low view's cost over the forest.
-/// (`HLOD_FROM`)
+/// would plant, `forest_patch_proxy`), not as its trees. (`HLOD_FROM`)
+///
+/// Past the last tree by default, so never: a tree's own coarse levels are voxels of its own
+/// leaves, a few dozen triangles at a kilometre, and with the canopy planted as a forest's and
+/// not four times as dense, trees all the way to [`tree_radius`] cost 1 ms more than canopies
+/// from 450 m on. The canopies drew a hard line there, leafy crowns on one side and smooth dark
+/// lumps in rows on the other.
 fn hlod_from() -> f32 {
     static FROM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *FROM.get_or_init(|| super::env_or("HLOD_FROM", 450.0))
+    *FROM.get_or_init(|| super::env_or("HLOD_FROM", f32::INFINITY))
 }
 
 /// The band of cells drawn as voxel canopies.
@@ -4001,7 +4016,7 @@ fn plant_proxy(dem: &Dem, kinds: &[TreeKind], key: (i32, i32)) -> Option<Mesh> {
     let mut trees: Vec<(Transform, usize)> = Vec::new();
     for dj in -1..=1 {
         for di in -1..=1 {
-            for (kind, transforms) in plant_cell(dem, kinds, (key.0 + di, key.1 + dj), 0).into_iter().enumerate() {
+            for (kind, transforms) in plant_cell(dem, kinds, (key.0 + di, key.1 + dj)).into_iter().enumerate() {
                 trees.extend(transforms.into_iter().map(|t| (t, kind)));
             }
         }
@@ -4080,19 +4095,18 @@ fn dry_foot(dem: &Dem, x: f32, z: f32, above: f32) -> bool {
 
 /// The trees of one cell, by kind: positions from a jittered grid, kept by forest cover (for
 /// broadleaf trees) or by [`palm_density`].
-/// Distance bands of tree cells: full forest near, then fewer and broader trees, each still
-/// filling the canopy, where a tree covers only a few pixels (far cells cost a quarter of the
-/// instances). Edges in metres.
-const THIN_BANDS: [f32; 3] = [800.0, 2000.0, 4000.0];
+/// From this far (metres to a cell's nearest point) a cell draws its trees' leaves alone: their
+/// trunks and twigs are a pixel wide and inside the crowns, and were half of the forest's
+/// entities, 80,000 of them, whose upkeep made every few frames late. (Only the bark comes and
+/// goes: the leaves stay as they are, so nothing is seen to change there.)
+const LEAVES_ONLY: f32 = 700.0;
 
+/// What a cell of trees this far off is planted as: 0 its trees, [`PROXY_BAND`] one voxel canopy.
 fn band_for(distance: f32) -> u8 {
-    if distance > hlod_from() {
-        return PROXY_BAND;
-    }
-    THIN_BANDS.iter().filter(|&&edge| distance > edge).count() as u8
+    if distance > hlod_from() { PROXY_BAND } else { 0 }
 }
 
-fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<Vec<Transform>> {
+fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32)) -> Vec<Vec<Transform>> {
     let broadleaf: Vec<usize> = (0..kinds.len()).filter(|&k| !kinds[k].palm).collect();
     let palms: Vec<usize> = (0..kinds.len()).filter(|&k| kinds[k].palm).collect();
     let saplings: Vec<usize> = broadleaf.iter().copied().filter(|&k| kinds[k].weight < 1.0).collect();
@@ -4136,8 +4150,8 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
             // How tall trees grow here (lower up the mountain, dwarf in the cloud forest)
             let stature = dem.stature(x, z);
             // Above the tree line, scrub: the understory's saplings, kept low, in clumps, only
-            // near (band 0)
-            let scrub = if band == 0 && cover < 0.05 && dem.model(x, z) > 900.0 { dem.summit(x, z) } else { 0.0 };
+            // near by
+            let scrub = if cover < 0.05 && dem.model(x, z) > 900.0 { dem.summit(x, z) } else { 0.0 };
             let palm = h(3) < palm_density(dem, x, z) && !palms.is_empty();
             let (kind, chance) = if crowns {
                 // Closed forest: every point with real cover gets a tree (where no palm would
@@ -4165,14 +4179,7 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
             if !dry_foot(dem, x, z, 0.8) {
                 continue;
             }
-            // Far bands: keep one point in 2, 5, then 12, saplings dropped, the rest broader so
-            // their crowns still close the canopy
-            let keep = [1.0, 0.5, 0.2, 0.08][band as usize];
             let sapling = !kinds[kind].palm && kinds[kind].weight < 1.0;
-            if band > 0 && (h(9) >= keep || sapling) {
-                continue;
-            }
-            let grow = [1.0, 1.25, 1.65, 2.4][band as usize];
             let (lo, hi) = kinds[kind].scale;
             // (up the mountain the same trees, smaller: the saplings less, they are small
             // already; above the tree line the saplings as knee- to head-high scrub)
@@ -4185,9 +4192,9 @@ fn plant_cell(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), band: u8) -> Vec<V
             } else {
                 stature.max(0.18)
             };
-            let scale = (lo + (hi - lo) * h(6)) * grow * stunted;
+            let scale = (lo + (hi - lo) * h(6)) * stunted;
             let (wlo, whi) = kinds[kind].widen;
-            let wide = scale * (wlo + (whi - wlo) * h(8)) * [1.0, 1.1, 1.3, 1.5][band as usize];
+            let wide = scale * (wlo + (whi - wlo) * h(8));
             out[kind].push(
                 Transform::from_xyz(x, dem.ground(x, z) - 0.3, z)
                     .with_rotation(Quat::from_rotation_y(if kinds[kind].palm && near_shore {
@@ -4240,10 +4247,16 @@ pub fn stream_trees(
                 },
             })
         };
+        // (variants of one species share theirs)
+        let mut made: HashMap<AssetId<StandardMaterial>, (Handle<TreeMaterial>, Handle<TreeMaterial>)> = HashMap::default();
         let baked = forest
             .kinds
             .iter()
-            .map(|k| (make(&k.bark_material, k.crown, false), make(&k.leaf_material, k.crown, true)))
+            .map(|k| {
+                made.entry(k.leaf_material.id())
+                    .or_insert_with(|| (make(&k.bark_material, k.crown, false), make(&k.leaf_material, k.crown, true)))
+                    .clone()
+            })
             .collect();
         forest.baked = baked;
         // (the voxel canopies: vertex colours, the bake's light and shade)
@@ -4281,14 +4294,39 @@ pub fn stream_trees(
     };
     // Cells left behind go at once; a cell in the wrong band stays until its replacement
     // is planted (taken away first, it left a hole in the forest for as long as that took)
-    forest.cells.retain(|key, (entities, _)| {
-        if distance(*key) <= tree_radius() + TREE_CELL {
-            return true;
+    let forest = &mut *forest;
+    let (kinds, baked) = (&forest.kinds, &forest.baked);
+    forest.cells.retain(|key, cell| {
+        let d = distance(*key);
+        if d > tree_radius() + TREE_CELL {
+            for &entity in cell.entities.iter().chain(&cell.bark) {
+                commands.entity(entity).despawn();
+            }
+            return false;
         }
-        for &entity in entities.iter() {
-            commands.entity(entity).despawn();
+        // The bark comes and goes with distance (with 60 m of hysteresis)
+        if cell.bark.is_empty() && d < LEAVES_ONLY {
+            cell.bark = cell
+                .trees
+                .iter()
+                .map(|(kind, trees)| {
+                    commands
+                        .spawn((
+                            ChildOf(origin.root),
+                            MeshletMesh3d(kinds[*kind].bark.clone()),
+                            MeshMaterial3d(baked[*kind].0.clone()),
+                            MeshletWindSway(super::TREE_SWAY),
+                            trees.clone(),
+                        ))
+                        .id()
+                })
+                .collect();
+        } else if d > LEAVES_ONLY + 60.0 {
+            for entity in cell.bark.drain(..) {
+                commands.entity(entity).despawn();
+            }
         }
-        false
+        true
     });
     forest.pending.retain(|key, (band, _)| {
         let d = distance(*key);
@@ -4303,8 +4341,8 @@ pub fn stream_trees(
     }
     for (key, band, planted) in finished {
         forest.pending.remove(&key);
-        if let Some((old, _)) = forest.cells.remove(&key) {
-            for entity in old {
+        if let Some(old) = forest.cells.remove(&key) {
+            for entity in old.entities.into_iter().chain(old.bark) {
                 commands.entity(entity).despawn();
             }
         }
@@ -4320,10 +4358,12 @@ pub fn stream_trees(
                             .id(),
                     );
                 }
-                forest.cells.insert(key, (entities, band));
+                forest.cells.insert(key, CellTrees { band, entities, bark: Vec::new(), trees: Vec::new() });
                 continue;
             }
         };
+        // (the bark follows next frame, if the cell is near)
+        let mut trees = Vec::new();
         for (kind, transforms) in planted.into_iter().enumerate() {
             if transforms.is_empty() {
                 continue;
@@ -4334,27 +4374,17 @@ pub fn stream_trees(
                 commands
                     .spawn((
                         ChildOf(origin.root),
-                        MeshletMesh3d(k.bark.clone()),
-                        MeshMaterial3d(forest.baked[kind].0.clone()),
-                        MeshletWindSway(super::TREE_SWAY),
-                        cell.clone(),
-                    ))
-                    .id(),
-            );
-            entities.push(
-                commands
-                    .spawn((
-                        ChildOf(origin.root),
                         MeshletMesh3d(k.leaves.clone()),
                         MeshMaterial3d(forest.baked[kind].1.clone()),
                         MeshletWindSway(super::TREE_SWAY * if k.palm { 3.0 } else { 1.0 }),
                         MeshletTwoSided,
-                        cell,
+                        cell.clone(),
                     ))
                     .id(),
             );
+            trees.push((kind, cell));
         }
-        forest.cells.insert(key, (entities, band));
+        forest.cells.insert(key, CellTrees { band, entities, bark: Vec::new(), trees });
     }
     // Cells to plant: missing ones, and those in the wrong band; the nearest first
     let room = PLANTING_AT_ONCE.saturating_sub(forest.pending.len());
@@ -4365,7 +4395,7 @@ pub fn stream_trees(
         .flat_map(|di| (-reach..=reach).map(move |dj| (centre.0 + di, centre.1 + dj)))
         .filter(|key| !forest.pending.contains_key(key))
         .map(|key| (key, distance(key)))
-        .filter(|(key, d)| *d <= tree_radius() && forest.cells.get(key).is_none_or(|(_, band)| !settled(*d, *band)))
+        .filter(|(key, d)| *d <= tree_radius() && forest.cells.get(key).is_none_or(|cell| !settled(*d, cell.band)))
         .collect();
     if wanted.len() > room {
         wanted.select_nth_unstable_by(room, |a, b| a.1.total_cmp(&b.1));
@@ -4383,7 +4413,7 @@ pub fn stream_trees(
                     if band == PROXY_BAND {
                         Planted::Proxy(plant_proxy(&dem, &kinds, key))
                     } else {
-                        Planted::Trees(plant_cell(&dem, &kinds, key, band))
+                        Planted::Trees(plant_cell(&dem, &kinds, key))
                     }
                 }),
             ),

@@ -307,13 +307,20 @@ impl Config {
                 .map(|v| format!("{folder}/{stem}_{v}.glb"))
                 .join(",")
         };
-        // The island's canopy: broad tropical trees (Poly Haven's CC0 island trees and its
-        // jacaranda, whose fern-like leaves stand for the rain tree and the acacias of the
-        // valleys, converted by `docs/trade_wind/island_tree.py`) instead of the valley's oaks
+        // The island's trees: the kit `docs/trade_wind/tree_kit.py` makes from Poly Haven's CC0
+        // island trees and jacaranda (whose fern-like leaves stand for the valleys' rain trees
+        // and acacias), three variants of each; its small tree is the understory
+        let kit = |species: &[&str]| {
+            species
+                .iter()
+                .flat_map(|name| ["A", "B", "C"].map(|variant| format!("trade_wind/kit/{name}_{variant}.glb")))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
         let mut tree_paths = list(
             "TREE",
             if island {
-                format!("{folder}/Tree_Island_01.glb,{folder}/Tree_Island_02.glb,{folder}/Tree_Island_03.glb,{folder}/Tree_Jacaranda.glb")
+                kit(&["Tree_Island_01", "Tree_Island_02", "Tree_Island_03", "Tree_Jacaranda"])
             } else {
                 variants(if valley { "Tree_English_Oak_Forest_01" } else { "Tree_Japanese_Medlar_01" })
             },
@@ -322,9 +329,8 @@ impl Config {
         tree_paths.extend(list(
             "SHRUB",
             if island {
-                // (the understory of a tropical forest, not European saplings: Poly Haven's
-                // small tree, planted 7 to 13 m tall under the canopy)
-                format!("{folder}/Tree_Small_02.glb")
+                // (the understory of a tropical forest, planted 7 to 13 m tall under the canopy)
+                kit(&["Tree_Small_02"])
             } else if valley {
                 [
                     variants("Tree_European_Beech_Saplings_01"),
@@ -2250,9 +2256,26 @@ struct SpeciesTextures {
     leaf: [Handle<Image>; 3],
 }
 
+/// The species of a tree of the island's kit, from its asset path: the file's name without its
+/// variant's letter (`docs/trade_wind/tree_kit.py`).
+fn kit_species(path: &str) -> Option<&str> {
+    let file = path.strip_prefix("trade_wind/kit/")?.strip_suffix(".glb")?;
+    Some(file.rsplit_once('_')?.0)
+}
+
 /// The PBR maps of a tree species, by the words in its asset path: CC0 bark scans from Poly
 /// Haven and leaf atlases from `docs/trade_wind/leaf_atlas.py`, in `trade_wind/pbr/textures`.
 fn species_textures(species: &str, images: &mut Assets<Image>) -> Option<SpeciesTextures> {
+    // The island's kit: the leaf atlases `tree_kit.py` makes, the bark of the source trees
+    if let Some(name) = kit_species(species) {
+        let mut load = |path: String, srgb: bool| images.add(texture_with_mips(&path, srgb));
+        return Some(SpeciesTextures {
+            bark: [("diff", true), ("nor_gl", false), ("arm", false)]
+                .map(|(map, srgb)| load(format!("trade_wind/pbr/textures/{name}_bark_{map}_1k.png"), srgb)),
+            leaf: [("albedo", true), ("normal", false), ("arm", false)]
+                .map(|(map, srgb)| load(format!("trade_wind/kit/textures/{name}_leaf_{map}.png"), srgb)),
+        });
+    }
     let (bark, leaf) = [
         ("oak", "jolcham_oak_bark_01", "oak_leaf"),
         ("beech", "japanese_sycamore", "beech_leaf"),
@@ -2390,11 +2413,41 @@ fn plant_forest(
         })
         .collect();
     // Bark and leaf materials per variant, tinted by species and a little per variant
+    let mut kit_materials: HashMap<String, (Handle<StandardMaterial>, Handle<StandardMaterial>)> = HashMap::default();
     let variant_materials: Vec<(Handle<StandardMaterial>, Handle<StandardMaterial>)> = config
         .tree_paths
         .iter()
         .enumerate()
         .map(|(index, path)| {
+            // The island's kit: one pair of materials for a species' variants (each material is
+            // a full-screen pass of the meshlets'), its leaves' green already in their atlas
+            if let Some(name) = kit_species(path) {
+                if let Some(pair) = kit_materials.get(name) {
+                    return pair.clone();
+                }
+                let set = species_textures(path, images).expect("the kit's textures");
+                let bark = materials.add(StandardMaterial {
+                    base_color_texture: Some(set.bark[0].clone()),
+                    normal_map_texture: Some(set.bark[1].clone()),
+                    metallic_roughness_texture: Some(set.bark[2].clone()),
+                    occlusion_texture: Some(set.bark[2].clone()),
+                    perceptual_roughness: 1.0,
+                    metallic: 1.0,
+                    ..default()
+                });
+                let leaf = materials.add(StandardMaterial {
+                    base_color_texture: Some(set.leaf[0].clone()),
+                    normal_map_texture: Some(set.leaf[1].clone()),
+                    metallic_roughness_texture: Some(set.leaf[2].clone()),
+                    perceptual_roughness: 1.0,
+                    metallic: 1.0,
+                    reflectance: 0.25,
+                    diffuse_transmission: if config.look { 0.2 } else { 0.0 },
+                    ..default()
+                });
+                kit_materials.insert(name.to_string(), (bark.clone(), leaf.clone()));
+                return (bark, leaf);
+            }
             let species = path.to_lowercase();
             let (leaf, bark) = if species.contains("oak") {
                 ((0.15, 0.31, 0.06), (0.20, 0.17, 0.13))
@@ -2486,11 +2539,32 @@ fn plant_forest(
                 },
                 // (the island trees are broad already)
                 widen: if index < config.canopy_variants { (1.0, 1.3) } else { (1.2, 1.5) },
-                // Mostly canopy trees, saplings as the understory between them
-                weight: if index < config.canopy_variants { 3.0 } else { 0.35 },
+                // (below 1: the understory)
+                weight: if index < config.canopy_variants {
+                    match config.tree_paths.get(index).and_then(|path| kit_species(path)) {
+                        Some("Tree_Island_01") => 1.7,
+                        Some("Tree_Island_02") => 1.4,
+                        Some("Tree_Island_03") => 1.3,
+                        _ => 1.0,
+                    }
+                } else {
+                    0.35
+                },
                 palm: false,
             })
             .collect();
+        // A species' variants share their materials, and so one crown to shade by: their mean
+        let species: Vec<Option<&str>> = config.tree_paths.iter().map(|path| kit_species(path)).collect();
+        let mut shared = kinds.iter().map(|kind| kind.crown).collect::<Vec<_>>();
+        for (index, name) in species.iter().enumerate().take(kinds.len()) {
+            if name.is_some() {
+                let same: Vec<Vec4> = (0..kinds.len()).filter(|&k| species[k] == *name).map(|k| kinds[k].crown).collect();
+                shared[index] = same.iter().sum::<Vec4>() / same.len() as f32;
+            }
+        }
+        for (kind, crown) in kinds.iter_mut().zip(shared) {
+            kind.crown = crown;
+        }
         // (a photographed coconut trunk: Poly Haven's CC0 `palm_tree_bark`)
         let mut bark = |map: &str, srgb: bool| images.add(texture_with_mips(&format!("trade_wind/pbr/textures/palm_tree_bark_{map}_1k.png"), srgb));
         let bark_arm = bark("arm", false);

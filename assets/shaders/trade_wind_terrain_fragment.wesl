@@ -587,6 +587,11 @@ fn swash(pm: vec2<f32>, time: f32) -> vec4<f32> {
     return vec4<f32>(edge, bore, phase, reach);
 }
 
+/// From the vertices' forest green to the trees' own as they are drawn (measured side by side at
+/// the same distance, `TREE_RADIUS=400` against 2200): it was an emerald no forest has, its
+/// green four times its red where the trees', and a photograph's, is less than twice.
+const FOREST_GRADE: vec3<f32> = vec3<f32>(1.15, 0.62, 0.95);
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -656,7 +661,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // real trees where they end (measured on a render across the hand-over): as dark on
         // average, a little less blue, and as speckled, so the eye finds no edge
         let shade = mix(1.0, 0.12 + 1.0 * height, present);
-        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), vec3<f32>(0.74, 0.8, 0.66), present), 1.0);
+        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), FOREST_GRADE, present), 1.0);
         // Species: each crown its own green, from dark glossy to pale lime, in larger patches
         // too, and here and there a pale, silvery crown (as the photographs show: flowering
         // or Cecropia-like trees)
