@@ -33,7 +33,33 @@ pub const MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR: u8 = 4;
 
 const CENTIMETERS_PER_METER: f32 = 100.0;
 
+/// What a mesh is, where that changes how its coarser levels of detail are best made
+/// ([`MeshletMesh::from_mesh_with`]).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct MeshletBuildSettings {
+    /// Both faces of its triangles are drawn ([`MeshletTwoSided`](super::MeshletTwoSided)), as
+    /// leaves are: a voxel level then needs one proxy triangle for what lies in a voxel, not one
+    /// for each way its triangles face, and reaches the same size with half the triangles.
+    pub two_sided: bool,
+    /// Its separate pieces may go once they are smaller than a level's error, as the twigs
+    /// inside a crown, instead of being kept at every distance as voxel proxies of their area.
+    /// For what is mostly hidden by something else.
+    pub drop_small_pieces: bool,
+}
+
 impl MeshletMesh {
+    /// [`Self::from_mesh_with`], with the default settings.
+    pub fn from_mesh(
+        mesh: &Mesh,
+        vertex_position_quantization_factor: u8,
+    ) -> Result<Self, MeshToMeshletMeshConversionError> {
+        Self::from_mesh_with(
+            mesh,
+            vertex_position_quantization_factor,
+            MeshletBuildSettings::default(),
+        )
+    }
+
     /// Process a [`Mesh`] to generate a [`MeshletMesh`].
     ///
     /// This process is very slow, and should be done ahead of time, and not at runtime.
@@ -61,9 +87,10 @@ impl MeshletMesh {
     ///   * Ensure that their [`bevy_transform::components::Transform::translation`]s are a multiple of 1/2^x centimeters (note that translations are in meters)
     ///   * Ensure that their [`bevy_transform::components::Transform::scale`]s are the same
     ///   * Ensure that their [`bevy_transform::components::Transform::rotation`]s are a multiple of 90 degrees
-    pub fn from_mesh(
+    pub fn from_mesh_with(
         mesh: &Mesh,
         vertex_position_quantization_factor: u8,
+        settings: MeshletBuildSettings,
     ) -> Result<Self, MeshToMeshletMeshConversionError> {
         let s = debug_span!("build meshlet mesh");
         let _e = s.enter();
@@ -164,7 +191,7 @@ impl MeshletMesh {
                     .iter()
                     .any(|&id| is_voxel_meshlet[id as usize])
                 {
-                    let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
+                    let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer, settings);
                     return use_voxels(group, voxels);
                 }
 
@@ -174,7 +201,7 @@ impl MeshletMesh {
                 // Voxels suit geometry that is loose (leaves) or thin (twigs and branches
                 // narrower than a voxel). A continuous surface wider than its voxels must stay
                 // triangles, or it would open up into holes.
-                let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer);
+                let voxels = voxelize_meshlet_group(&group, &meshlets, &vertex_buffer, settings);
                 let loose = group_is_loose(&group, &meshlets, &position_only_vertex_remap);
                 // Loose geometry has no better form than voxels, whatever their error. Thin
                 // geometry does, so its voxels must respect the level's error budget.
@@ -190,6 +217,7 @@ impl MeshletMesh {
                     vertex_normals,
                     vertex_stride,
                     &vertex_locks,
+                    settings.drop_small_pieces,
                 ) else {
                     // Couldn't simplify the group enough
                     if voxels_fit {
@@ -210,9 +238,9 @@ impl MeshletMesh {
                     / group.meshlets.len() as f32
                     * triangles_area(&simplified_group_indices, &vertex_buffer)
                     / voxels.source_area.max(f32::MIN_POSITIVE);
-                if voxels_fit
-                    && (voxels.error < group_error || area_kept < LOOSE_GROUP_MIN_AREA_KEPT)
-                {
+                // (the area of small pieces may go)
+                let thinned = !settings.drop_small_pieces && area_kept < LOOSE_GROUP_MIN_AREA_KEPT;
+                if voxels_fit && (voxels.error < group_error || thinned) {
                     return use_voxels(group, voxels);
                 }
 
@@ -688,6 +716,7 @@ fn simplify_meshlet_group(
     vertex_normals: &[f32],
     vertex_stride: usize,
     vertex_locks: &[bool],
+    drop_small_pieces: bool,
 ) -> Option<(Vec<u32>, f32)> {
     // Build a new index buffer into the mesh vertex data by combining all meshlet data in the group
     let group_indices = group
@@ -713,13 +742,20 @@ fn simplify_meshlet_group(
         vertex_locks,
         group_indices.len() / 2,
         f32::MAX,
-        SimplifyOptions::Sparse | SimplifyOptions::ErrorAbsolute,
+        SimplifyOptions::Sparse
+            | SimplifyOptions::ErrorAbsolute
+            | if drop_small_pieces {
+                SimplifyOptions::Prune
+            } else {
+                SimplifyOptions::None
+            },
         Some(&mut error),
     );
 
     // Check if we were able to simplify
-    if simplified_group_indices.len() as f32 / group_indices.len() as f32
-        > SIMPLIFICATION_FAILURE_PERCENTAGE
+    if simplified_group_indices.is_empty()
+        || simplified_group_indices.len() as f32 / group_indices.len() as f32
+            > SIMPLIFICATION_FAILURE_PERCENTAGE
     {
         return None;
     }
@@ -737,6 +773,9 @@ const VOXEL_ERROR_PER_SIZE: f32 = 0.5;
 /// The most area a voxel proxy triangle may have, in voxel cross-sections. Above one because
 /// a flat sheet crossing a voxel at an angle is larger than the voxel's face.
 const VOXEL_MAX_PROXY_AREA: f32 = 1.5;
+/// With [`MeshletBuildSettings::drop_small_pieces`], the least area a voxel's side must hold to
+/// be kept, in voxel cross-sections: that of a twig a tenth as thick as the voxel is wide.
+const VOXEL_MIN_PIECE_AREA: f32 = 0.15;
 /// How many times the typical error of one level of detail a group of the next may reach.
 const ERROR_BUDGET_PER_LEVEL: f32 = 4.0;
 /// A group is thin enough for voxels when at least this fraction of its area lies in voxels
@@ -846,6 +885,8 @@ struct VoxelizedGroup {
 ///     hide more than itself,
 ///   * facing the way one of them faces, drawn at random in proportion to area.
 ///
+/// Of a mesh drawn `two_sided` a voxel keeps one proxy for both sides.
+///
 /// Drawing the facing instead of averaging it is what keeps a clump of leaves from thinning
 /// out: an average would point every proxy of a canopy the same way, to vanish when seen
 /// edge-on, while the draws follow the real spread of the leaves. From any direction the
@@ -856,6 +897,7 @@ fn voxelize_meshlet_group(
     group: &TempMeshletGroup,
     meshlets: &Meshlets,
     vertex_buffer: &[u8],
+    settings: MeshletBuildSettings,
 ) -> VoxelizedGroup {
     let vertex = |id: u32| -> [f32; 8] {
         bytemuck::pod_read_unaligned(
@@ -909,7 +951,8 @@ fn voxelize_meshlet_group(
             let (reference_normal, sides) = voxels
                 .entry(cell)
                 .or_insert((normal, [VoxelSide::default(); 2]));
-            let side = &mut sides[usize::from(normal.dot(*reference_normal) < 0.0)];
+            // (drawn from both sides, one proxy stands for both)
+            let side = &mut sides[usize::from(!settings.two_sided && normal.dot(*reference_normal) < 0.0)];
             side.area += area;
             side.position += position * area;
             side.uv += uv * area;
@@ -919,6 +962,20 @@ fn voxelize_meshlet_group(
             if key > side.sample_key {
                 side.sample_key = key;
                 side.sampled_normal = normal;
+            }
+        }
+        // What is far thinner than its voxel goes, if small pieces may: all but the largest
+        if settings.drop_small_pieces {
+            let least = VOXEL_MIN_PIECE_AREA * voxel_size * voxel_size;
+            let largest = voxels
+                .values()
+                .flat_map(|(_, sides)| sides)
+                .map(|side| side.area)
+                .fold(0.0, f32::max);
+            for side in voxels.values_mut().flat_map(|(_, sides)| sides) {
+                if side.area < least && side.area < largest {
+                    side.area = 0.0;
+                }
             }
         }
         let proxy_count = voxels

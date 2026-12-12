@@ -1,4 +1,12 @@
-//! MetalFX spatial upscaling for the bench (`UPSCALE=metalfx`).
+//! MetalFX upscaling for the bench (`UPSCALE=metalfx`): temporal super-resolution (`AA=metalfx`,
+//! the island's default), or spatial after Bevy's temporal anti-aliasing (`AA=taa`).
+//!
+//! The temporal scaler builds the picture at the window's resolution out of many frames rendered
+//! below it, each shifted by another fraction of a pixel (`jitter`): detail finer than the
+//! rendered pixels is seen over a few frames, where enlarging one frame can only blur or sharpen
+//! what it has. It takes the frame's colour, its depth, and where each pixel was last frame, which
+//! Bevy's prepass writes for the meshes it draws and `complete_motion` works out for the rest, the
+//! sea's surface and the sky (`trade_wind_motion.wesl`). It is the anti-aliasing too.
 //!
 //! The 3D camera renders at the bench's resolution (`HEIGHT`, 720p by default) into an
 //! offscreen image; MetalFX's spatial scaler upscales it into a second image at the window's
@@ -12,17 +20,34 @@
 
 use bevy::{
     camera::RenderTarget,
+    core_pipeline::{
+        prepass::{
+            DepthPrepass, MotionVectorPrepass, PreviousViewData, PreviousViewUniformOffset, PreviousViewUniforms,
+            ViewPrepassTextures,
+        },
+        schedule::{Core2d, Core3d, Core3dSystems},
+        tonemapping::tonemapping,
+        Core2dSystems, FullscreenShader,
+    },
+    diagnostic::FrameCount,
+    pbr::RenderSkySystems,
     prelude::*,
+    shader::ShaderRef,
+    sprite_render::{Material2d, Material2dPlugin, MeshMaterial2d},
     render::{
+        camera::{ExtractedCamera, MipBias, TemporalJitter},
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         extract_resource::{ExtractResource, ExtractResourcePlugin},
         render_asset::RenderAssets,
-        render_resource::{TextureFormat, TextureUsages},
+        render_resource::{
+            binding_types::{texture_2d, texture_depth_2d, uniform_buffer},
+            *,
+        },
         renderer::{RenderContext, RenderDevice, ViewQuery},
-        texture::GpuImage,
-        RenderApp,
+        texture::{CachedTexture, GpuImage, TextureCache},
+        view::{ExtractedView, ViewDepthStencilTexture, ViewUniform, ViewUniformOffset, ViewUniforms},
+        Render, RenderApp, RenderStartup, RenderSystems,
     },
-    core_pipeline::{schedule::Core2d, Core2dSystems},
 };
 use objc2::{
     msg_send,
@@ -36,8 +61,152 @@ unsafe extern "C" {}
 
 /// `MTLPixelFormatRGBA16Float`.
 const RGBA16_FLOAT: usize = 115;
+/// `MTLPixelFormatRG16Float` and `MTLPixelFormatDepth32Float`.
+const RG16_FLOAT: usize = 65;
+const DEPTH32_FLOAT: usize = 252;
 /// `MTLFXSpatialScalerColorProcessingModeLinear`.
 const LINEAR: isize = 1;
+
+/// On the 3D camera: temporal super-resolution. It takes the place of any other anti-aliasing.
+#[derive(Component, Clone, ExtractComponent)]
+#[extract_app(RenderApp)]
+#[require(TemporalJitter, MipBias, DepthPrepass, MotionVectorPrepass)]
+pub struct MetalFxTemporal;
+
+/// Frames before the jitter repeats: eight for each rendered pixel's worth of the output's, at
+/// the usual two to one.
+const JITTER_PHASES: u32 = 32;
+
+/// The `i`-th point of the Halton sequence in `base`, 0 to 1.
+fn halton(mut i: u32, base: u32) -> f32 {
+    let (mut f, mut r) = (1.0, 0.0);
+    while i > 0 {
+        f /= base as f32;
+        r += f * (i % base) as f32;
+        i /= base;
+    }
+    r
+}
+
+fn jitter(frame: Res<FrameCount>, mut cameras: Query<&mut TemporalJitter, With<MetalFxTemporal>>) {
+    let i = frame.0 % JITTER_PHASES + 1;
+    for mut jitter in &mut cameras {
+        jitter.offset = Vec2::new(halton(i, 2), halton(i, 3)) - 0.5;
+    }
+}
+
+/// Motion vectors of the whole picture (see `trade_wind_motion.wesl`).
+#[derive(Component)]
+struct CompleteMotion(CachedTexture);
+
+#[derive(Resource)]
+struct MotionPipeline {
+    layout: BindGroupLayoutDescriptor,
+    pipeline_id: CachedRenderPipelineId,
+}
+
+fn init_motion(mut commands: Commands, asset_server: Res<AssetServer>, fullscreen: Res<FullscreenShader>, cache: Res<PipelineCache>) {
+    let layout = BindGroupLayoutDescriptor::new(
+        "trade_wind_motion_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_depth_2d(),
+                texture_depth_2d(),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                uniform_buffer::<ViewUniform>(true),
+                uniform_buffer::<PreviousViewData>(true),
+            ),
+        ),
+    );
+    let pipeline_id = cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some("trade_wind_motion".into()),
+        layout: vec![layout.clone()],
+        vertex: fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState {
+            shader: asset_server.load("shaders/trade_wind_motion.wesl"),
+            targets: vec![Some(ColorTargetState { format: TextureFormat::Rg16Float, blend: None, write_mask: ColorWrites::ALL })],
+            ..default()
+        }),
+        ..default()
+    });
+    commands.insert_resource(MotionPipeline { layout, pipeline_id });
+}
+
+fn prepare_motion(
+    mut commands: Commands,
+    mut textures: ResMut<TextureCache>,
+    device: Res<RenderDevice>,
+    cameras: Query<(Entity, &ExtractedCamera), With<MetalFxTemporal>>,
+) {
+    for (entity, camera) in &cameras {
+        let Some(size) = camera.physical_target_size else { continue };
+        let texture = textures.get(
+            &device,
+            TextureDescriptor {
+                label: Some("trade_wind_motion"),
+                size: Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rg16Float,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        );
+        commands.entity(entity).insert(CompleteMotion(texture));
+    }
+}
+
+fn complete_motion(
+    view: ViewQuery<(
+        &CompleteMotion,
+        &ViewDepthStencilTexture,
+        &ViewPrepassTextures,
+        &ViewUniformOffset,
+        &PreviousViewUniformOffset,
+    ), With<MetalFxTemporal>>,
+    pipeline: Option<Res<MotionPipeline>>,
+    cache: Res<PipelineCache>,
+    views: Res<ViewUniforms>,
+    previous: Res<PreviousViewUniforms>,
+    device: Res<RenderDevice>,
+    mut ctx: RenderContext,
+) {
+    let (motion, depth, prepass, view_offset, previous_offset) = view.into_inner();
+    let Some(pipeline) = pipeline else { return };
+    let (Some(render_pipeline), Some(depth), Some(early), Some(vectors), Some(views), Some(previous)) = (
+        cache.get_render_pipeline(pipeline.pipeline_id),
+        depth.attachment.depth_stencil_views().depth_only_view(),
+        prepass.depth_only_view(),
+        prepass.motion_vectors_view(),
+        views.uniforms.binding(),
+        previous.uniforms.binding(),
+    ) else {
+        return;
+    };
+    let bind_group = device.create_bind_group(
+        "trade_wind_motion",
+        &cache.get_bind_group_layout(&pipeline.layout),
+        &BindGroupEntries::sequential((depth, early, vectors, views, previous)),
+    );
+    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some("trade_wind_motion"),
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: &motion.0.default_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations::default(),
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(render_pipeline);
+    pass.set_bind_group(0, &bind_group, &[view_offset.offset, previous_offset.offset]);
+    pass.draw(0..3, 0..1);
+}
 
 /// The images the scaler reads and writes, with their sizes.
 #[derive(Resource, Clone, ExtractResource)]
@@ -48,6 +217,27 @@ pub struct MetalFxImages {
     pub input_size: UVec2,
     pub output_size: UVec2,
 }
+
+/// Shows the upscaled picture, sharpened at its own resolution (`trade_wind_present.wesl`;
+/// `PRESENT_SHARPEN`, 0 to 1).
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub struct PresentMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    picture: Handle<Image>,
+    #[uniform(2)]
+    settings: Vec4,
+}
+
+impl Material2d for PresentMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/trade_wind_present.wesl".into()
+    }
+}
+
+/// The square it is shown on.
+#[derive(Component)]
+struct Presented;
 
 /// Marks the 2D camera that shows the upscaled image; the scaler runs in its view.
 #[derive(Component, Clone, ExtractComponent)]
@@ -61,17 +251,34 @@ impl Plugin for MetalFxPlugin {
         app.add_plugins((
             ExtractResourcePlugin::<MetalFxImages>::default(),
             ExtractComponentPlugin::<MetalFxDisplay>::default(),
+            ExtractComponentPlugin::<MetalFxTemporal>::default(),
+            Material2dPlugin::<PresentMaterial>::default(),
         ))
         .add_systems(Update, fit_window);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app.add_systems(
-            Core2d,
-            upscale
-                .in_set(Core2dSystems::Prepass)
-                .before(Core2dSystems::MainPass),
-        );
+        render_app
+            .add_systems(RenderStartup, init_motion)
+            .add_systems(
+                Render,
+                (jitter.in_set(RenderSystems::PrepareViews), prepare_motion.in_set(RenderSystems::PrepareResources)),
+            )
+            .add_systems(
+                Core3d,
+                // (strictly after all that writes depth: the sea's surface last)
+                complete_motion
+                    .in_set(Core3dSystems::PostProcess)
+                    .after(RenderSkySystems)
+                    .after(Core3dSystems::MainPass)
+                    .before(tonemapping),
+            )
+            .add_systems(
+                Core2d,
+                upscale
+                    .in_set(Core2dSystems::Prepass)
+                    .before(Core2dSystems::MainPass),
+            );
     }
 }
 
@@ -80,8 +287,11 @@ impl Plugin for MetalFxPlugin {
 pub fn setup(
     commands: &mut Commands,
     images: &mut Assets<Image>,
+    meshes: &mut Assets<Mesh>,
+    presents: &mut Assets<PresentMaterial>,
     input_size: UVec2,
     output_size: UVec2,
+    temporal: bool,
 ) -> RenderTarget {
     let input = images.add(Image::new_target_texture(
         input_size.x,
@@ -121,11 +331,16 @@ pub fn setup(
         Msaa::Off,
         MetalFxDisplay,
     ));
-    commands.spawn(Sprite {
-        image: output,
-        custom_size: Some(output_size.as_vec2()),
-        ..default()
-    });
+    // (a unit square, scaled to the picture's size in `fit_window`)
+    commands.spawn((
+        Mesh2d(meshes.add(Rectangle::new(1.0, 1.0))),
+        MeshMaterial2d(presents.add(PresentMaterial {
+            picture: output,
+            settings: Vec4::new(crate::env_or("PRESENT_SHARPEN", if temporal { 0.8 } else { 0.0 }), 0.0, 0.0, 0.0),
+        })),
+        Transform::from_scale(output_size.as_vec2().extend(1.0)),
+        Presented,
+    ));
     info!(
         "MetalFX spatial upscaling: {}x{} to {}x{}.",
         input_size.x, input_size.y, output_size.x, output_size.y
@@ -140,7 +355,8 @@ fn fit_window(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     fx: Option<ResMut<MetalFxImages>>,
     mut images: ResMut<Assets<Image>>,
-    mut sprites: Query<&mut Sprite>,
+    mut squares: Query<&mut Transform, With<Presented>>,
+    mut presents: ResMut<Assets<PresentMaterial>>,
     mut cameras: Query<&mut Projection, With<MetalFxDisplay>>,
 ) {
     let (Some(mut fx), Ok(window)) = (fx, windows.single()) else {
@@ -159,11 +375,12 @@ fn fit_window(
         image.resize(bevy::render::render_resource::Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 });
     }
     fx.output_size = size;
-    for mut sprite in &mut sprites {
-        if sprite.image == fx.output {
-            sprite.custom_size = Some(size.as_vec2());
-        }
+    for mut square in &mut squares {
+        square.scale = size.as_vec2().extend(1.0);
     }
+    // (a material holds on to the texture it was bound with: touched, it is bound again, to the
+    // resized picture. Without this the game's screen was black)
+    for _ in presents.iter_mut() {}
     for mut projection in &mut cameras {
         if let Projection::Orthographic(o) = projection.as_mut() {
             o.scaling_mode = bevy::camera::ScalingMode::AutoMin { min_width: size.x as f32, min_height: size.y as f32 };
@@ -188,10 +405,13 @@ pub fn set_input_height(images: &mut Assets<Image>, fx: &mut MetalFxImages, heig
     }
 }
 
-/// A spatial scaler for one pair of sizes.
+/// A scaler for one pair of sizes.
 struct Scaler {
     scaler: Retained<AnyObject>,
     sizes: (UVec2, UVec2),
+    temporal: bool,
+    /// Where the camera was last frame: a jump forgets what was built up.
+    eye: Option<Vec3>,
 }
 
 // The scaler is only used from the render world's systems, one at a time
@@ -230,8 +450,42 @@ fn new_scaler(device: &AnyObject, input: UVec2, output: UVec2) -> Result<Retaine
     }
 }
 
+/// Creates the temporal scaler, or explains why it can't be.
+fn new_temporal_scaler(device: &AnyObject, input: UVec2, output: UVec2) -> Result<Retained<AnyObject>, &'static str> {
+    let class = AnyClass::get(c"MTLFXTemporalScalerDescriptor").ok_or("MetalFX's temporal scaler is not available")?;
+    // SAFETY: the messages are those of `MTLFXTemporalScalerDescriptor`, with their argument types
+    unsafe {
+        let supported: Bool = msg_send![class, supportsDevice: device];
+        if !supported.as_bool() {
+            return Err("this GPU does not support MetalFX temporal scaling");
+        }
+        let descriptor: Retained<AnyObject> = msg_send![class, new];
+        let _: () = msg_send![&*descriptor, setColorTextureFormat: RGBA16_FLOAT];
+        let _: () = msg_send![&*descriptor, setDepthTextureFormat: DEPTH32_FLOAT];
+        let _: () = msg_send![&*descriptor, setMotionTextureFormat: RG16_FLOAT];
+        let _: () = msg_send![&*descriptor, setOutputTextureFormat: RGBA16_FLOAT];
+        let _: () = msg_send![&*descriptor, setInputWidth: input.x as usize];
+        let _: () = msg_send![&*descriptor, setInputHeight: input.y as usize];
+        let _: () = msg_send![&*descriptor, setOutputWidth: output.x as usize];
+        let _: () = msg_send![&*descriptor, setOutputHeight: output.y as usize];
+        // (the colour comes tonemapped: no exposure to find)
+        let _: () = msg_send![&*descriptor, setAutoExposureEnabled: Bool::NO];
+        let _: () = msg_send![&*descriptor, setRequiresSynchronousInitialization: Bool::YES];
+        let scaler: Option<Retained<AnyObject>> = msg_send![&*descriptor, newTemporalScalerWithDevice: device];
+        let scaler = scaler.ok_or("MetalFX refused to create the temporal scaler")?;
+        // Where the picture was last frame, in pixels, from this frame's place; Bevy's vectors run
+        // the other way, in UV
+        let _: () = msg_send![&*scaler, setMotionVectorScaleX: -(input.x as f32)];
+        let _: () = msg_send![&*scaler, setMotionVectorScaleY: -(input.y as f32)];
+        let _: () = msg_send![&*scaler, setDepthReversed: Bool::YES];
+        info!("MetalFX temporal scaler ready: {}x{} to {}x{}.", input.x, input.y, output.x, output.y);
+        Ok(scaler)
+    }
+}
+
 fn upscale(
     _view: ViewQuery<&MetalFxDisplay>,
+    cameras: Query<(&CompleteMotion, &ViewDepthStencilTexture, &TemporalJitter, &ExtractedView), With<MetalFxTemporal>>,
     images: Option<Res<MetalFxImages>>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
@@ -249,15 +503,25 @@ fn upscale(
         return;
     };
     let sizes = (images.input_size, images.output_size);
-    if scaler.as_ref().is_none_or(|s| s.sizes != sizes) {
+    // What the temporal scaler needs besides the colour, all of this frame's size
+    let camera = cameras.iter().next();
+    let temporal = camera.is_some();
+    if let Some((motion, depth, _, _)) = camera {
+        let fits = |t: &Texture| UVec2::new(t.width(), t.height()) == sizes.0;
+        if !fits(&motion.0.texture) || !fits(&depth.attachment.texture.texture) || !fits(&input.texture) {
+            return;
+        }
+    }
+    if scaler.as_ref().is_none_or(|s| s.sizes != sizes || s.temporal != temporal) {
         // SAFETY: the device is only read to create the scaler
         let Some(hal_device) = (unsafe { device.wgpu_device().as_hal::<Metal>() }) else {
             error!("MetalFX needs the Metal backend.");
             *failed = true;
             return;
         };
-        match new_scaler(object(&**hal_device.raw_device()), sizes.0, sizes.1) {
-            Ok(created) => *scaler = Some(Scaler { scaler: created, sizes }),
+        let create = if temporal { new_temporal_scaler } else { new_scaler };
+        match create(object(&**hal_device.raw_device()), sizes.0, sizes.1) {
+            Ok(created) => *scaler = Some(Scaler { scaler: created, sizes, temporal, eye: None }),
             Err(why) => {
                 error!("MetalFX: {why}.");
                 *failed = true;
@@ -265,7 +529,17 @@ fn upscale(
             }
         }
     }
-    let scaler = &scaler.as_ref().unwrap().scaler;
+    let state = scaler.as_mut().unwrap();
+    // A jump of the camera (a chapter's start, the world's origin moved) leaves nothing to build on
+    let reset = camera.is_some_and(|(_, _, _, view)| {
+        let eye = view.world_from_view.translation();
+        let before = state.eye.replace(eye);
+        before.is_none_or(|b| b.distance(eye) > 150.0)
+    });
+    let scaler = &state.scaler;
+    // (the scaler wants the way back to the unjittered picture: the other pair smears. Found by
+    // likeness to the same still rendered at the output's resolution. `FX_JITTER=x,y`: the signs)
+    let (jx, jy) = jitter_signs();
     // SAFETY: both textures are alive for the frame; Metal tracks the hazards between this
     // command buffer and wgpu's, which are committed to the same queue in order
     let (Some(hal_input), Some(hal_output)) =
@@ -283,6 +557,18 @@ fn upscale(
             let _: () = msg_send![&**scaler, setOutputTexture: object(hal_output.raw_handle())];
             let _: () = msg_send![&**scaler, setInputContentWidth: sizes.0.x as usize];
             let _: () = msg_send![&**scaler, setInputContentHeight: sizes.0.y as usize];
+            if let Some((motion, depth, jitter, _)) = camera {
+                let (Some(motion), Some(depth)) =
+                    (motion.0.texture.as_hal::<Metal>(), depth.attachment.texture.texture.as_hal::<Metal>())
+                else {
+                    return false;
+                };
+                let _: () = msg_send![&**scaler, setMotionTexture: object(motion.raw_handle())];
+                let _: () = msg_send![&**scaler, setDepthTexture: object(depth.raw_handle())];
+                let _: () = msg_send![&**scaler, setJitterOffsetX: jitter.offset.x * jx];
+                let _: () = msg_send![&**scaler, setJitterOffsetY: jitter.offset.y * jy];
+                let _: () = msg_send![&**scaler, setReset: Bool::new(reset)];
+            }
             let _: () = msg_send![&**scaler, encodeToCommandBuffer: object(command_buffer)];
             true
         })
@@ -292,4 +578,13 @@ fn upscale(
         *failed = true;
     }
     ctx.add_command_buffer(encoder.finish());
+}
+
+fn jitter_signs() -> (f32, f32) {
+    static SIGNS: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
+    *SIGNS.get_or_init(|| {
+        let text = std::env::var("FX_JITTER").unwrap_or_default();
+        let mut parts = text.split(',').filter_map(|v| v.trim().parse().ok());
+        (parts.next().unwrap_or(-1.0), parts.next().unwrap_or(-1.0))
+    })
 }

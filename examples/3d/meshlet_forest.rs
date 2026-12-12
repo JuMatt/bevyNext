@@ -126,7 +126,7 @@ use bevy::{
     },
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
-        MeshletAabb, MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin,
+        MeshletAabb, MeshletBuildSettings, MeshletCell, MeshletLodSettings, MeshletMesh, MeshletMesh3d, MeshletPlugin,
         MeshletTwoSided, MeshletWind, MeshletWindSway,
         MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     },
@@ -161,7 +161,7 @@ const LEAF_INFLATION: f32 = 1.0;
 const CROWN_BANDS: u32 = 8;
 
 /// Part of the cache file names. Bump it when the baking code changes what it produces.
-const BAKE_VERSION: &str = "voxel5crown4";
+const BAKE_VERSION: &str = "voxel7crown4";
 
 /// One pass over the bench arc with fixed settings.
 struct Stage {
@@ -1053,6 +1053,7 @@ fn setup(
     mut terrain_materials: ResMut<Assets<tahiti::TerrainMaterial>>,
     mut river_materials: ResMut<Assets<tahiti::RiverMaterial>>,
     mut map_origin: ResMut<origin::MapOrigin>,
+    #[cfg(target_os = "macos")] mut presents: ResMut<Assets<metalfx::PresentMaterial>>,
 ) {
     let half = config.half_extent();
     if config.look && config.sky {
@@ -1168,8 +1169,11 @@ fn setup(
         return Some(metalfx::setup(
             &mut commands,
             &mut images,
+            &mut meshes,
+            &mut presents,
             UVec2::new(((config.height as f32 * config.aspect) as u32 / 2 * 2).max(2), config.height),
             UVec2::new(((out_height as f32 * config.aspect) as u32 / 2 * 2).max(2), out_height),
+            config.tahiti.is_some() && env_or("AA", "metalfx".to_string()) == "metalfx",
         ));
         #[cfg(not(target_os = "macos"))]
         {
@@ -1241,7 +1245,17 @@ fn setup(
     if config.look {
         // TAA on the island: its foliage shimmers under SMAA, and with the upscale it costs
         // the same within a millisecond
-        match env_or("AA", if config.tahiti.is_some() { "taa" } else { "smaa" }.to_string()).as_str() {
+        // The island: MetalFX's temporal super-resolution, which is anti-aliasing too, where it
+        // upscales (`AA=taa` for the temporal anti-aliasing and spatial upscale before it)
+        let super_resolution = cfg!(target_os = "macos") && config.upscale_to.is_some();
+        let default_aa = if config.tahiti.is_none() { "smaa" } else if super_resolution { "metalfx" } else { "taa" };
+        match env_or("AA", default_aa.to_string()).as_str() {
+            #[cfg(target_os = "macos")]
+            "metalfx" if super_resolution => {
+                // (textures as sharp as the output's pixels can show, not the render's:
+                // `MIP_BIAS`)
+                camera.insert((metalfx::MetalFxTemporal, bevy::render::camera::MipBias(env_or("MIP_BIAS", -1.7))));
+            }
             "taa" => {
                 camera.insert(TemporalAntiAliasing::default());
                 // Temporal anti-aliasing softens what the 720p render already has little of:
@@ -1850,9 +1864,11 @@ fn bake_when_loaded(
     let bake = |part: &str, soup: Soup| {
         let start = Instant::now();
         info!("Building the {part} cluster hierarchy, this is the slow step...");
-        let meshlet_mesh = MeshletMesh::from_mesh(
+        // (leaves are drawn two-sided; twigs may go where they are too small to see)
+        let meshlet_mesh = MeshletMesh::from_mesh_with(
             &soup.into_mesh(),
             MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
+            MeshletBuildSettings { two_sided: part == "leaves" && !config.back_faces, drop_small_pieces: part == "bark" },
         )
         .expect("mesh should convert to a meshlet mesh");
         info!("  {part}: done in {:.1} s.", start.elapsed().as_secs_f32());
@@ -1898,7 +1914,7 @@ fn report_tree(bark: &MeshletMesh, leaves: &MeshletMesh) {
     // Triangles one tree costs at a given distance, if a one-pixel error is tolerated
     // at 1080p with the default 45 degree field of view.
     let metres_per_pixel = 2.0 * (PI / 8.0).tan() / 1080.0;
-    for distance in [0.0, 10.0, 25.0, 50.0, 100.0, 200.0, 400.0, f32::INFINITY] {
+    for distance in [0.0, 25.0, 50.0, 100.0, 200.0, 400.0, 800.0, 1600.0, 3200.0, 6400.0, 12800.0, f32::INFINITY] {
         let error = if distance.is_finite() {
             distance * metres_per_pixel
         } else {
@@ -2646,13 +2662,14 @@ fn plant_forest(
         });
         for seed in 0..5 {
             let (trunk, fronds) = tahiti::palm_meshes(seed);
-            let bake = |mesh: &Mesh| {
-                MeshletMesh::from_mesh(mesh, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR)
+            let bake = |mesh: &Mesh, two_sided: bool| {
+                let settings = MeshletBuildSettings { two_sided, drop_small_pieces: false };
+                MeshletMesh::from_mesh_with(mesh, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR, settings)
                     .expect("palm converts to a meshlet mesh")
             };
             kinds.push(tahiti::TreeKind {
-                bark: meshlets.add(bake(&trunk)),
-                leaves: meshlets.add(bake(&fronds)),
+                bark: meshlets.add(bake(&trunk, false)),
+                leaves: meshlets.add(bake(&fronds, true)),
                 bark_material: trunk_material.clone(),
                 leaf_material: frond_material.clone(),
                 // (the fronds' head, about 9 to 14 m up)
@@ -2960,8 +2977,10 @@ fn run_sweep(
             // The valley's budget (720p under 33 ms) takes 2 px of error and coarse shadows
             // (the island 3 px: the same look, its forest seen from the air rasterised in about
             // half the time)
+            // (2 with the temporal upscaler, which shows twice the detail that is rendered: at 3,
+            // leaves 6 pixels across on the screen stood in the crowns as shards)
             let (pixel, shadow) = if config.tahiti.is_some() {
-                (3.0, 10.0)
+                (if config.upscale_to.is_some() && env_or("AA", "metalfx".to_string()) == "metalfx" { 2.0 } else { 3.0 }, 10.0)
             } else if config.valley {
                 (2.0, 6.0)
             } else {
