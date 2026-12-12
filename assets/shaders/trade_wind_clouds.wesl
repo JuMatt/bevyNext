@@ -43,6 +43,10 @@ import bevy_pbr::prepass::utils::prepass_depth;
 /// One row of cumulus laid along a line by the journey: x, z where it begins, z, w where it
 /// ends, map coordinates (all zero: none).
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var<uniform> row: vec4<f32>;
+/// The high clouds' patterns (`docs/trade_wind/grow_sky.py`): altocumulus, `DECK_TILE` metres a
+/// repeat, and cirrus, `CIRRUS_TILE`; each a field with its values evenly spread over 0 to 1.
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var high_clouds: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var high_sampler: sampler;
 
 /// How much the journey's row raises the field at `q` (map coordinates less the drift): a band
 /// two hundred metres wide along the line, fixed to the map (it marks lift there).
@@ -217,26 +221,24 @@ fn sunlight_at(p: vec3<f32>, towards_sun: vec3<f32>) -> vec3<f32> {
 /// Height of the cheap flat cloud layer (`CLOUD_STEPS=0`).
 const FLAT_LAYER_ALTITUDE: f32 = 5000.0;
 
-/// Wispy cirrus streaks on a thin layer `CIRRUS_ALTITUDE` up: noise stretched along the high
-/// wind, thresholded into strands. Returns opacity, 0 to about 0.5.
+/// Cirrus `CIRRUS_ALTITUDE` up: trails of ice drawn out along the high wind, in patches with clear
+/// sky between them. Returns how thick it is at `xz`, 0 to 1; `dx`, `dy`: how far `xz` goes from one
+/// pixel to the next.
 const CIRRUS_ALTITUDE: f32 = 8000.0;
-fn cirrus(xz: vec2<f32>) -> f32 {
-    let drift = vec2<f32>(params.z, params.w) * globals.time * 3.0;
-    let q = xz - drift;
-    // Streaks run along a direction a little off the low wind
-    let along = normalize(vec2<f32>(0.9, 0.45));
-    let p = vec2<f32>(dot(q, along) / 9000.0, dot(q, vec2<f32>(-along.y, along.x)) / 900.0);
-    var sum = 0.0;
-    var amplitude = 0.5;
-    var r = p;
-    for (var octave = 0; octave < 4; octave++) {
-        sum += amplitude * value_noise(r);
-        r = r * vec2<f32>(2.3, 2.0) + vec2<f32>(5.1, 1.7);
-        amplitude *= 0.5;
+const CIRRUS_TILE: f32 = 25000.0;
+fn cirrus(xz: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+    let q = xz - vec2<f32>(params.z, params.w) * globals.time * 3.0;
+    let patches = value_noise(xz / 14000.0 + vec2<f32>(3.0, 7.0)) * 0.65 + value_noise(xz / 37000.0 + vec2<f32>(8.0, 2.0)) * 0.35;
+    let share = smoothstep(0.34, 0.85, patches) * 0.6;
+    if share <= 0.0 {
+        return 0.0;
     }
-    // Patches of streaks, with clear sky between them
-    let patches = value_noise(xz / 14000.0 + vec2<f32>(3.0, 7.0));
-    return smoothstep(0.5, 0.8, sum / 0.9375) * smoothstep(0.45, 0.75, patches) * 0.09;
+    // (the trails run a little off the low wind)
+    let turn = mat2x2<f32>(0.894, -0.447, 0.447, 0.894) * (1.0 / CIRRUS_TILE);
+    let v = textureSampleGrad(high_clouds, high_sampler, turn * q, turn * dx, turn * dy).g;
+    // (a veil with its threads in it, not threads cut out: thick only where many trails lie together)
+    let over = saturate((v - 1.0 + share) / 0.62);
+    return over * over * smoothstep(0.0, 0.3, share);
 }
 
 /// Height-field cumulus (`CLOUD_STEPS` negative): a cloud is the space between a base that
@@ -280,61 +282,59 @@ fn inside(p: vec3<f32>) -> f32 {
 const DECK_ALTITUDE: f32 = 6500.0;
 const DECK_WIND: vec2<f32> = vec2<f32>(9.0, 3.0);
 
-/// Opacity of the deck at `xz`: broad masses with clear lanes between them, broken into small
-/// cloudlets (the rippled texture of altocumulus), 0 to about 0.9.
-fn deck_alpha(xz: vec2<f32>, time: f32) -> f32 {
-    let q = xz - DECK_WIND * time;
+/// Metres the deck's pattern repeats over.
+const DECK_TILE: f32 = 16400.0;
+
+/// The share of the sky the deck covers about `q`: broad masses with clear lanes between them.
+fn deck_share(q: vec2<f32>) -> f32 {
     var p = q / 5200.0;
     var sum = 0.0;
     var amplitude = 0.5;
-    for (var octave = 0; octave < 4; octave++) {
+    for (var octave = 0; octave < 3; octave++) {
         sum += amplitude * value_noise(p);
         p = mat2x2<f32>(0.8, -0.6, 0.6, 0.8) * p * 2.07 + vec2<f32>(3.1, 7.7);
         amplitude *= 0.5;
     }
-    let masses = smoothstep(0.4, 0.7, sum / 0.9375);
-    // Cloudlets, stretched across the wind
-    let along = normalize(DECK_WIND);
-    let r = vec2<f32>(dot(q, along) / 520.0, dot(q, vec2<f32>(-along.y, along.x)) / 300.0);
-    let lets = value_noise(r) * 0.6 + value_noise(r * 2.3 + 11.0) * 0.4;
-    return masses * smoothstep(0.25, 0.75, lets * 0.55 + masses * 0.45) * 0.75;
+    return smoothstep(0.38, 0.74, sum / 0.875) * 0.85;
 }
 
-/// The deck's broad masses only (no cloudlets), for its blurred reflection.
-fn deck_masses(xz: vec2<f32>, time: f32) -> f32 {
-    let q = xz - DECK_WIND * time;
-    var p = q / 5200.0;
-    var sum = 0.0;
-    var amplitude = 0.5;
-    for (var octave = 0; octave < 2; octave++) {
-        sum += amplitude * value_noise(p);
-        p = mat2x2<f32>(0.8, -0.6, 0.6, 0.8) * p * 2.07 + vec2<f32>(3.1, 7.7);
-        amplitude *= 0.5;
-    }
-    return smoothstep(0.38, 0.66, sum / 0.75) * 0.7;
+/// How thick the deck is at `q` (its own place, the wind's way taken off), 0 to 1, where it covers
+/// `share` of the sky: cloudlets that stand apart where it is thin and close up where it is not.
+fn deck_at(q: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, share: f32) -> f32 {
+    // (turned from the map's axes; and the same pattern again, smaller, for what a cloudlet's edge
+    // is frayed into)
+    let turn = mat2x2<f32>(0.94, 0.342, -0.342, 0.94) * (1.0 / DECK_TILE);
+    let small = mat2x2<f32>(-0.5, 0.866, -0.866, -0.5) * (4.3 / DECK_TILE);
+    let v = textureSampleGrad(high_clouds, high_sampler, turn * q, turn * dx, turn * dy).r
+        + (textureSampleGrad(high_clouds, high_sampler, small * q, small * dx, small * dy).r - 0.5) * 0.16;
+    return smoothstep(1.0 - share, 1.0 - share + 0.6, v) * smoothstep(0.0, 0.22, share);
 }
 
 /// Colour of the deck's underside seen along `ray`, lit by the low sun `sun` (the light's
 /// colour after the atmosphere) from `towards_sun`: orange-gold near the sun, pink and
-/// magenta away from it, lavender in its shade; white once the sun is high.
-fn deck_colour(ray: vec3<f32>, towards_sun: vec3<f32>, sun: vec3<f32>, density: f32) -> vec3<f32> {
+/// magenta away from it, lavender in its shade; white once the sun is high. `thick`: how thick it is;
+/// `lit`: how far its underside is turned to the sun there, 0 to 1, a half where it is level.
+fn deck_colour(ray: vec3<f32>, towards_sun: vec3<f32>, sun: vec3<f32>, thick: f32, lit: f32) -> vec3<f32> {
     let low = 1.0 - smoothstep(0.03, 0.35, towards_sun.y);
-    let h_ray = normalize(vec2<f32>(ray.x, ray.z) + vec2<f32>(1e-5, 0.0));
     let h_sun = normalize(vec2<f32>(towards_sun.x, towards_sun.z) + vec2<f32>(1e-5, 0.0));
-    let facing = dot(h_ray, h_sun) * 0.5 + 0.5;
+    // (by how far over towards the sun it is seen, not by which way: overhead every way meets in
+    // one point, and the glow ended there in a bright wedge)
+    let facing = dot(ray.xz, h_sun) * 0.5 + 0.5;
     let glow = pow(facing, 6.0);
     // Real sunset altocumulus: mostly soft grey-lavender, peach and gold only towards the sun,
     // a muted rose between (not a saturated pink everywhere); thick parts darker underneath,
-    // thin edges catching the light
+    // thin edges and the sides turned to the sun catching the light
     let brightness = dot(sun, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let away = vec3<f32>(0.58, 0.56, 0.64);
-    let rose = vec3<f32>(0.92, 0.66, 0.62);
+    let away = vec3<f32>(0.66, 0.56, 0.62);
+    let rose = vec3<f32>(0.98, 0.66, 0.58);
     let gold = vec3<f32>(1.0, 0.74, 0.46);
-    var palette = mix(away, rose, smoothstep(0.35, 0.8, facing));
+    var palette = mix(away, rose, smoothstep(0.3, 0.8, facing));
     palette = mix(palette, gold, glow);
-    let thick = smoothstep(0.25, 0.85, density);
-    let sunset = palette * brightness * (0.32 + 1.0 * glow) * mix(1.0, 0.55, thick) * 0.4;
-    let day = sun * vec3<f32>(0.95, 0.96, 1.0) * 0.33 * mix(1.0, 0.75, thick);
+    let shade = vec3<f32>(0.40, 0.42, 0.55);
+    let heavy = smoothstep(0.3, 0.95, thick);
+    let side = smoothstep(0.1, 0.95, lit);
+    let sunset = mix(shade * 0.75, palette * 1.35, side * mix(1.0, 0.6, heavy)) * brightness * (0.34 + 0.9 * glow) * 0.42;
+    let day = sun * vec3<f32>(0.95, 0.96, 1.0) * 0.33 * mix(1.0, 0.75, heavy) * mix(0.85, 1.12, side);
     return mix(day, sunset, low) + sun * vec3<f32>(0.42, 0.40, 0.5) * 0.04;
 }
 
@@ -354,6 +354,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     let cirrus_ray = normalize(in.world_position.xyz + shift - eye);
+    // Where this pixel looks through the high layers, and how far that goes to the next pixel (worked
+    // out here, before anything branches)
+    let t_cirrus = (CIRRUS_ALTITUDE - eye.y) / max(cirrus_ray.y, 1e-3);
+    let at_cirrus = eye.xz + cirrus_ray.xz * t_cirrus;
+    let cirrus_dx = dpdx(at_cirrus);
+    let cirrus_dy = dpdy(at_cirrus);
+    let t_deck = (DECK_ALTITUDE - eye.y) / max(cirrus_ray.y, 1e-3);
+    let at_deck = eye.xz + cirrus_ray.xz * t_deck - DECK_WIND * globals.time;
+    let deck_dx = dpdx(at_deck);
+    let deck_dy = dpdy(at_deck);
     let to_plane = in.world_position.xyz + shift - eye;
     let ray = normalize(to_plane);
     // The plane is at the base, so the march starts here and leaves through the top
@@ -630,22 +640,32 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let haze = 1.0 - exp(-distance / 15000.0);
 
     // Cirrus behind the cumulus
-    let t_cirrus = (CIRRUS_ALTITUDE - eye.y) / max(cirrus_ray.y, 1e-3);
     // (behind any mountain in the way: the high layers were painted over peaks that rise above
     // the eye, pale streaks across them)
-    let cirrus_alpha = cirrus(eye.xz + cirrus_ray.xz * t_cirrus)
+    let low_sun = 1.0 - smoothstep(0.1, 0.4, towards_sun.y);
+    let cirrus_alpha = cirrus(at_cirrus, cirrus_dx, cirrus_dy) * mix(0.22, 0.28, low_sun)
         * (1.0 - smoothstep(20000.0, 60000.0, t_cirrus)) * select(1.0, 0.0, t_scene < t_cirrus);
-    let cirrus_colour = sunlight * vec3<f32>(0.92, 0.95, 1.0) * 0.95;
+    // (ice eight kilometres up has the sun over most of the air that reddens it, and the sky's own
+    // light through it)
+    let cirrus_light = mix(vec3<f32>(dot(sunlight, vec3<f32>(0.2126, 0.7152, 0.0722))), sunlight, mix(1.0, 0.5, low_sun));
+    let cirrus_colour = cirrus_light * vec3<f32>(0.94, 0.94, 1.0) * mix(0.95, 1.25, low_sun);
 
     // The high deck, behind everything else: lit pink and gold from below at sunset
-    let t_deck = (DECK_ALTITUDE - eye.y) / max(cirrus_ray.y, 1e-3);
     // (thin by day, a white veil the blue shows through; at its full weight under a low sun,
     // when it is what the sunset is painted on)
-    let deck_a = deck_alpha(eye.xz + cirrus_ray.xz * t_deck, globals.time)
-        * mix(0.03, 1.0, 1.0 - smoothstep(0.1, 0.4, towards_sun.y))
+    var deck_a = mix(0.03, 1.0, low_sun)
         * (1.0 - smoothstep(60000.0, 160000.0, t_deck)) * select(0.0, 1.0, cirrus_ray.y > 0.0)
         * select(1.0, 0.0, t_scene < t_deck);
-    let deck_c = deck_colour(cirrus_ray, towards_sun, sunlight * 3.14159, deck_a);
+    var deck_c = vec3<f32>(0.0);
+    if deck_a > 0.0 {
+        let share = deck_share(at_deck);
+        let thick = deck_at(at_deck, deck_dx, deck_dy, share);
+        // (which way its underside leans: by how much thinner it is a little way towards the sun)
+        let sunward = normalize(towards_sun.xz + vec2<f32>(1e-5, 0.0)) * 130.0;
+        let next = deck_at(at_deck + sunward, deck_dx, deck_dy, share);
+        deck_a *= (1.0 - exp(-thick * (0.7 + 2.4 * thick))) * 0.92;
+        deck_c = deck_colour(cirrus_ray, towards_sun, sunlight * 3.14159, thick, 0.5 + (thick - next) * 1.1);
+    }
     if alpha <= 0.003 && cirrus_alpha <= 0.003 && deck_a <= 0.003 {
         discard;
     }

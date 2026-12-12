@@ -1521,6 +1521,7 @@ fn setup(
                 row: Vec4::ZERO,
                 field: images.add(cloud_field()),
                 detail: images.add(cloud_detail()),
+                high: images.add(high_clouds()),
             })),
             Transform::from_xyz(0.0, config.cloud_base, 0.0),
             NotShadowCaster,
@@ -4369,6 +4370,62 @@ struct CloudMaterial {
     #[texture(7, dimension = "3d")]
     #[sampler(8)]
     detail: Handle<Image>,
+    /// The high layers' patterns ([`high_clouds`]).
+    #[texture(10)]
+    #[sampler(11)]
+    high: Handle<Image>,
+}
+
+/// The patterns of the high clouds (`docs/trade_wind/grow_sky.py`), altocumulus and cirrus, with
+/// their mips. Without the file an even half, which is no cloud at all.
+fn high_clouds() -> Image {
+    const N: usize = 2048;
+    let root = std::env::var("BEVY_ASSET_ROOT").unwrap_or_else(|_| ".".into());
+    let file = std::fs::read(format!("{root}/assets/trade_wind/grown/high_clouds.bin")).ok().filter(|b| b.len() == N * N * 2);
+    if file.is_none() {
+        warn!("No high clouds: run docs/trade_wind/grow_sky.py");
+    }
+    let mut level = file.unwrap_or_else(|| vec![0; N * N * 2]);
+    let (mut data, mut side, mut mips) = (Vec::with_capacity(N * N * 8 / 3), N, 0);
+    loop {
+        data.extend_from_slice(&level);
+        mips += 1;
+        if side == 1 {
+            break;
+        }
+        let half = side / 2;
+        let mut next = Vec::with_capacity(half * half * 2);
+        for y in 0..half {
+            for x in 0..half {
+                for c in 0..2 {
+                    let at = |i: usize, j: usize| level[((y * 2 + j) * side + x * 2 + i) * 2 + c] as u32;
+                    next.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8);
+                }
+            }
+        }
+        level = next;
+        side = half;
+    }
+    let mut image = Image::new(
+        Extent3d { width: N as u32, height: N as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data[..N * N * 2].to_vec(),
+        TextureFormat::Rg8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = mips;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        // (seen at a slant all the way to the horizon)
+        anisotropy_clamp: 8,
+        ..default()
+    });
+    image
 }
 
 /// Side in texels of the cumulus field, and the side in metres of the square of sky it covers

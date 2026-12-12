@@ -1356,6 +1356,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let submerged = 1.0 - smoothstep(-0.4, 0.05, in.world_position.y);
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.95, submerged);
     pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.0), submerged);
+    // And it is lit as a bed under water: the sun's beam bent down by the surface (41 degrees above
+    // the horizon at the least, however low the sun), so that a slope gets little more or less of it
+    // than the flat. Given here as what a flat bed would have in the air, times the slope's share of
+    // the beam: the water's shader (`underwater_lighting` in `bevy_fft`) takes a flat bed's light down
+    // to what is left of it at its depth. (It made up for the slope itself, by the normals it found in
+    // the depth buffer, which are those of single triangles: under a low sun each coral head of a
+    // lagoon seen from the air was a cluster of bright and dark facets)
+    if submerged > 0.0 {
+        let to_sun = lights.directional_lights[0].direction_to_light;
+        let beam = -refract(-to_sun, vec3<f32>(0.0, 1.0, 0.0), 1.0 / 1.333);
+        let share = clamp(dot(pbr_input.N, beam) / max(beam.y, 0.5), 0.0, 1.6);
+        pbr_input.directional_shadow_factor *= mix(1.0, share, submerged);
+        pbr_input.diffuse_occlusion *= mix(1.0, 0.5 + 0.5 * pbr_input.N.y, submerged);
+        pbr_input.N = normalize(mix(pbr_input.N, vec3<f32>(0.0, 1.0, 0.0), submerged));
+    }
 
     // The sun's shadow falls on the sun's light; the sky's light comes with the share of the sky
     // a point sees, and what the sunlit land round it sends back. (Both went through the albedo
