@@ -986,7 +986,7 @@ pub fn spawner(
                     for k in 0..26 {
                         let up = 0.4 + 0.6 * spray.random();
                         let lean = Vec3::new(spray.random() - 0.5, 0.0, spray.random() - 0.5) * 1.6;
-                        spray.mist(at, 0.15, 2, (Vec3::Y * 11.0 * up + lean * up) * s.scale.sqrt(), 0.6, (0.5 + 0.05 * k as f32) * s.scale, 2.2);
+                        spray.mist(at, 0.15, 5, (Vec3::Y * 11.0 * up + lean * up) * s.scale.sqrt(), 0.6, (0.5 + 0.05 * k as f32) * s.scale, 2.2);
                     }
                     spray.burst(at, 0.15, (160.0 * s.scale) as usize, Vec3::Y * 7.0 * s.scale.sqrt(), 1.6, 0.02, 0.9);
                 }
@@ -995,7 +995,7 @@ pub fn spawner(
                     let at = creature.at.with_y(level.height(&seas, dem, creature.at.xz()));
                     spray.splash(origin.render(at), s.scale, s.vel);
                     if s.scale > 2.0 {
-                        spray.mist(origin.render(at) + Vec3::Y * 0.6, s.scale * 0.5, 14, Vec3::Y * 4.0 + s.vel * 0.5, 2.5, s.scale * 0.5, 1.8);
+                        spray.mist(origin.render(at) + Vec3::Y * 0.6, s.scale * 0.5, 34, Vec3::Y * 4.0 + s.vel * 0.5, 2.5, s.scale * 0.5, 1.8);
                     }
                 }
                 Kind::Prop => {

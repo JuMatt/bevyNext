@@ -34,6 +34,7 @@ mod journey_air;
 #[path = "afloat.rs"]
 mod afloat;
 mod boil;
+mod wave;
 #[path = "perched.rs"]
 mod perched;
 #[path = "journey_life.rs"]
@@ -623,7 +624,7 @@ impl Plugin for GamePlugin {
                 shift_game.after(super::origin::rebase).before(bevy::transform::TransformSystems::Propagate),
             )
             .add_systems(Startup, setup)
-            .add_plugins((afloat::AfloatPlugin, perched::PerchedPlugin, boil::BoilPlugin))
+            .add_plugins((afloat::AfloatPlugin, perched::PerchedPlugin, boil::BoilPlugin, wave::WavePlugin))
             .add_systems(Last, log_pose.run_if(|| std::env::var("GAME_LOG").is_ok()))
             .add_systems(Update, (read_controls, build_course).chain())
             .add_systems(OnEnter(Screen::Loading), spawn_loading)

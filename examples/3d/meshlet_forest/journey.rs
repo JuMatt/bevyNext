@@ -660,6 +660,18 @@ impl Places {
         let inland = (green - landing.xz()).normalize_or(Vec2::NEG_Y);
         let rise = landing.xz() + inland * (green.distance(landing.xz()) * 0.5).clamp(22.0, 60.0);
         let nest_tree = Vec3::new(rise.x, dem.ground(rise.x, rise.y), rise.y);
+        // The way in: up the deep water beside the reef the wave runs along, a hundred metres off it, to the
+        // pass and through it to the beach
+        let throat = at(-17.85983, -149.25263);
+        let within = landing.xz() + (throat - landing.xz()).normalize_or(Vec2::Y) * 75.0;
+        let havae = super::wave::find(dem).map_or([at(-17.8680, -149.2552), at(-17.86235, -149.25367), throat, within], |(start, along, way)| {
+            let off = { let side = Vec2::new(-along.y, along.x); if side.dot(way) > 0.0 { -side } else { side } } * 100.0;
+            [start - along * 190.0 + off, start + along * 130.0 + off, throat, within]
+        });
+        for w in havae.windows(2) {
+            let depths: Vec<i32> = (0..=8).map(|k| w[0].lerp(w[1], k as f32 / 8.0)).map(|p| -dem.ground(p.x, p.y).round() as i32).collect();
+            info!("Journey: the way in through the pass, {:.0} {:.0} to {:.0} {:.0}: {depths:?} m deep.", w[0].x, w[0].y, w[1].x, w[1].y);
+        }
         let off_maiao = (maiao_beach.xz() - maiao).normalize_or(Vec2::NEG_X);
         let snags = [
             Snag::find(dem, maiao_beach.xz() - off_maiao * 150.0, 400.0, maiao_beach.xz() + off_maiao * 400.0),
@@ -697,7 +709,7 @@ impl Places {
             te_pari: at(-17.8930, -149.1800),
             lead: vec![at(-17.8990, -149.2050), at(-17.8930, -149.2330), at(-17.8760, -149.2560)],
             // (out at sea, the pass, inside it, and the lagoon off the landing beach)
-            havae: [at(-17.8680, -149.2552), at(-17.86235, -149.25367), at(-17.85983, -149.25263), landing.xz() + (at(-17.85983, -149.25263) - landing.xz()).normalize_or(Vec2::Y) * 75.0],
+            havae,
             landing,
             nest_tree,
             // (the tree turned so its bare branch runs along the shore: seen from the seaward
@@ -2808,6 +2820,26 @@ fn the_pass(c: &mut Ctx) {
                 c.j.acc[2] = 0.0;
             }
             c.life.canoe.top_speed = if c.j.acc[2] > 0.0 { 14.0 } else { 0.5 };
+            // As they come up beside the reef a set stands up on it, and the view turns back to them: the
+            // canoe in the dark water and the wave running beside it (the one image this chapter is for)
+            let canoe = c.life.canoe.position();
+            let abreast = (c.life.canoe.at - p.havae[0]).dot((p.havae[1] - p.havae[0]).normalize_or(Vec2::NEG_Y));
+            if c.j.acc[3] == 0.0 && c.j.acc[2] > 0.0 && abreast > 60.0 {
+                c.j.acc[3] = 1.0;
+                super::wave::CALLED.store(true, Ordering::Relaxed);
+            }
+            if c.j.acc[3] == 1.0 && abreast > 170.0 {
+                c.j.acc[3] = 2.0;
+                c.reveal_close(canoe, 11.0, 40.0);
+            }
+            if c.j.acc[3] == 2.0
+                && let Some((at, _)) = c.j.reveal.as_mut()
+                && let Some((from, along, _)) = super::wave::find_once(c.dem)
+            {
+                // (held between the sail and the wave)
+                let breaks = from + along * (abreast - 100.0).clamp(0.0, 250.0);
+                *at = canoe.lerp(Vec3::new(breaks.x, 2.0, breaks.y), 0.4) + Vec3::Y * 2.0;
+            }
             c.go(Ctx::sea(p.havae[3], 9.0), 150.0);
             if c.life.canoe.arrived() {
                 c.life.canoe.top_speed = 22.0;
@@ -3734,6 +3766,7 @@ fn pass_sets(
     settings: Res<super::GameSettings>,
     mut j: ResMut<Journey>,
     mut oceans: ResMut<Assets<tahiti::OceanMaterial>>,
+    hero: Option<Res<super::wave::HeroWave>>,
     mut shown: Local<f32>,
 ) {
     let on = flight.active == Some(Mode::Journey) && j.chapter == 6 && (3..=5).contains(&j.beat);
@@ -3744,6 +3777,8 @@ fn pass_sets(
         let into = j.set_clock % period;
         // (three waves building, breaking, dying: about 14 s of a set)
         let set = super::smoothstep(0.0, 3.0, into) * (1.0 - super::smoothstep(11.0, 16.0, into));
+        // (the wave that is there to see, where it is)
+        let set = hero.as_ref().and_then(|h| h.breaking()).unwrap_or(set);
         j.sets = set;
         set
     } else {

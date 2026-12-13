@@ -357,6 +357,8 @@ pub struct AfloatPlugin;
 impl Plugin for AfloatPlugin {
     fn build(&self, app: &mut App) {
         let mut settings = WaterParticleSettings { capacity: 1 << 15, stretch_time: 1.0 / 45.0, anisotropy: 0.55, foam_per_drop: 0.9, min_pixels: 1.2, ..default() };
+        // (thin: what is mist is many puffs over one another, and few thick ones were balls of wool)
+        settings.mist.opacity *= 0.42;
         settings.crest_spray.speed = 2.2;
         settings.crest_spray.spread = 1.1;
         settings.crest_spray.size = 0.035;
