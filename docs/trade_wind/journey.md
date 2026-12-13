@@ -29,7 +29,7 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
 | Part | State | Judged from |
 |---|---|---|
 | Free flight, midday and sunset | Done: grown forest and palms, clouds, lagoons, the light of both hours | The user's own flights ("it look better for sure already") |
-| Trees from 5 to 170 m | Remade on 13 December after the user's "bit blocky in their shape": leaves have their own outlines near by, and a crown is separate leaves out to 170 m (it was a smooth lump from 35 m on) | The user, the same day: under 50 m "still look bit blocky" (task 1) |
+| Trees | Remade on 13 December after the user's "bit blocky in their shape": leaves with their own outlines, crowns of separate leaves out to 170 m, grown from their branches | The user: "shape is ok". Their light and what changes as one flies: task 1 |
 | Near camera in free flight | Built: D-pad down or C, a row in the options, remembered | Its view, in a still. Not the button, its hint or its row |
 | Dolphins | New model and motion. The water answers them: ripples, splashes, foam, breath; seen from above they waver with the surface. Seven pods in free flight | Films |
 | The atoll (Tetiaroa) | Quality pass done: one ring of reef and motus, its lagoon floor, its birds | Stills and recorded flights |
@@ -42,18 +42,26 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
 
 ### What remains, in this order
 
-1. **The crowns' shape** (in the middle of it, paused by the user on 13 December, afternoon). The user,
-   after flying with the new leaves: under 50 m the trees "still look bit blocky". The crowns were
-   heaps of round balls with leaves set on them. They are now grown from their branches (`branches`,
-   `tufts`, `leafy_shoots` in `grow_trees.py`; the plants' files are made again, the far canopy and
-   the shade maps too), which covers the same ground with about as many leaves, at about 1 ms a frame
-   more. What is left:
-   - They are darker than the old ones by 13 to 19 % in four midday views from 20 to 100 m. Bring them
-     back (`daylight`, or the leaves' own green), near and far alike.
-   - Not looked at yet: sunset; a recorded flight, for changes of detail that show; the going over from
-     leaves to the closed crown past 165 m; the shrubs up high; the albizias near by.
-   - The old ones: `grow_trees.py` as it was at 0d5834bf7 makes them again, with `FOLIAGE_PART`
-     "foliage11" and `GROWN_BARK` "wood3".
+1. **The trees, to finish** (paused by the user on 13 December, evening, to try them). The user on their
+   new shape, crowns grown from their branches (`branches`, `tufts`, `leafy_shoots` in
+   `grow_trees.py`) in place of heaps of balls: "shape is ok, make sure color and shadows are ok too
+   and no pop in or jarring transition".
+   - Colour and light, done: within 5 % of the old trees at midday and 3 % at sunset, near and far.
+     Leaves in a crown's hollows get light passed on by others (`daylight`), and within 62 to 125 m of
+     the camera the shadow maps alone judge the sun (`NEAR_SUN` in `trade_wind_tree.wesl`): it was
+     taken twice, and trees grew darker as one came near.
+   - Shadows, done: what casts a crown's shade is a surface of its own that only shadow maps draw
+     (`MeshletFoliage::shade`), the same at every distance.
+   - Changes of detail (`pops.py`, % of the picture a second, old trees and new): slow at sunset 0.92,
+     0.58; high over the forest 0.68, 0.76; slow at midday 2.1, 2.5; fast and low at midday 21 to 23,
+     33.5. Part of the last is one crown passing before another; part is real: 45 to 60 m away a clump
+     of leaves goes to its simplest form at once and is 1 to 5 % lighter. To do: make the two forms
+     equally light, or let one come in over the other.
+   - To look at: a tree's branches under 4 cm thick all go at once at 35 to 45 m (`MeshletProxy`, error
+     0.07). Wood is under 1 % of the picture there, but in the open crowns it can be seen.
+   - Not looked at yet: the shrubs up high; the far canopy past 2.2 km beside the new trees.
+   - The old ones: `grow_trees.py` as it was at 0d5834bf7 makes them again, with the engine and the
+     example of that commit.
 2. **Chapter 6, the pass.**
    - *Her look back at the canoe beside the breaking wave comes too late.* It is the one image this
      chapter is for. On the autopilot the wave breaks best 30 to 45 seconds into beat 4; the view

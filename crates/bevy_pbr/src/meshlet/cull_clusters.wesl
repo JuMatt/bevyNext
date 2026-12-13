@@ -4,6 +4,7 @@ import package::meshlet::bindings::{
     MESHLET_FADE_PIXELS,
     MESHLET_FADE_PIECES,
     MESHLET_FADE_KEPT_PIECES,
+    MESHLET_FADE_SHADE,
     MESHLET_CROWN_DEPTH,
     pack_raster_cluster,
     get_aabb,
@@ -72,8 +73,11 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     var fade = MESHLET_FADE_NONE;
     var share = 1.0;
     let code = get_aabb_child_offset(&aabb_error_offset);
-    let crown_surface = (code >> 29u) == MESHLET_FADE_PIXELS;
-    if code != 0u {
+    let orthographic_view = view.clip_from_view[3][3] == 1.0;
+    let casts = (code >> 29u) == MESHLET_FADE_SHADE;
+    if casts && !orthographic_view { return; }
+    let crown_surface = casts || (code >> 29u) == MESHLET_FADE_PIXELS;
+    if code != 0u && !casts {
         fade = code >> 29u;
         let kept = fade == MESHLET_FADE_KEPT_PIECES;
         let between = vec2<f32>(f32(extractBits(code, 15u, select(14u, 12u, kept))), f32(extractBits(code, 0u, 15u))) / 2048.0;
@@ -85,8 +89,9 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
             var left = 0.0;
             if kept { left = foliage_share(tolerated, between); } else { left = loose_foliage_share(tolerated, between); }
             // (in a shadow map they stay as large as they are, and go early: what casts a crown's shade
-            // from there on is its core. Grown, their shade came and went in patches as one flew)
-            if view.clip_from_view[3][3] == 1.0 && !kept {
+            // from there on is `MeshletFoliage::shade`, or its core. Grown, their shade came and went in
+            // patches as one flew)
+            if orthographic_view && !kept {
                 left = 1.4286 * (1.0 - smoothstep(0.5, 2.0, tolerated / between.x));
                 fade = MESHLET_FADE_KEPT_PIECES;
             }
@@ -95,7 +100,6 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     }
     // (an orthographic view without a camera to judge by is a shadow map that is kept: what is in
     // it may not hang on where the camera is)
-    let orthographic_view = view.clip_from_view[3][3] == 1.0;
     let eye = select(view.world_position, lod_camera.xyz, lod_camera.w > 0.0);
     var here = 1.0;
     if !orthographic_view || lod_camera.w > 0.0 {

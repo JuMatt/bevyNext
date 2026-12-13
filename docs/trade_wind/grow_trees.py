@@ -396,7 +396,7 @@ def daylight(c, spec, p, n):
     into, leaves pass on much of what falls on them: its hollows are dim, not black."""
     floor = spec["crown"] * 0.15 if spec["trunk"] > 1 else -9.0
     sky = openness(c["light"], c["lo"], c["voxel"], p, n, 7.0, floor)
-    return 1 - (1 - sky) ** 1.45 if "tuft" in spec else sky
+    return 1 - (1 - sky) ** 2.0 if "tuft" in spec else sky
 
 
 def creases(c, spec, p, around):
@@ -473,12 +473,14 @@ def surface(c, soft):
 
 
 def core(c, deep):
-    """The surface `deep` metres inside the crown's, coarse: the foliage behind the leaves."""
+    """The surface `deep` metres inside the crown's, coarse: the foliage behind the leaves. (Of a grown
+    crown its dark inside.)"""
     from skimage import measure
     step = max(1, int(round(0.34 / c["voxel"])))
+    field = c["field"]
     if "inside" in c:
-        deep = 0.0
-    field = ndimage.gaussian_filter(c.get("inside", c["field"]), step / 2.5)[::step, ::step, ::step]
+        field, deep = c["inside"], 0.0
+    field = ndimage.gaussian_filter(field, step / 2.5)[::step, ::step, ::step]
     v, f, _, _ = measure.marching_cubes(np.pad(field, 1, constant_values=0.75), -deep)
     p = (v - 1) * c["voxel"] * step + c["lo"]
     n = vertex_normals(p, f)
@@ -823,11 +825,11 @@ def patches(at, size):
     return out
 
 
-def save_leaves(path, at, levels, core, length, out):
+def save_leaves(path, at, levels, surfaces, length, out):
     """`MeshletMesh::from_foliage`'s leaves: how many, how long on average, how many patches and
     where each ends; then for each level the points and the triangles a leaf has, the pieces it
     can lose one by one, its triangles, and every leaf's points (position, normal, texture
-    coordinates). Then the core: points, triangles. `out`: how far out each leaf stands, by which
+    coordinates). Then the core, and what casts the crown's shade: points, triangles. `out`: how far out each leaf stands, by which
     they are kept."""
     size = 512 // levels[-1][4]
     runs = patches(at, size)
@@ -839,8 +841,8 @@ def save_leaves(path, at, levels, core, length, out):
         for p, u, n, tri, pieces in levels:
             h.write(struct.pack("<III", p.shape[1], len(tri), pieces) + tri.astype("<u4").tobytes())
             h.write(np.concatenate([p, n, u], 2)[order].astype("<f4").tobytes())
-        cp, cn, cu, ct = core
-        h.write(struct.pack("<II", len(cp), ct.size) + np.c_[cp, cn, cu].astype("<f4").tobytes() + ct.astype("<u4").tobytes())
+        for p, n, u, t in surfaces:
+            h.write(struct.pack("<II", len(p), t.size) + np.c_[p, n, u].astype("<f4").tobytes() + t.astype("<u4").tobytes())
 
 
 def leaf_mesh(kind, stem, direction, face, length, band, outlines, rng):
@@ -1126,7 +1128,14 @@ def grow(name, outlines):
     middle = levels[0][0].mean(1)
     stands = ndimage.map_coordinates(c["depth"], ((middle - c["lo"]) / c["voxel"]).T, order=1, mode="nearest")
     stands = stands / length.mean() + np.random.default_rng(spec["seed"] + 99).uniform(0, 0.35, len(stands))
-    save_leaves(f"{OUT}/{name}.leaves", stem, [(a + up, place(u), n_, t, k) for a, u, n_, t, k in levels], (cp + up, cn, cu, cf), length.mean(), stands)
+    # (its shade is that of the whole crown, however near or far; half a metre in, where there are leaves
+    # a metre deep and the light goes down among them)
+    if "inside" in c:
+        sp, sn, sf = core(dict(field=c["depth"], lo=c["lo"], voxel=c["voxel"]), 0.55 * spec["tuft"] / 0.6)
+    else:
+        sp, sn, sf = core(c, 0.2 if "tuft" in spec else 0.16 + 0.1 * spec["head"])
+    su = np.c_[code + 0.02 + 0.93 * np.clip(reach(sp), 0, 1), sky[tree.query(sp)[1]]]
+    save_leaves(f"{OUT}/{name}.leaves", stem, [(a + up, place(u), n_, t, k) for a, u, n_, t, k in levels], [(cp + up, cn, cu, cf), (sp + up, sn, su, sf)], length.mean(), stands)
     wp, p = wp + up, p + up
     save_glb(f"{OUT}/{name}.glb", name, [(wp, vertex_normals(wp, wt), wu, wt), leaves_and_core])
     # The shell: position, normal, and where a leaf has texture coordinates: 8 for each plant up to
@@ -1139,7 +1148,7 @@ def grow(name, outlines):
         h.write(np.c_[p, n, uv].astype("<f4").tobytes()); h.write(f.astype("<u4").tobytes())
     seen = form(name, c, spec)
     made = f"{len(c['tufts'])} tufts, {len(q)} shoots" if "ends" in c else f"{len(c['heads'])} heads, {len(q)} sprigs"
-    print(f"{name}: form {100 * seen:.0f} % met, {made}, {len(stem)} leaves, openness {(0.81 * (1 - (band + 0.5) / BANDS)).mean():.2f}, core {len(cf)}, wood {len(wt)} ({stout} stout), "
+    print(f"{name}: form {100 * seen:.0f} % met, {made}, {len(stem)} leaves, openness {(0.81 * (1 - (band + 0.5) / BANDS)).mean():.2f}, core {len(cf)}, shade {len(sf)}, wood {len(wt)} ({stout} stout), "
           f"shell {len(f)}, openness {sky.mean():.2f}, {time.time() - start:.1f} s", flush=True)
     return c, (p - up, n, f, sky)
 

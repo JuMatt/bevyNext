@@ -99,6 +99,10 @@ pub struct MeshletFoliage<'a> {
     /// The core's coarser levels, nearest first: the error each comes in at, and how far it is
     /// simplified. (It is seen between the leaves: more may be wrong with it than with what is seen)
     pub core_coarser: &'a [[f32; 2]],
+    /// What casts the crown's shade, where the core lies too deep in it to do so: a closed surface not
+    /// far under the leaves. Shadow maps draw it, from the nearest until the shell is whole, so that
+    /// the shade is the same whichever leaves are still there; no other view does.
+    pub shade: Option<&'a Mesh>,
     /// The leaves' levels of detail, the finest first, each with all the leaves in the same order.
     /// The last is the one that is thinned: every piece of it (a leaf, or part of one) is four
     /// points and two triangles, the first point the one it shrinks into.
@@ -192,6 +196,9 @@ fn foliage_share_error(share: f32, thin: [f32; 2], of: fn(f32, [f32; 2]) -> f32)
     }
     high
 }
+
+/// [`fade_code`]'s kind for what only shadow maps draw ([`MeshletFoliage::shade`]).
+const MESHLET_FADE_SHADE: u32 = 7;
 
 /// How a cluster comes and goes, for `MeshletAabbErrorOffset::child_offset`, which clusters have no
 /// other use for: 0 not at all; else what it does in the top three bits (1: comes in pixel by
@@ -734,6 +741,18 @@ impl MeshletMesh {
                 &mut all_groups,
                 &mut bvh,
             )?;
+            if let Some(shade) = foliage.shade {
+                // (its own core, of one level)
+                add_core(
+                    &MeshletFoliage { core: shade, core_coarser: &[], ..*foliage },
+                    &mut vertex_buffer,
+                    &mut position_only_vertex_remap,
+                    &mut meshlets,
+                    &mut cull_data,
+                    &mut all_groups,
+                    &mut bvh,
+                )?;
+            }
             add_leaves(
                 foliage,
                 &mut vertex_buffer,
@@ -886,6 +905,9 @@ fn add_core(
         // the others are, for a crown's surface: in a shadow map they are all as far from the light)
         for cull_data in &mut new_cull_data {
             cull_data.fade = match (levels.len(), k) {
+                (1, _) if foliage.shade.is_some_and(|shade| core::ptr::eq(shade, foliage.core)) => {
+                    MESHLET_FADE_SHADE << 29
+                }
                 (1, _) => 0,
                 (_, 0) => fade_code(1, [0.0005, 0.001]),
                 _ => fade_code(1, [from, from * CORE_LEVELS_MEET]),

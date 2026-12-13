@@ -319,6 +319,7 @@ pub fn foliage(seed: u32) -> MeshletMesh {
             // (the nuts are to be seen for a while yet)
             core_until: 0.45,
             core_coarser: &[],
+            shade: None,
             levels: &levels,
             patches: &runs,
             thin: THIN,

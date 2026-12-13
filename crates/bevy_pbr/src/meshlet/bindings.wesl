@@ -90,6 +90,8 @@ const MESHLET_FADE_NONE: u32 = 0u;
 const MESHLET_FADE_PIXELS: u32 = 1u;
 const MESHLET_FADE_PIECES: u32 = 2u;
 const MESHLET_FADE_KEPT_PIECES: u32 = 6u;
+/// What casts a crown's shade (`MeshletFoliage::shade`): in shadow maps only, and there whole.
+const MESHLET_FADE_SHADE: u32 = 7u;
 /// How far behind its outermost leaves a crown's closed surface lies in a shadow map, in metres.
 const MESHLET_CROWN_DEPTH: f32 = 0.45;
 

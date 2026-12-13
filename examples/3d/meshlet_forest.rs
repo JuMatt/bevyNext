@@ -2571,6 +2571,9 @@ fn grown_foliage(name: &str) -> MeshletMesh {
     let [core_points, core_indices] = words(2)[..] else { unreachable!() };
     let core = vertices(words(core_points as usize * 8));
     let core = plant_mesh(&core, words(core_indices as usize));
+    let [shade_points, shade_indices] = words(2)[..] else { unreachable!() };
+    let shade = vertices(words(shade_points as usize * 8));
+    let shade = plant_mesh(&shade, words(shade_indices as usize));
     // (a frond is many blades: it keeps them longer, and is gone sooner than a leaf of its length)
     let frond = levels[0].points > 40;
     let [round, fold, corners] = if frond { [0.014 + 0.055 * length, 0.018 + 0.095 * length, 0.025 + 0.16 * length] } else { [0.012 + 0.11 * length, 0.016 + 0.16 * length, 0.025 + 0.3 * length] };
@@ -2590,6 +2593,7 @@ fn grown_foliage(name: &str) -> MeshletMesh {
             core: &core,
             core_until: 0.0,
             core_coarser: &[[0.1, 0.16], [0.28, 0.34]],
+            shade: Some(&shade),
             levels: &levels,
             patches: &patches,
             thin: [corners, far * 1.96],

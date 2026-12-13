@@ -239,6 +239,10 @@ const LEAF_LENGTH: array<f32, 5> = array<f32, 5>(0.25, 0.2, 0.36, 0.12, 0.28);
 @if(MESHLET_MESH_MATERIAL_PASS)
 const LEAF_CLEAR: array<f32, 5> = array<f32, 5>(0.70, 0.71, 0.68, 0.76, 0.69);
 
+/// How much of what the crown's form says of the sun's way in is left to the shadow maps near by.
+@if(MESHLET_MESH_MATERIAL_PASS)
+const NEAR_SUN: f32 = 1.0;
+
 /// The foliage of a grown plant: its leaves (texture coordinates in the leaves' atlas, the band they
 /// are in saying how open to the sky they are, and 2 down it for each plant before theirs), or its
 /// crown's closed surface (8 and more across: 8 a plant, the foliage tile's layer, how high in the
@@ -344,7 +348,11 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
     // The sun gets in where it stands in the part of the sky this point sees: a cone round the way
     // out, as wide as the point is open; and to the leaves that others do not cover
     let edge = sqrt(1.0 - min(open * 1.1, 1.0));
-    out.sun = smoothstep(edge - 0.3, edge + 0.2, dot(bent, sun)) * mix(sun_cavity, 1.0, 0.1);
+    // (near by the shadow maps know which leaves the sun gets to: guessed from the crown's form as
+    // well, its light was taken twice, and trees grew darker as one came near. As they come in,
+    // `canopy_shade`)
+    let judged = select(0.0, 1.0 - smoothstep(62.0, 125.0, distance), leaf) * NEAR_SUN;
+    out.sun = mix(smoothstep(edge - 0.3, edge + 0.2, dot(bent, sun)), 1.0, judged) * mix(sun_cavity, 1.0, 0.1);
     // Each plant a tone of its own, between a yellow and a blue green, lighter or darker; and
     // some in flush, the new leaves paler and redder
     let at = origin.xz + globals.origin;
@@ -352,7 +360,8 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
     let g = hash2(floor(at.yx * 0.53) + 1.5);
     let hue = mix(vec3<f32>(0.84, 0.98, 1.08), vec3<f32>(1.18, 1.04, 0.86), h);
     let light = mix(0.74, 1.32, g * g * 0.6 + g * 0.4);
-    out.albedo *= hue * light * stand_tone(at);
+    // (a little lighter than their leaves' own green: crowns with hollows in them keep more of the light)
+    out.albedo *= hue * light * stand_tone(at) * 1.04;
     out.bent = bent;
     return out;
 }
