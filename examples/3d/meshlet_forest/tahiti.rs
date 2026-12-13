@@ -1345,7 +1345,7 @@ const GLADES: &[(f64, f64, f32)] = &[(-17.856137, -149.251059, 175.0)];
 /// of Tahiti's west coast where chapter 4 ends and chapter 5 dawns (`journey.rs` finds it as the
 /// steepest ground a few metres up at the water's edge there, clear of rivers; the forest
 /// covered the first spot it found, and the dawn under the trees was black).
-pub const BARE: &[(f64, f64, f32)] = &[(-17.60274, -149.61398, 30.0)];
+pub const BARE: &[(f64, f64, f32)] = &[(-17.60274, -149.61398, 30.0), (-17.609825, -149.495237, 26.0)];
 
 const KNOWN_PASSES: &[(&str, f64, f64, f32)] = &[
     // Hava'e pass, the Teahupo'o break, off the village (-17.8465, -149.267)
@@ -2605,6 +2605,65 @@ pub fn rebake_sun(mut state: ResMut<SunBake>, island: Option<Res<Island>>, bake:
         }
         (wanted, bake_image.data.unwrap_or_default(), bounce_image.data.unwrap_or_default())
     }));
+}
+
+/// Where the mountain already keeps the sun off everything about the eye (a valley at dawn, a whole
+/// coast under a peak), the trees' own shadows are shadows in the shade: the bake has the light at
+/// nothing there, and the shadow maps, at their dearest just then with the sun so low, show nothing.
+/// They are not drawn, nor the shafts of sun in the air. (At the ledge of the journey's fifth
+/// morning: 18 ms of a 57 ms frame.)
+pub fn shadows_in_the_shade(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    bake: Option<Res<TreeBake>>,
+    images: Res<Assets<Image>>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    mut lights: Query<(Entity, &mut DirectionalLight, Has<bevy::light::VolumetricLight>)>,
+    origin: Res<MapOrigin>,
+    mut state: Local<(f32, bool, bool)>,
+) {
+    let (next, shaded, shafts) = &mut *state;
+    let (Some(bake), Some(eye)) = (bake, cameras.iter().next()) else { return };
+    if time.elapsed_secs() < *next || super::env_or("SHADOWS", 1u8) == 0 {
+        return;
+    }
+    *next = time.elapsed_secs() + 0.25;
+    let Some(image) = images.get(&bake.bake) else { return };
+    let Some(data) = image.data.as_ref() else { return };
+    let (w, h) = (image.width() as i32, image.height() as i32);
+    let at = (origin.map(eye.translation()).xz() - bake.grid.xy()) / bake.grid.zw();
+    // (as far as the last shadow map reaches, and a little more to come out of the shade than to
+    // go into it)
+    let reach = if *shaded { 9 } else { 8 };
+    let (ci, cj) = (at.x as i32, at.y as i32);
+    let mut most = 0u8;
+    for j in cj - reach..=cj + reach {
+        for i in ci - reach..=ci + reach {
+            if i >= 0 && j >= 0 && i < w && j < h {
+                most = most.max(data[(j as usize * w as usize + i as usize) * 4 + 2]);
+            } else {
+                most = 255;
+            }
+        }
+    }
+    let now = most < if *shaded { 14 } else { 6 };
+    if super::env_or("SHADE_LOG", 0u8) != 0 {
+        let row: Vec<u8> = (-8..=8).map(|i| data[((cj * w + ci + i).clamp(0, w * h - 1) as usize) * 4 + 2]).collect();
+        info!("SHADE_LOG: most {most} at texel {ci},{cj}; west to east {row:?}");
+    }
+    for (entity, mut light, volumetric) in &mut lights {
+        *shafts |= volumetric;
+        if light.shadow_maps_enabled == now {
+            light.shadow_maps_enabled = !now;
+            if now {
+                commands.entity(entity).remove::<bevy::light::VolumetricLight>();
+            } else if *shafts {
+                commands.entity(entity).insert(bevy::light::VolumetricLight);
+            }
+            info!("Shadow maps {}: the mountain {} the sun here.", if now { "off" } else { "on" }, if now { "has" } else { "leaves" });
+        }
+    }
+    *shaded = now;
 }
 
 /// The island's streaming state.

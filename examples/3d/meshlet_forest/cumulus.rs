@@ -64,7 +64,14 @@ pub struct CumulusMaterial {
     #[texture(8)]
     #[sampler(9)]
     clear: Handle<Image>,
+    /// x: how far the clouds are looked for, metres (no further than the air lets one see).
+    #[uniform(10)]
+    far: Vec4,
 }
+
+/// How far one sees, metres, as the journey's weather has it: what is beyond is not drawn.
+#[derive(Resource)]
+pub struct Seeing(pub f32);
 
 impl Material for CumulusMaterial {
     fn fragment_shader() -> ShaderRef {
@@ -117,6 +124,7 @@ impl Plugin for CumulusPlugin {
         app.world_mut().resource_mut::<Assets<Image>>().insert(SHADE_MAP.id(), image).expect("a handle of its own");
         app.add_plugins(MaterialPlugin::<CumulusMaterial>::default())
             .init_resource::<CloudShade>()
+            .insert_resource(Seeing(f32::MAX))
             .add_systems(PostStartup, spawn)
             .add_systems(PostUpdate, (follow.before(bevy::transform::TransformSystems::Propagate), shade));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -654,6 +662,7 @@ fn spawn(
             noise: images.add(noise_image(noise)),
             plan: images.add(plan),
             clear: images.add(clear),
+            far: Vec4::splat(72_000.0),
         })),
         // (drawn after the sea and before what flies; the shader reads the scene's depth)
         Transform::from_scale(Vec3::splat(40_000.0)),
@@ -677,6 +686,7 @@ fn follow(
     mut materials: ResMut<Assets<CumulusMaterial>>,
     older: Res<Assets<CloudMaterial>>,
     origin: Res<MapOrigin>,
+    seeing: Res<Seeing>,
 ) {
     let (Ok(camera), Ok((mut sphere, handle))) = (cameras.single(), skies.single_mut()) else {
         return;
@@ -690,8 +700,11 @@ fn follow(
     let Some(now) = materials.get(&handle.0) else { return };
     let grown = standing(cover);
     let stale = now.caps.chunks_exact(2).any(|cap| cap[0].w > 0.0 && (cap[1].w - grown).abs() > 1e-3);
-    if stale || now.sky.truncate().distance(sky.truncate()) > 1e-3 || now.place != place {
+    // (the veil leaves a fiftieth of what is at 1.8 times the visibility)
+    let far = (seeing.0 * 1.8).clamp(3000.0, 72_000.0);
+    if stale || now.sky.truncate().distance(sky.truncate()) > 1e-3 || now.place != place || (now.far.x - far).abs() > 200.0 {
         if let Some(mut material) = materials.get_mut(&handle.0) {
+            material.far.x = far;
             material.sky = sky.with_w(material.sky.w);
             material.place = place;
             for cap in material.caps.chunks_exact_mut(2).filter(|cap| cap[0].w > 0.0) {

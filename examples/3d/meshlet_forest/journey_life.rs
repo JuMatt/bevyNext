@@ -29,7 +29,7 @@ pub const PERCH_LOG: u32 = 20;
 const BREATH: u32 = 901;
 
 /// The bird's body above a perch's surface when it rests there.
-const PERCH_REST: f32 = 0.08;
+pub const PERCH_REST: f32 = 0.08;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {

@@ -5,6 +5,8 @@ import package::meshlet::bindings::{InstancedOffset, raster_instance};
 @group(0) @binding(0) var<storage, read> meshlet_visibility_buffer: array<u64>;
 @elif(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
 @group(0) @binding(0) var meshlet_visibility_buffer: texture_storage_2d<r64uint, read>;
+@elif(MESHLET_VISIBILITY_BUFFER_STORAGE)
+@group(0) @binding(0) var<storage, read> meshlet_visibility_buffer: array<u32>;
 @else
 @group(0) @binding(0) var meshlet_visibility_buffer: texture_storage_2d<r32uint, read>;
 @group(0) @binding(1) var<storage, read> meshlet_raster_clusters: array<InstancedOffset>;  // Per cluster
@@ -14,7 +16,14 @@ import package::meshlet::bindings::{InstancedOffset, raster_instance};
 var<immediate> view_size: vec2<u32>;
 
 /// Reads the storage-buffer visibility buffer, treating anything outside the view as empty.
-@if(MESHLET_VISIBILITY_BUFFER_STORAGE)
+@if(MESHLET_VISIBILITY_BUFFER_STORAGE && !MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
+fn load_visibility(position: vec2<f32>) -> u32 {
+    let coord = vec2<u32>(position);
+    if any(coord >= view_size) { return 0u; }
+    return meshlet_visibility_buffer[coord.y * view_size.x + coord.x];
+}
+
+@if(MESHLET_VISIBILITY_BUFFER_STORAGE && MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
 fn load_visibility(position: vec2<f32>) -> u64 {
     let coord = vec2<u32>(position);
     if any(coord >= view_size) { return 0lu; }

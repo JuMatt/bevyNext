@@ -130,6 +130,9 @@ pub struct Kit {
     baked: Vec<Handle<TreeMaterial>>,
     cells: [HashMap<(i32, i32), Vec<Entity>>; 3],
     pending: [HashMap<(i32, i32), Task<Vec<Vec<Transform>>>>; 3],
+    /// The story's own rocks ([`PLACED`]), and each set's material wet.
+    placed: Vec<Entity>,
+    wet: Vec<Option<Handle<TreeMaterial>>>,
 }
 
 /// The kit being read and baked on background threads.
@@ -310,7 +313,7 @@ pub fn finish_kit(
         .collect();
     info!("Props: {} pieces in {} sets ready.", pieces.len(), sets.len());
     let info = Arc::new(pieces.iter().map(|p| PieceInfo { class: p.class, size: p.size }).collect());
-    commands.insert_resource(Kit { pieces, info, sets, baked: Vec::new(), cells: default(), pending: default() });
+    commands.insert_resource(Kit { pieces, info, sets, baked: Vec::new(), cells: default(), pending: default(), placed: Vec::new(), wet: Vec::new() });
     commands.remove_resource::<KitLoading>();
 }
 
@@ -346,6 +349,83 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 /// Changing it plants the cells about the changed places again (`KEEP_CLEAR_CHANGED`).
 pub static KEEP_CLEAR: std::sync::Mutex<Vec<Vec3>> = std::sync::Mutex::new(Vec::new());
 pub static KEEP_CLEAR_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A rock put somewhere on purpose: which piece, where (map coordinates), and whether it is wet and
+/// black, as the shore's are.
+#[derive(Clone, Copy)]
+pub struct Placed {
+    pub piece: &'static str,
+    pub at: Transform,
+    pub wet: bool,
+}
+
+/// The rocks the story has placed (the ledge she lands on out of the storm, the mountain's top).
+static PLACED: std::sync::Mutex<Vec<Placed>> = std::sync::Mutex::new(Vec::new());
+static PLACED_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn place(rocks: Vec<Placed>) {
+    if let Ok(mut placed) = PLACED.lock() {
+        *placed = rocks;
+    }
+    PLACED_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The best place to stand on `rocks` within `reach` metres of `about`: high, fairly level, and
+/// towards `towards` rather than away from it. None if there is nothing there.
+pub fn stand_on(rocks: &[Placed], about: Vec2, reach: f32, towards: Vec2) -> Option<Vec3> {
+    const CELL: f32 = 0.08;
+    let n = (reach / CELL) as i32;
+    let side = (2 * n + 1) as usize;
+    let mut tops = vec![f32::MIN; side * side];
+    for rock in rocks {
+        let Some((mesh, size, _)) = read_mesh(&root().join(format!("props/{}.mesh", rock.piece))) else { continue };
+        if rock.at.translation.xz().distance(about) > reach + size.length() * rock.at.scale.max_element() {
+            continue;
+        }
+        let Some(positions) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()) else { continue };
+        let points: Vec<Vec3> = positions.iter().map(|q| rock.at.transform_point(Vec3::from(*q))).collect();
+        let Some(Indices::U32(indices)) = mesh.indices() else { continue };
+        for tri in indices.chunks_exact(3) {
+            let [a, b, c] = [points[tri[0] as usize], points[tri[1] as usize], points[tri[2] as usize]];
+            let q = [a, b, c].map(|v| (v.xz() - about) / CELL);
+            let (lo, hi) = (q[0].min(q[1]).min(q[2]).ceil().as_ivec2(), q[0].max(q[1]).max(q[2]).floor().as_ivec2());
+            let det = (q[1] - q[0]).perp_dot(q[2] - q[0]);
+            if det.abs() < 1e-9 {
+                continue;
+            }
+            for j in lo.y.max(-n)..=hi.y.min(n) {
+                for i in lo.x.max(-n)..=hi.x.min(n) {
+                    let p = Vec2::new(i as f32, j as f32) - q[0];
+                    let (v, w) = (p.perp_dot(q[2] - q[0]) / det, (q[1] - q[0]).perp_dot(p) / det);
+                    if v >= 0.0 && w >= 0.0 && v + w <= 1.0 {
+                        let slot = (j + n) as usize * side + (i + n) as usize;
+                        tops[slot] = tops[slot].max(a.y + (b.y - a.y) * v + (c.y - a.y) * w);
+                    }
+                }
+            }
+        }
+    }
+    let mut best: Option<(f32, Vec3)> = None;
+    for j in 2..side - 2 {
+        for i in 2..side - 2 {
+            let h = tops[j * side + i];
+            let off = Vec2::new(i as f32 - n as f32, j as f32 - n as f32) * CELL;
+            if h == f32::MIN || off.length() > reach {
+                continue;
+            }
+            let (mut low, mut high) = (h, h);
+            for (di, dj) in [(-2i32, 0i32), (2, 0), (0, -2), (0, 2), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+                let g = tops[(j as i32 + dj) as usize * side + (i as i32 + di) as usize];
+                (low, high) = (low.min(g), high.max(g));
+            }
+            let score = h - 2.5 * (high - low) + 0.22 * off.dot(towards);
+            if best.is_none_or(|b| score > b.0) {
+                best = Some((score, Vec3::new(about.x + off.x, h, about.y + off.y)));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
 
 /// Plants cell `key` of tier `tier`: each piece's instances, in map coordinates.
 fn plant(dem: &Dem, pieces: &[PieceInfo], tier: usize, key: (i32, i32)) -> Vec<Vec<Transform>> {
@@ -591,6 +671,33 @@ pub fn stream_props(
                 })
             })
             .collect();
+    }
+    if PLACED_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        for entity in kit.placed.drain(..) {
+            commands.entity(entity).despawn();
+        }
+        kit.wet.resize(kit.sets.len(), None);
+        let rocks = PLACED.lock().map(|p| p.clone()).unwrap_or_default();
+        for rock in rocks {
+            let Some(k) = PIECES.iter().position(|p| p.0 == rock.piece) else { continue };
+            let set = kit.pieces[k].set;
+            let dry = kit.baked[set].clone();
+            let material = if rock.wet {
+                kit.wet[set]
+                    .get_or_insert_with(|| {
+                        let mut wet = tree_materials.get(&dry).cloned().unwrap();
+                        wet.base.base_color = Color::srgb(0.30, 0.31, 0.33);
+                        wet.base.perceptual_roughness = 0.55;
+                        wet.base.reflectance = 0.5;
+                        tree_materials.add(wet)
+                    })
+                    .clone()
+            } else {
+                dry
+            };
+            let cell = (ChildOf(origin.root), MeshletMesh3d(kit.pieces[k].mesh.clone()), MeshMaterial3d(material), MeshletCell::new(vec![rock.at]));
+            kit.placed.push(commands.spawn(cell).id());
+        }
     }
     let eye3 = origin.map(camera.translation());
     let eye = eye3.xz();

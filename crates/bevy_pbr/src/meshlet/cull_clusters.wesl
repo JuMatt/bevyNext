@@ -148,7 +148,11 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     if sw_raster {
         let aabb_size = (screen_aabb.max.xy - screen_aabb.min.xy) * view.viewport.zw;
         let two_sided = (meshlet_instance_uniforms[instance_id].flags & MESH_FLAGS_MESHLET_TWO_SIDED_BIT) != 0u;
-        sw_raster = all(aabb_size <= vec2<f32>(select(software_raster_px, software_raster_leaf_px, two_sided)));
+        // (leaves in software however large their cluster, in the camera's view: it is a large box of
+        // small triangles. In a shadow map the far ones are crowns drawn as a few large faces, which
+        // the hardware fills far faster: 9 ms of a 44 ms frame at dawn in the forest)
+        let leaves = two_sided && !orthographic;
+        sw_raster = all(aabb_size <= vec2<f32>(select(software_raster_px, software_raster_leaf_px, leaves)));
     }
 
     // Software clusters fill the raster cluster buffer from the left, hardware ones from the

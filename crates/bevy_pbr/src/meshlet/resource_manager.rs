@@ -64,7 +64,7 @@ pub struct ResourceManager {
     /// last frame's pyramid to another user (with screen-space ambient occlusion on, trees
     /// were culled against foreign data on about one frame in three).
     depth_pyramids: EntityHashMap<DepthPyramidPair>,
-    /// Per-view 64-bit visibility buffers, used when [`Self::visibility_buffer_storage`] is set
+    /// Per-view visibility buffers (64-bit, a shadow view's 32-bit), used when [`Self::visibility_buffer_storage`] is set
     visibility_buffers: EntityHashMap<Buffer>,
     /// Whether non-shadow views keep their 64-bit visibility buffer in a storage buffer written
     /// with 64-bit atomic max, because the GPU lacks [`WgpuFeatures::TEXTURE_INT64_ATOMIC`]
@@ -105,6 +105,16 @@ impl ResourceManager {
                 }
                 (true, _) => storage_buffer_sized(false, None),
                 (false, access) => texture_storage_2d(TextureFormat::R64Uint, access),
+            };
+        // And for a shadow view's, depth alone, 32 bits: in a buffer too where the other is (texture
+        // atomics cost an M2 some ten times as much)
+        let shadow_visibility_buffer_entry =
+            |access: StorageTextureAccess| match (visibility_buffer_storage, access) {
+                (true, StorageTextureAccess::ReadOnly) => {
+                    storage_buffer_read_only_sized(false, None)
+                }
+                (true, _) => storage_buffer_sized(false, None),
+                (false, access) => texture_storage_2d(TextureFormat::R32Uint, access),
             };
         let needs_dispatch_remap =
             cluster_buffer_slots > render_device.limits().max_compute_workgroups_per_dimension;
@@ -194,7 +204,7 @@ impl ResourceManager {
                 "meshlet_clear_visibility_buffer_shadow_view_bind_group_layout",
                 &BindGroupLayoutEntries::single(
                     ShaderStages::COMPUTE,
-                    texture_storage_2d(TextureFormat::R32Uint, StorageTextureAccess::WriteOnly),
+                    shadow_visibility_buffer_entry(StorageTextureAccess::WriteOnly),
                 ),
             ),
             first_instance_cull_bind_group_layout: BindGroupLayoutDescriptor::new(
@@ -372,7 +382,7 @@ impl ResourceManager {
                         texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly)
                     };
                     (
-                        texture_storage_2d(TextureFormat::R32Uint, StorageTextureAccess::ReadOnly),
+                        shadow_visibility_buffer_entry(StorageTextureAccess::ReadOnly),
                         write_only_r32float(),
                         write_only_r32float(),
                         write_only_r32float(),
@@ -421,7 +431,7 @@ impl ResourceManager {
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
                         storage_buffer_read_only_sized(false, None),
-                        texture_storage_2d(TextureFormat::R32Uint, StorageTextureAccess::Atomic),
+                        shadow_visibility_buffer_entry(StorageTextureAccess::Atomic),
                         uniform_buffer::<ViewUniform>(true),
                     ),
                 ),
@@ -437,7 +447,7 @@ impl ResourceManager {
                 "meshlet_resolve_depth_shadow_view_bind_group_layout",
                 &BindGroupLayoutEntries::single(
                     ShaderStages::FRAGMENT,
-                    texture_storage_2d(TextureFormat::R32Uint, StorageTextureAccess::ReadOnly),
+                    shadow_visibility_buffer_entry(StorageTextureAccess::ReadOnly),
                 ),
             ),
             resolve_material_depth_bind_group_layout: BindGroupLayoutDescriptor::new(
@@ -573,8 +583,8 @@ pub struct MeshletViewResources {
 
 /// A view's visibility buffer.
 ///
-/// Shadow views, and every view on GPUs with [`WgpuFeatures::TEXTURE_INT64_ATOMIC`], use a storage
-/// texture. Otherwise non-shadow views use a storage buffer of `u64`s, row-major and
+/// Views on GPUs with [`WgpuFeatures::TEXTURE_INT64_ATOMIC`] use a storage texture. Otherwise they use
+/// a storage buffer of `u64`s (shadow views, which keep the depth alone, of `u32`s), row-major and
 /// `MeshletViewResources::view_size.x` wide.
 pub enum MeshletVisibilityBuffer {
     Texture(CachedTexture),
@@ -701,12 +711,7 @@ pub fn prepare_meshlet_per_frame_resources(
         .view_cell_visibility
         .retain(|view_entity, _| views.contains(*view_entity));
 
-    // Where the camera is, for the shadow views' caster distance
-    let camera_position = views
-        .iter()
-        .find(|(_, _, _, (camera, _), _)| camera.is_some())
-        .map(|(_, view, ..)| view.world_from_view.translation());
-    let caster_distance = lod_settings.shadow_caster_distance;
+    let caster_height = lod_settings.shadow_caster_height;
 
     for (view_entity, view, render_layers, (_, shadow_view), light) in &views {
         let not_shadow_view = shadow_view.is_none();
@@ -723,16 +728,20 @@ pub fn prepare_meshlet_per_frame_resources(
         bits.clear();
         bits.resize(instance_manager.scene_cell_count.div_ceil(32) as usize, 0);
         let view_layers = render_layers.unwrap_or(&RenderLayers::default()).clone();
-        // Shadow views leave out cells too far from the camera for their shadows to matter
-        // (`MeshletLodSettings::shadow_caster_distance`)
-        let too_far = match (shadow_view, camera_position) {
-            (Some(_), Some(camera)) if caster_distance > 0.0 => {
-                // (an orthographic shadow map's half side)
-                let reach = view.clip_from_view.x_axis.x.abs().max(1e-6).recip();
-                Some((camera, reach * core::f32::consts::SQRT_2 + caster_distance))
-            }
-            _ => None,
-        };
+        // Shadow views leave out cells from which nothing can shade what is in their box
+        // (`MeshletLodSettings::shadow_caster_height`): how far towards the light from its near
+        // plane's middle, which is where the view stands
+        let too_far = (shadow_view.is_some()
+            && caster_height > 0.0
+            && view.clip_from_view.w_axis.w == 1.0)
+            .then(|| {
+                let to_light = Vec3::from(view.world_from_view.affine().matrix3.z_axis).normalize();
+                (
+                    view.world_from_view.translation(),
+                    to_light,
+                    caster_height / to_light.y.max(0.03),
+                )
+            });
         let cells = instance_manager.cells.get();
         for (cell_index, (_, layers, not_shadow_caster)) in
             instance_manager.cell_entities.iter().enumerate()
@@ -741,10 +750,10 @@ pub fn prepare_meshlet_per_frame_resources(
             // and the cell is not a shadow caster, hide the cell for this view
             let mut hidden =
                 !view_layers.intersects(layers) || (shadow_view.is_some() && *not_shadow_caster);
-            if !hidden && let Some((camera, distance)) = too_far {
+            if !hidden && let Some((near, to_light, reach)) = too_far {
                 let cell = &cells[cell_index];
-                let outside = ((cell.center - camera).abs() - cell.half_extent).max(Vec3::ZERO);
-                hidden = outside.length_squared() > distance * distance;
+                let nearest = (cell.center - near).dot(to_light) - cell.half_extent.dot(to_light.abs());
+                hidden = nearest > reach;
             }
             if hidden {
                 bits[cell_index / 32] |= 1 << (cell_index % 32);
@@ -789,8 +798,9 @@ pub fn prepare_meshlet_per_frame_resources(
             },
         );
 
-        let visibility_buffer = if not_shadow_view && resource_manager.visibility_buffer_storage {
-            let size = size_of::<u64>() as u64 * view.viewport.z as u64 * view.viewport.w as u64;
+        let visibility_buffer = if resource_manager.visibility_buffer_storage {
+            let texel = if not_shadow_view { size_of::<u64>() } else { size_of::<u32>() };
+            let size = texel as u64 * view.viewport.z as u64 * view.viewport.w as u64;
             let buffer = match resource_manager.visibility_buffers.get(&view_entity) {
                 Some(buffer) if buffer.size() == size => buffer.clone(),
                 _ => {

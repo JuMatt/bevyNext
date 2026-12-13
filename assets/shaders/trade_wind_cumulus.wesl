@@ -36,6 +36,8 @@ import bevy_pbr::prepass::utils::prepass_depth;
 /// 1400 and 2300 m over their base (g, b, a: `STOREYS` in `cumulus.rs`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var clear: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var clear_sampler: sampler;
+/// x: how far clouds are looked for, metres.
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var<uniform> seeing: vec4<f32>;
 
 /// As `cumulus.rs` has them.
 const TILE: f32 = 98304.0;
@@ -48,7 +50,6 @@ const TEXEL: f32 = 1.0 / 112.0;
 /// The highest a cloud reaches over the common base, and how far below it the lowest hangs.
 const REACH: f32 = 5200.0;
 const HANG: f32 = 160.0;
-const FAR: f32 = 72000.0;
 
 /// Extinction in metres: real cumulus is opaque within a few tens of metres, which is what gives
 /// it a surface.
@@ -167,12 +168,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let low = sky.y - HANG;
     let high = sky.y + REACH;
     var t0 = 0.0;
-    var t1 = FAR;
+    let far = seeing.x;
+    var t1 = far;
     if abs(ray.y) > 1e-5 {
         let a = (low - eye.y) / ray.y;
         let b = (high - eye.y) / ray.y;
         t0 = max(min(a, b), 0.0);
-        t1 = min(max(a, b), FAR);
+        t1 = min(max(a, b), far);
     } else if eye.y < low || eye.y > high {
         discard;
     }
@@ -417,7 +419,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let haze = 1.0 - exp(-met / 52000.0);
     let horizon = mix(sunlight, vec3<f32>(luminance), 0.5) * vec3<f32>(0.62, 0.74, 0.88);
     colour = mix(colour, horizon, haze);
-    alpha *= 1.0 - smoothstep(FAR * 0.62, FAR * 0.98, met);
+    alpha *= 1.0 - smoothstep(far * 0.62, far * 0.98, met);
     colour = select(min(colour, vec3<f32>(4000.0)), vec3<f32>(0.0), colour != colour);
     return vec4<f32>(colour, select(alpha, 0.0, alpha != alpha));
 }

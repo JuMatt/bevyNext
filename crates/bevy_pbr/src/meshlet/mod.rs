@@ -319,16 +319,11 @@ pub struct MeshletLodSettings {
     /// and instances come in with distance ([`MeshletFade`]) all at once, where they are some two
     /// texels wide.
     pub shadow_camera_cascades: usize,
-    /// Cells further from the camera than a shadow map reaches, and this much more, cast no
-    /// shadows in it, in world units.
-    ///
-    /// A directional light's shadow view draws every caster between the light and the part of
-    /// the scene the shadow map covers. Under a low sun that is a column kilometres long
-    /// through a forest, nearly all of it trees whose shadows fall short of anything the
-    /// shadow map shows: many times the work of the trees that matter. Set it to the longest
-    /// shadow worth drawing (a caster's height over the tangent of the light's elevation). Zero
-    /// disables this.
-    pub shadow_caster_distance: f32,
+    /// How tall what casts shadows is at most over what they fall on, in world units; 0 for no limit.
+    /// Shadow views of a directional light leave out the cells from which nothing that tall can
+    /// shade anything in their box, by how high the light stands: under a low sun each cascade is a
+    /// column kilometres long towards it, and every tree in it was drawn.
+    pub shadow_caster_height: f32,
 }
 
 impl Default for MeshletLodSettings {
@@ -338,7 +333,7 @@ impl Default for MeshletLodSettings {
             shadow_pixel_error: 1.0,
             shadow_camera_pixel_error: 0.0,
             shadow_camera_cascades: usize::MAX,
-            shadow_caster_distance: 0.0,
+            shadow_caster_height: 0.0,
         }
     }
 }

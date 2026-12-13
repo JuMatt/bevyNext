@@ -341,6 +341,8 @@ struct Places {
     nest_yaw: f32,
     village: Vec3,
     tahiti_top: Vec3,
+    /// The rocks put at the ledge and on the summit.
+    rocks: Vec<crate::props::Placed>,
 }
 
 /// The highest ground within `reach` of `p`.
@@ -497,6 +499,16 @@ impl Places {
         }
         let falls = falls.unwrap_or(valley[valley.len() * 3 / 4]);
         let summit = peak_near(dem, at(-17.6233, -149.495), 3500.0);
+        // The rocks: the ledge's at the water's edge, the summit's on its top; and where she stands on each
+        let seaward = seaward_of(dem, ledge.1.xz());
+        let edge = (0..120).map(|k| ledge.1.xz() + seaward * k as f32).find(|q| dem.ground(q.x, q.y) < 0.5).unwrap_or(ledge.1.xz());
+        let mut rocks = heap(dem, edge, seaward, true, &LEDGE_ROCKS);
+        let stand = crate::props::stand_on(&rocks, edge - seaward * 0.6, 3.4, seaward).unwrap_or(ledge.1);
+        ledge.1 = stand;
+        let out = (at(-17.8930, -149.1800) - summit.xz()).normalize_or(Vec2::X);
+        let top = heap(dem, summit.xz(), out, false, &SUMMIT_ROCKS);
+        let highest = crate::props::stand_on(&top, summit.xz() + out * 0.4, 2.6, out).unwrap_or(summit);
+        rocks.extend(top);
         let taravao = at(-17.735, -149.300);
         let iti = peak_near(dem, at(-17.810, -149.225), 2500.0);
         // The valley mouth inside the Hava'e pass: the flattest low ground of its glade for
@@ -549,7 +561,7 @@ impl Places {
             ledge: ledge.1,
             valley,
             falls,
-            summit,
+            summit: highest,
             iti_ridge: vec![
                 Vec3::new(taravao.x, 420.0, taravao.y),
                 iti + Vec3::Y * 150.0,
@@ -566,9 +578,56 @@ impl Places {
             nest_yaw: inland.y.atan2(-inland.x),
             village: Vec3::new(green.x, dem.ground(green.x, green.y), green.y),
             tahiti_top: summit,
+            rocks,
         }
     }
 }
+
+/// A heap of rocks about `at`, their front towards `front` (map x, z): for each the piece, its size over
+/// the scan's own, how far forward and to the right, how deep in the ground, its turn.
+fn heap(dem: &tahiti::Dem, at: Vec2, front: Vec2, wet: bool, rocks: &[(&'static str, f32, f32, f32, f32, f32)]) -> Vec<crate::props::Placed> {
+    let right = Vec2::new(-front.y, front.x);
+    let turn = (-front.x).atan2(-front.y);
+    rocks
+        .iter()
+        .map(|&(piece, size, forward, aside, sunk, yaw)| {
+            let p = at + front * forward + right * aside;
+            let ground = dem.ground(p.x, p.y).max(-1.6);
+            crate::props::Placed { piece, wet, at: Transform::from_xyz(p.x, ground - sunk, p.y).with_rotation(Quat::from_rotation_y(turn + yaw)).with_scale(Vec3::splat(size)) }
+        })
+        .collect()
+}
+
+/// Black rocks on the shore where the storm lets her go (design section 10: "surf, then a black
+/// cliff; land on a ledge"): the west coast is a plain of sand, so the rocks are put there, a stack
+/// as high as a house with its foot in the swash.
+const LEDGE_ROCKS: [(&str, f32, f32, f32, f32, f32); 11] = [
+    ("moss_rock_11", 4.2, -0.6, 0.0, 1.0, 0.25),
+    ("moss_rock_13", 4.4, -3.8, -6.4, 1.2, 2.5),
+    ("moss_rock_04", 3.3, -4.6, 5.2, 1.3, 1.1),
+    ("moss_rock_10", 3.4, 4.6, -2.0, 1.3, 0.5),
+    ("moss_rock_07", 3.0, 5.0, 4.2, 0.9, 2.9),
+    ("moss_rock_05", 2.5, 8.6, -5.2, 1.5, 0.4),
+    ("moss_rock_08", 3.0, 2.6, -8.2, 0.9, 1.6),
+    ("moss_rock_12", 2.4, 8.2, 1.0, 1.1, 2.1),
+    ("moss_rock_06", 2.9, -6.8, 0.4, 1.0, 0.8),
+    ("moss_rock_03", 2.6, 1.0, 9.0, 1.2, 0.35),
+    ("moss_rock_09", 2.2, 11.5, -1.5, 0.9, 1.2),
+];
+
+/// The top of the mountain that makes the clouds: bare rock and moss, the highest there is.
+const SUMMIT_ROCKS: [(&str, f32, f32, f32, f32, f32); 10] = [
+    ("moss_rock_11", 2.6, 0.0, 0.0, 0.5, 0.4),
+    ("moss_rock_10", 2.2, 0.6, -0.4, -1.9, 1.9),
+    ("moss_rock_13", 2.5, 2.6, 3.6, 0.8, 0.2),
+    ("moss_rock_04", 1.9, -1.8, -3.6, 0.8, 2.3),
+    ("moss_rock_02", 1.5, 4.8, -2.6, 0.5, 0.9),
+    ("moss_rock_08", 2.2, -3.6, 2.8, 0.4, 1.2),
+    ("moss_rock_12", 1.8, 6.2, 1.4, 0.4, 2.7),
+    ("moss_rock_05", 1.2, -5.4, -1.0, 0.4, 0.1),
+    ("moss_rock_09", 1.6, 2.6, -5.6, 0.4, 1.7),
+    ("moss_rock_07", 1.6, -2.4, 6.6, 0.4, 0.6),
+];
 
 pub struct JourneyPlugin;
 
@@ -753,6 +812,7 @@ fn restore(
     for camera in &cameras {
         commands.entity(camera).remove::<DistanceFog>();
     }
+    commands.insert_resource(crate::cumulus::Seeing(f32::MAX));
     let Some(before) = before else {
         return;
     };
@@ -792,6 +852,7 @@ fn begin(mut commands: Commands, wanted: Option<Res<Begin>>, mut j: ResMut<Journ
             "Journey: landing {} village {} (forest {:.2}, glade {:.2}) nest tree {} summit {} ledge {} (forest {:.2}, slope {:.2}, at {:?}) falls {}.",
             p.landing, p.village, d.forest_cover(p.village.x, p.village.z), d.glade(p.village.x, p.village.z), p.nest_tree, p.summit, p.ledge, d.forest_cover(p.ledge.x, p.ledge.z), d.slope(p.ledge.x, p.ledge.z), d.lat_lon(p.ledge.xz()), p.falls
         );
+        crate::props::place(p.rocks.clone());
         j.places = Some(p);
     }
     let asked: Vec<usize> = std::env::var("JOURNEY").ok().map(|s| s.split(',').filter_map(|p| p.trim().parse().ok()).collect()).unwrap_or_default();
@@ -1424,7 +1485,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.j.env = airs::toward(p.summit.xz() - p.ledge.xz(), 6.0);
             c.life.canoe.shown = false;
             let seaward = seaward_of(c.dem, p.ledge.xz());
-            c.perch(PERCH_LEDGE, p.ledge.with_y(c.dem.ground(p.ledge.x, p.ledge.z).max(p.ledge.y)) + Vec3::Y * 0.35, Vec3::new(seaward.x, 0.0, seaward.y));
+            c.perch(PERCH_LEDGE, p.ledge + Vec3::Y * life::PERCH_REST, Vec3::new(seaward.x, 0.0, seaward.y));
             c.place = Some(Place::Perch(PERCH_LEDGE));
         }
         6 => {
@@ -1434,7 +1495,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.life.canoe.mode = CanoeMode::Hold;
             c.life.canoe.sails = Sails::Storm;
             let out = (Ctx::sea(p.te_pari, 0.0) - p.summit).with_y(0.0).normalize_or(Vec3::X);
-            c.perch(PERCH_SUMMIT, p.summit + Vec3::Y * 0.1, out);
+            c.perch(PERCH_SUMMIT, p.summit + Vec3::Y * life::PERCH_REST, out);
             c.place = Some(Place::Perch(PERCH_SUMMIT));
             c.j.flock_goal = 12;
         }
@@ -2167,7 +2228,7 @@ fn crossing(c: &mut Ctx) {
                 c.j.env.gusts = 3.0;
                 c.j.env.drift = 0.0;
                 let seaward = seaward_of(c.dem, p.ledge.xz());
-                c.perch(PERCH_LEDGE, p.ledge.with_y(c.dem.ground(p.ledge.x, p.ledge.z).max(p.ledge.y)) + Vec3::Y * 0.35, Vec3::new(seaward.x, 0.0, seaward.y));
+                c.perch(PERCH_LEDGE, p.ledge + Vec3::Y * life::PERCH_REST, Vec3::new(seaward.x, 0.0, seaward.y));
             }
             c.go(p.ledge, 85.0).act = true;
             if c.on(PERCH_LEDGE) && c.j.t > 5.0 {
@@ -2289,7 +2350,7 @@ fn mountain(c: &mut Ctx) {
             // the cloud. Call, and they answer
             if c.first() {
                 let out = (Ctx::sea(p.te_pari, 0.0) - p.summit).with_y(0.0).normalize_or(Vec3::X);
-                c.perch(PERCH_SUMMIT, p.summit + Vec3::Y * 0.1, out);
+                c.perch(PERCH_SUMMIT, p.summit + Vec3::Y * life::PERCH_REST, out);
             }
             let o = c.go(p.summit, 85.0);
             o.act = true;
@@ -2794,11 +2855,12 @@ fn weather(
     mut skies: Query<(&Weather, &mut Transform, &mut Visibility, &MeshMaterial3d<WeatherMaterial>), (Without<Camera3d>, Without<DirectionalLight>)>,
     mut bolts: Query<(&mut Transform, &mut Visibility), (With<Bolt>, Without<Camera3d>, Without<DirectionalLight>, Without<Weather>)>,
     (mut lit_for, mut made, mut shown, mut struck, mut base_ev, mut ground): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>, Local<Option<f32>>, Local<Option<(Handle<Image>, Vec4)>>),
-    (island, mut images, mut hidden_under, mut fill): (
+    (island, mut images, mut hidden_under, mut fill, mut seeing): (
         Option<Res<tahiti::Island>>,
         ResMut<Assets<Image>>,
         ResMut<tahiti::CloudFloor>,
         ResMut<GlobalAmbientLight>,
+        ResMut<crate::cumulus::Seeing>,
     ),
 ) {
     let dt = time.delta_secs().min(0.05);
@@ -2823,6 +2885,7 @@ fn weather(
     now.row = want.row;
     now.foam = want.foam;
     let sky = *now;
+    seeing.0 = sky.visibility;
     j.lightning = (j.lightning - dt * 2.2).max(0.0);
     let flash = j.lightning * j.lightning;
 

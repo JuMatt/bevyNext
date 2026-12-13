@@ -16,7 +16,7 @@ use bevy_render::{
     view::{ExtractedView, ViewDepthStencilTexture, ViewUniformOffset},
 };
 
-/// `MESHLET_COUNTS=1`: logs every 60 frames how many clusters each pass of each view
+/// `MESHLET_COUNTS=1`: logs every 61 frames (so that staggered cascades all come round) how many clusters each pass of each view
 /// rasterized, in software and in hardware, read back from the GPU.
 #[derive(Default)]
 pub struct RasterCounts {
@@ -64,7 +64,7 @@ impl RasterCounts {
                 });
             }
         }
-        if self.frame % 60 == 0 {
+        if self.frame % 61 == 0 {
             let buffer = device.create_buffer(&BufferDescriptor {
                 label: Some("meshlet_raster_counts_readback"),
                 size: 8 * Self::MAX_PASSES as u64,
@@ -295,8 +295,12 @@ pub fn meshlet_visibility_buffer_raster(
         camera,
     );
 
-    // (the pass that ends a view begins the next one, unless something is to be measured between)
-    let keeps_open = diagnostics.is_none() && !counts.recording();
+    // (the pass that ends a view begins the next one, unless something is to be measured between;
+    // `MESHLET_SPLIT=1`: each stage of a shadow view a pass of its own, with its name, for a GPU
+    // trace to tell apart)
+    static SPLIT: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("MESHLET_SPLIT").is_some());
+    let keeps_open = diagnostics.is_none() && !counts.recording() && !*SPLIT;
     let mut pass = open_pass(&mut ctx, "meshlet_end_of_view");
     fill_counts(&mut pass, meshlet_view_bind_groups, fill_counts_pipeline);
     meshlet_view_resources
@@ -355,7 +359,7 @@ pub fn meshlet_visibility_buffer_raster(
 
         let mut pass = open
             .take()
-            .unwrap_or_else(|| open_pass(&mut ctx, "meshlet_first_pass"));
+            .unwrap_or_else(|| open_pass(&mut ctx, "shadow_first_cull"));
         clear_visibility_buffer(
             &mut pass,
             &meshlet_view_bind_groups.clear_visibility_buffer,
@@ -375,6 +379,10 @@ pub fn meshlet_visibility_buffer_raster(
             remap_1d_to_2d_dispatch_pipeline,
             empty_queue_pipeline,
         );
+        if *SPLIT {
+            drop(pass);
+            pass = open_pass(&mut ctx, "shadow_first_software");
+        }
         software_raster(
             &mut pass,
             meshlet_view_resources,

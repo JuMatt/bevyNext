@@ -295,18 +295,34 @@ var<immediate> constants: Constants;
 @group(0) @binding(7) var meshlet_visibility_buffer: texture_storage_2d<r64uint, atomic>;
 @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS && MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT && MESHLET_VISIBILITY_BUFFER_STORAGE)
 @group(0) @binding(7) var<storage, read_write> meshlet_visibility_buffer: array<atomic<u64>>;
-@if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS && !MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
+@if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS && !MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT && !MESHLET_VISIBILITY_BUFFER_STORAGE)
 @group(0) @binding(7) var meshlet_visibility_buffer: texture_storage_2d<r32uint, atomic>;
+@if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS && !MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT && MESHLET_VISIBILITY_BUFFER_STORAGE)
+@group(0) @binding(7) var<storage, read_write> meshlet_visibility_buffer: array<atomic<u32>>;
 @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS)
 @group(0) @binding(8) var<uniform> view: View;
 
 /// Storage-buffer equivalent of `textureAtomicMax` on the 64-bit visibility buffer.
 /// The buffer is row-major and as wide as the view; writes outside the view are dropped.
-@if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS && MESHLET_VISIBILITY_BUFFER_STORAGE)
+@if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS && MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT && MESHLET_VISIBILITY_BUFFER_STORAGE)
 fn meshlet_visibility_buffer_atomic_max(coord: vec2<u32>, visibility: u64) {
     let size = vec2<u32>(view.viewport.zw);
     if all(coord < size) {
         atomicMax(&meshlet_visibility_buffer[coord.y * size.x + coord.x], visibility);
+    }
+}
+
+/// The same for a shadow map, which keeps the depth alone. It is looked at before it is written: under
+/// a low sun dozens of trees stand one behind the other in the light's way, each as large as the whole
+/// of the nearest map, and most of what they would write is already behind another.
+@if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS && !MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT && MESHLET_VISIBILITY_BUFFER_STORAGE)
+fn meshlet_visibility_buffer_atomic_max(coord: vec2<u32>, visibility: u32) {
+    let size = vec2<u32>(view.viewport.zw);
+    if all(coord < size) {
+        let at = coord.y * size.x + coord.x;
+        if atomicLoad(&meshlet_visibility_buffer[at]) < visibility {
+            atomicMax(&meshlet_visibility_buffer[at], visibility);
+        }
     }
 }
 

@@ -69,7 +69,7 @@
 //! | `VIEW_X`, `VIEW_Z`, `VIEW_HEIGHT`, `VIEW_YAW` | 12, 0, 2, 12 | With `valley`: camera position in metres, eye height above the ground, and degrees turned right from looking up the valley. |
 //! | `PIXEL_ERROR` | 1       | With `FLY`: detail error allowed on screen, in pixels. |
 //! | `SHADOW_ERROR`| 2 (`tahiti`: 10) | With `FLY`: detail error allowed in shadows, in camera pixels (0 = off). |
-//! | `SHADOW_CASTERS` | `tahiti`: `SHADOW_DIST` + a 30 m tree's shadow | With `tahiti`: trees further than this many metres from the camera cast no shadows (0 = all cast). |
+//! | `SHADOW_CASTERS` | `tahiti`: 34 | With `tahiti`: how tall a caster is at most, metres: those too far towards the sun for their shadow to reach the shadow maps' boxes are left out (0 = all cast). |
 //! | `GPU_TIMES`   | 0       | `1`: log the render passes' times every three seconds (CPU side only where the GPU gives no timestamps, as on Metal here). |
 //! | `CLEAR_DEBUG` | 0       | `1`: a magenta clear colour, to tell pixels nothing painted. |
 //! | `STREAM_LOG`, `MESHLET_DEBUG` | unset | Log what the terrain and tree streaming change each frame; count cells extracted without a material. |
@@ -199,7 +199,7 @@ const fn lod(camera: f32, shadow_texels: f32, shadow_camera: f32) -> MeshletLodS
         shadow_pixel_error: shadow_texels,
         shadow_camera_pixel_error: shadow_camera,
         shadow_camera_cascades: usize::MAX,
-        shadow_caster_distance: 0.0,
+        shadow_caster_height: 0.0,
     }
 }
 
@@ -1043,7 +1043,7 @@ fn main() {
                 bake.made_for(sun_rotation(&config) * Vec3::Z);
             }
         })
-        .add_systems(Update, tahiti::rebake_sun)
+        .add_systems(Update, (tahiti::rebake_sun, tahiti::shadows_in_the_shade))
         .init_resource::<bevy::render::globals::WorldOrigin>()
         .add_message::<origin::OriginShifted>()
         .add_systems(
@@ -3248,14 +3248,12 @@ fn run_sweep(
                 env_or("PIXEL_ERROR", pixel),
                 env_or("SHADOW_ERROR", shadow),
             );
-            // The island's trees cast shadows only from where a 30 m tree's shadow can reach
-            // what the shadow maps cover (`SHADOW_CASTERS`, in metres; 0 = all of them): under
-            // the game's 4 degree sun each cascade drew a column of forest kilometres long
-            // towards the sun, 14 ms for one cascade in low flight
+            // The island's trees cast shadows only from where a 34 m tree's shadow can reach what the
+            // shadow maps cover, under the sun as it stands (`SHADOW_CASTERS`, that height; 0 = all of
+            // them): under a low sun each cascade drew a column of forest kilometres long towards
+            // it, 14 ms for one cascade in low flight at sunset, 25 at dawn under the mountain
             if config.tahiti.is_some() {
-                let elevation = if config.sun_pitch.is_nan() { 0.7 } else { config.sun_pitch.to_radians().abs().max(0.03) };
-                let reach = (30.0 / elevation.tan()).min(600.0);
-                lod_settings.shadow_caster_distance = env_or("SHADOW_CASTERS", reach);
+                lod_settings.shadow_caster_height = env_or("SHADOW_CASTERS", 34.0);
                 // (the far cascades are kept for hundreds of frames: `HeldShadowCascades`)
                 lod_settings.shadow_camera_cascades = env_or("SHADOW_CAMERA_CASCADES", if config.cascades == 4 { 2 } else { config.cascades });
             }
@@ -3268,6 +3266,19 @@ fn run_sweep(
         // (`FILM` keeps every frame of a flight instead: `film.rs`)
         if let (Some(path), Some(started)) = (config.screenshot.as_ref().filter(|_| !film::on()), sweep.stage_started) {
             let elapsed = started.elapsed().as_secs_f32();
+            // `FRAME_LOG=1`: the mean and the longest frame of every second, from the start
+            static FRAME_LOG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| env_or("FRAME_LOG", 0u8) != 0);
+            if *FRAME_LOG {
+                static SECOND: std::sync::Mutex<(f32, f32, u32, f32)> = std::sync::Mutex::new((0.0, 0.0, 0, 0.0));
+                if let Ok(mut s) = SECOND.lock() {
+                    let ms = time.delta_secs() * 1000.0;
+                    (s.1, s.2, s.3) = (s.1 + ms, s.2 + 1, s.3.max(ms));
+                    if elapsed - s.0 >= 1.0 {
+                        info!("FRAME_LOG: {elapsed:.0} s: {} frames, {:.1} ms, longest {:.0}", s.2, s.1 / s.2 as f32, s.3);
+                        *s = (elapsed, 0.0, 0, 0.0);
+                    }
+                }
+            }
             if elapsed > config.warmup_secs && sweep.frame_ms.is_empty() {
                 sweep.frame_ms.push(0.0);
                 commands

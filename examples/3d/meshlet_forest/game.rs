@@ -33,6 +33,8 @@ pub mod journey;
 mod journey_air;
 #[path = "afloat.rs"]
 mod afloat;
+#[path = "perched.rs"]
+mod perched;
 #[path = "journey_life.rs"]
 mod journey_life;
 /// The interface (design section 16): menus, options, bindings, the pause's arc, photo mode.
@@ -598,7 +600,7 @@ impl Plugin for GamePlugin {
                 shift_game.after(super::origin::rebase).before(bevy::transform::TransformSystems::Propagate),
             )
             .add_systems(Startup, setup)
-            .add_plugins(afloat::AfloatPlugin)
+            .add_plugins((afloat::AfloatPlugin, perched::PerchedPlugin))
             .add_systems(Last, log_pose.run_if(|| std::env::var("GAME_LOG").is_ok()))
             .add_systems(Update, (read_controls, build_course).chain())
             .add_systems(OnEnter(Screen::Loading), spawn_loading)
@@ -1860,7 +1862,7 @@ fn fly(
                 bird.flapping *= (-6.0 * dt).exp();
                 bird.can_land = false;
                 // (standing: the body a leg's length over the perch, a little upright)
-                let at = origin.render(h.at) + Vec3::Y * env_or("PERCH_STAND", -0.02_f32);
+                let at = origin.render(h.at) + Vec3::Y * env_or("PERCH_STAND", perched::STANDS - 0.08);
                 // (settled, it is held to its perch exactly: a mast swings fast on a swell)
                 t.translation = t.translation.lerp(at, 1.0 - (-18.0 * dt).exp());
                 if t.translation.distance(at) > 6.0 || since > 1.0 {
@@ -1873,7 +1875,7 @@ fn fly(
                     let p = t.translation;
                     let level = h.heading.with_y(0.0).normalize_or(Vec3::NEG_Z);
                     let away = (level + Vec3::Y * 0.35).normalize();
-                    bird.perch = Perch::TakingOff { t: -TAKEOFF_CROUCH, duration: 1.5, curve: [p, Vec3::Y * 3.0 + level * 1.0, p + level * 12.0 + Vec3::Y * 5.0, away * 15.0] };
+                    bird.perch = Perch::TakingOff { t: -TAKEOFF_CROUCH - perched::READY, duration: 1.5, curve: [p, Vec3::Y * 3.0 + level * 1.0, p + level * 12.0 + Vec3::Y * 5.0, away * 15.0] };
                     bird.hold = None;
                 }
                 sounds.wind_speed.set(0.0);
@@ -2572,7 +2574,7 @@ fn chase_camera(
     origin: Res<MapOrigin>,
     air: Res<Air>,
     (swell, water): (Res<journey_air::Swell>, Res<afloat::SeaLevel>),
-    mut framing: Local<(f32, f32, f32)>,
+    (mut framing, mut settled): (Local<(f32, f32, f32)>, Local<f32>),
     view: interface::ViewOptions,
 ) {
     // (the photo mode has the camera)
@@ -2658,6 +2660,12 @@ fn chase_camera(
         }
     }
     framing.2 += (turn_wanted - framing.2) * (1.0 - (-2.0 * dt).exp());
+    // On a perch the eye stands off her, over one shoulder, and sees what she sits on and what she
+    // looks out over: from the mast the canoe under her, its bows and its people
+    let on_canoe = bird.hold.is_some_and(|id| (journey_life::PERCH_MAST..=journey_life::PERCH_PROW).contains(&id));
+    *settled += (if resting && bird.hold.is_some() { 1.0 } else { 0.0 } - *settled) * (1.0 - (-if resting { 1.6 } else { 3.0 } * dt).exp());
+    let (off, drop) = if on_canoe { (-level * 2.2 + side * 0.75 + Vec3::Y * 1.15, 2.0) } else { (-level * 1.7 + side * 0.5 + Vec3::Y * 0.62, 0.7) };
+    let behind = behind.lerp(off, *settled);
     let offset = Quat::from_rotation_y(framing.2 - orbit.x) * Quat::from_axis_angle(side, -orbit.y) * behind + Vec3::Y * rise_wanted;
     let desired = b.translation + offset;
     // (the journey's camera keeps close at any speed: an easy follow left the bird a speck
@@ -2685,7 +2693,9 @@ fn chase_camera(
     let round = turned.min(std::f32::consts::TAU - turned);
     let swung = (round / 1.2).max(orbit.y.abs() / 0.6).min(1.0);
     // (raised over a perched bird, it looks down as much as it rose, so the bird stays in frame)
-    let mut target = (b.translation + (forward * 10.0 - Vec3::Y * (0.6 - 1.3 * skim)) * k_cam - Vec3::Y * rise_wanted * 1.4).lerp(b.translation, swung);
+    let ahead = b.translation + (forward * 10.0 - Vec3::Y * (0.6 - 1.3 * skim)) * k_cam - Vec3::Y * rise_wanted * 1.4;
+    let out = b.translation + level * 7.5 - Vec3::Y * drop;
+    let mut target = ahead.lerp(out, *settled).lerp(b.translation, swung);
     // The journey's cues: the look button swings the view to the goal; a reveal lifts the
     // camera off the bird to hold what it has come upon. The bird stays in hand throughout
     let wanted = if !journey {

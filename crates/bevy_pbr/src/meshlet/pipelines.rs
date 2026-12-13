@@ -96,7 +96,7 @@ pub fn init_meshlet_pipelines(
         .clone();
 
     let downsample_depth_shader = downsample_shaders.depth.clone();
-    // Added to every pipeline that touches a non-shadow view's 64-bit visibility buffer
+    // Added to every pipeline that touches a view's visibility buffer
     let visibility_buffer_storage_def: bevy_shader::ShaderDefVal =
         if resource_manager.visibility_buffer_storage {
             "MESHLET_VISIBILITY_BUFFER_STORAGE"
@@ -149,6 +149,7 @@ pub fn init_meshlet_pipelines(
                 layout: vec![clear_visibility_buffer_shadow_view_bind_group_layout],
                 immediate_size: 8,
                 shader: clear_visibility_buffer,
+                shader_defs: vec![visibility_buffer_storage_def.clone()],
                 ..default()
             },
         ),
@@ -304,7 +305,7 @@ pub fn init_meshlet_pipelines(
                 layout: vec![downsample_depth_shadow_view_layout.clone()],
                 immediate_size: 12,
                 shader: downsample_depth_shader.clone(),
-                shader_defs: vec!["MESHLET".into()],
+                shader_defs: vec!["MESHLET".into(), visibility_buffer_storage_def.clone()],
                 entry_point: Some("downsample_depth_first".into()),
                 ..default()
             },
@@ -316,7 +317,7 @@ pub fn init_meshlet_pipelines(
                 layout: vec![downsample_depth_shadow_view_layout],
                 immediate_size: 12,
                 shader: downsample_depth_shader,
-                shader_defs: vec!["MESHLET".into()],
+                shader_defs: vec!["MESHLET".into(), visibility_buffer_storage_def.clone()],
                 entry_point: Some("downsample_depth_second".into()),
                 zero_initialize_workgroup_memory: false,
                 constants: vec![],
@@ -354,6 +355,7 @@ pub fn init_meshlet_pipelines(
                 shader: visibility_buffer_software_raster,
                 shader_defs: vec![
                     "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
+                    visibility_buffer_storage_def.clone(),
                     if remap_1d_to_2d_dispatch_layout.is_some() {
                         "MESHLET_2D_DISPATCH"
                     } else {
@@ -406,12 +408,18 @@ pub fn init_meshlet_pipelines(
                 immediate_size: 8,
                 vertex: VertexState {
                     shader: visibility_buffer_hardware_raster.clone(),
-                    shader_defs: vec!["MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into()],
+                    shader_defs: vec![
+                        "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
+                        visibility_buffer_storage_def.clone(),
+                    ],
                     ..default()
                 },
                 fragment: Some(FragmentState {
                     shader: visibility_buffer_hardware_raster.clone(),
-                    shader_defs: vec!["MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into()],
+                    shader_defs: vec![
+                        "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
+                        visibility_buffer_storage_def.clone(),
+                    ],
                     targets: vec![Some(ColorTargetState {
                         format: TextureFormat::R8Uint,
                         blend: None,
@@ -433,12 +441,18 @@ pub fn init_meshlet_pipelines(
                 immediate_size: 8,
                 vertex: VertexState {
                     shader: visibility_buffer_hardware_raster.clone(),
-                    shader_defs: vec!["MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into()],
+                    shader_defs: vec![
+                        "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
+                        visibility_buffer_storage_def.clone(),
+                    ],
                     ..default()
                 },
                 fragment: Some(FragmentState {
                     shader: visibility_buffer_hardware_raster,
-                    shader_defs: vec!["MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into()],
+                    shader_defs: vec![
+                        "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
+                        visibility_buffer_storage_def.clone(),
+                    ],
                     targets: vec![Some(ColorTargetState {
                         format: TextureFormat::R8Uint,
                         blend: None,
@@ -487,6 +501,7 @@ pub fn init_meshlet_pipelines(
             }),
             fragment: Some(FragmentState {
                 shader: resolve_render_targets.clone(),
+                shader_defs: vec![visibility_buffer_storage_def.clone()],
                 entry_point: Some("resolve_depth".into()),
                 ..default()
             }),

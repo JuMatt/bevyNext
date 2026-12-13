@@ -8,6 +8,8 @@
 @group(0) @binding(0) var<storage, read> mip_0: array<u64>;
 @elif(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
 @group(0) @binding(0) var mip_0: texture_storage_2d<r64uint, read>;
+@elif(MESHLET && MESHLET_VISIBILITY_BUFFER_STORAGE)
+@group(0) @binding(0) var<storage, read> mip_0: array<u32>;
 @elif(MESHLET)
 @group(0) @binding(0) var mip_0: texture_storage_2d<r32uint, read>;
 @elif(MULTISAMPLE)
