@@ -2683,8 +2683,13 @@ fn chase_camera(
         let ground = if g > 0.0 { g + if resting { 1.5 } else { 0.35 } } else { {
             // (over the waves: the sea she skims, or the one right under the eye)
             // (where it is not read yet, clear of the highest there may be)
+            // (the highest about the eye: a storm's crests are sharper than the points they are read at,
+            // and between two of them the eye was in the wave)
             let place = origin.map(c.translation).xz();
-            let under = water.height(&swell, dem.as_deref(), place) + if water.read(place) { 0.0 } else { 1.3 };
+            let way = (b.translation - c.translation).xz().normalize_or(Vec2::X);
+            let across = Vec2::new(-way.y, way.x);
+            let top = [Vec2::ZERO, way * 1.1, way * -0.9, across * 0.9, across * -0.9].map(|d| water.height(&swell, dem.as_deref(), place + d)).into_iter().fold(f32::MIN, f32::max);
+            let under = top + 0.12 * swell.amplitude + if water.read(place) { 0.0 } else { 1.3 };
             let skimmed = if air.at_sea && air.above < 20.0 { air.sea + 0.42 } else { f32::MIN };
             (under + 0.3).max(skimmed)
         } };

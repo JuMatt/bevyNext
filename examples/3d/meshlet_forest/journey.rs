@@ -1608,7 +1608,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
         0 => {
             // Night, the storm's last hour, far out at sea
             c.j.clock_to = 4.6;
-            c.j.sky = Sky { visibility: 700.0, fog: Vec3::new(0.16, 0.19, 0.24), cover: 0.3, dark: 1.0, rain: 1.0, ..Sky::fair() };
+            c.j.sky = Sky { visibility: 700.0, fog: Vec3::new(0.16, 0.19, 0.24), cover: 0.3, dark: 1.0, rain: 1.0, sun: 0.0, ..Sky::fair() };
             c.j.env = AirEnv { rain: 1.0, gusts: 5.0, ..airs::toward(Vec2::X, 14.0) };
             c.life.canoe.place(p.sea_start + east * 1800.0, east);
             c.life.canoe.shown = false;
@@ -1673,7 +1673,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
         }
         5 => {
             c.j.clock_to = 6.9;
-            c.j.sky = Sky { visibility: 7000.0, fog: Vec3::new(0.55, 0.58, 0.6), cover: 0.2, cloud_base: 950.0, ..Sky::fair() };
+            c.j.sky = Sky { visibility: 7000.0, fog: VALLEY_MIST, cover: 0.2, cloud_base: 950.0, sun: 0.85, ..Sky::fair() };
             // (the valley wind: up the valley from the sea to the summit, design section 11)
             c.j.env = airs::toward(p.summit.xz() - p.ledge.xz(), 6.0);
             c.life.canoe.shown = false;
@@ -2372,7 +2372,8 @@ fn crossing(c: &mut Ctx) {
             // The squall line: a dark wall to the north, a white line at its foot. The wind
             // backs, and the gust front throws the bird upward
             if c.first() {
-                let from = c.here.xz() + Vec2::new(0.0, -4200.0);
+                let from = c.here.xz() + Vec2::new(0.0, -3400.0);
+                c.reveal_close(Vec3::new(from.x, 500.0, from.y), 6.0, 46.0);
                 c.j.sky.wall = Some((from, Vec2::Y));
                 c.j.env = AirEnv { wind_to: Vec2::Y, wind_speed: 12.0, waves: true, gust: Some(GustFront { at: from, towards: Vec2::Y }), ..default() };
             }
@@ -2383,6 +2384,8 @@ fn crossing(c: &mut Ctx) {
                 c.j.acc[2] = c.here.z;
             }
             c.go(Vec3::new(c.j.acc[1], 380.0, c.j.acc[2]), 300.0).circle = true;
+            // (its bulk comes between her and the morning)
+            c.j.sky.sun = 0.06 + 0.94 * super::smoothstep(500.0, 2900.0, c.here.z - wall.y);
             if wall.y > c.here.z - 150.0 {
                 c.next();
             }
@@ -2391,10 +2394,14 @@ fn crossing(c: &mut Ctx) {
             // The wall hits: rain, gusts, the world down to a few hundred metres. The flock
             // peels away one bird at a time. The call still works; nothing answers
             if c.first() {
-                c.j.sky = Sky { visibility: 330.0, fog: Vec3::new(0.2, 0.24, 0.24), cover: 0.2, dark: 0.55, rain: 1.0, tower: false, wall: c.j.sky.wall, ..Sky::fair() };
+                c.j.sky = Sky { visibility: 420.0, fog: Vec3::new(0.118, 0.145, 0.168), cover: 0.2, dark: 0.68, rain: 1.0, sun: 0.0, tower: false, wall: c.j.sky.wall, ..Sky::fair() };
                 c.j.env = AirEnv { wind_to: Vec2::new(0.25, 0.97), wind_speed: 13.0, drift: 0.35, waves: true, rain: 1.0, gusts: 6.0, ..default() };
                 c.life.canoe.sails = Sails::Storm;
                 c.j.clock_to = 13.0;
+            }
+            // (the wall itself, once it is all about her, is the storm's own sky)
+            if c.j.t > 5.0 {
+                c.j.sky.wall = None;
             }
             c.j.acc[0] += c.dt;
             if c.j.acc[0] > 3.4 && c.life.flock_wanted > 0 {
@@ -2437,6 +2444,8 @@ fn crossing(c: &mut Ctx) {
                 c.j.acc[1] = at.x;
                 c.j.acc[2] = at.z;
                 c.j.env.drift = 0.6;
+                // (the day goes while she is out there: night by the time there is a shore)
+                c.j.clock_to = 17.9;
             }
             // (the wind carries her east whatever she does: the chapter cannot be failed)
             c.j.env.wind_to = Vec2::new(course.x, course.y);
@@ -2461,9 +2470,7 @@ fn crossing(c: &mut Ctx) {
             if c.first() {
                 c.j.silence = true;
                 c.j.clock_to = 19.2;
-                c.j.sky.visibility = 900.0;
-                c.j.sky.wall = None;
-                c.j.sky.rain = 0.6;
+                c.j.sky = Sky { visibility: 900.0, fog: Vec3::new(0.15, 0.18, 0.225), cover: 0.2, dark: 0.8, rain: 0.6, sun: 0.0, ..Sky::fair() };
                 c.j.env.rain = 0.6;
                 c.j.env.gusts = 3.0;
                 c.j.env.drift = 0.0;
@@ -2477,6 +2484,9 @@ fn crossing(c: &mut Ctx) {
         }
     }
 }
+
+/// The mist in chapter 5's valley: silver, a little blue, over wet greens and black rock.
+const VALLEY_MIST: Vec3 = Vec3::new(0.50, 0.575, 0.64);
 
 /// Chapter 5: alone on the big island, up through the cloud and out above it.
 fn mountain(c: &mut Ctx) {
@@ -2492,7 +2502,7 @@ fn mountain(c: &mut Ctx) {
         } else if c.here.y >= top {
             (150_000.0, Vec3::new(0.62, 0.74, 0.86))
         } else {
-            (7000.0, Vec3::new(0.55, 0.58, 0.6))
+            (7000.0, VALLEY_MIST)
         };
         c.j.sky.visibility = visibility;
         c.j.sky.fog = fog;
@@ -3168,7 +3178,7 @@ fn weather(
     (mut meshes, mut materials, mut weathers): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>, ResMut<Assets<WeatherMaterial>>),
     mut skies: Query<(&Weather, &mut Transform, &mut Visibility, &MeshMaterial3d<WeatherMaterial>), (Without<Camera3d>, Without<DirectionalLight>)>,
     mut bolts: Query<(&mut Transform, &mut Visibility), (With<Bolt>, Without<Camera3d>, Without<DirectionalLight>, Without<Weather>)>,
-    (mut lit_for, mut made, mut shown, mut struck, mut base_ev, mut ground, mut day_light): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>, Local<Option<f32>>, Local<Option<(Handle<Image>, Vec4)>>, Local<Option<Color>>),
+    (mut lit_for, mut made, mut shown, mut struck, mut base_ev, mut ground, mut day_light): (Local<Option<(Vec3, f32)>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>, Local<Option<f32>>, Local<Option<(Handle<Image>, Vec4)>>, Local<Option<Color>>),
     (island, mut images, mut hidden_under, mut fill, mut seeing): (
         Option<Res<tahiti::Island>>,
         ResMut<Assets<Image>>,
@@ -3225,16 +3235,26 @@ fn weather(
             day_light.get_or_insert(sun.color);
             sun.color = Color::srgb(0.66, 0.80, 1.0);
         } else {
-            if let Some(colour) = day_light.take() {
-                sun.color = colour;
-            }
             // (by night the light is the sky's own, from overhead: a sun under the horizon
             // laid a red road on the sea)
-            let from = if light > 0.0 { towards.with_y(towards.y.max(0.012)).normalize() } else { Vec3::new(0.25, 0.9, -0.3).normalize() };
+            // (in the storm too, by day: what light there is comes down through the cloud, and gives a
+            // white bird a back and a belly against murk of her own grey)
+            let overhead = Vec3::new(0.25, 0.9, -0.3).normalize();
+            let storm = sky.rain > 0.35 && sky.sun < 0.25;
+            let from = if light > 0.0 && !storm { towards.with_y(towards.y.max(0.012)).normalize() } else { overhead };
             *t = Transform::default().looking_to(-from, Vec3::Y);
+            // (what comes down through a storm's cloud is cold)
+            if storm {
+                day_light.get_or_insert(sun.color);
+                sun.color = Color::srgb(0.80, 0.90, 1.0);
+            } else if let Some(colour) = day_light.take() {
+                sun.color = colour;
+            }
             // (never quite none: a night at sea has the sky's own glow, enough to tell the
             // bird from the water)
-            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * (light * (1.0 - 0.88 * sky.dark) * sky.sun).max(0.006);
+            // (nor by day in the murk, which has a light of its own: a spot of gold lay on the storm's sea)
+            let least = if storm { 0.006 + 0.034 * light * (1.0 - 0.8 * sky.dark) } else if light > 0.3 && sky.sun < 0.1 { 0.0008 } else { 0.006 };
+            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * (light * (1.0 - 0.88 * sky.dark) * sky.sun).max(least);
         }
     }
     // The bakes and the sky's light follow it, a few degrees at a time
@@ -3244,9 +3264,12 @@ fn weather(
     if light > 0.0 {
         bake.wanted = Some(towards.with_y(towards.y.max(0.03)).normalize());
     }
-    let moved = lit_for.is_none_or(|l| l.dot(towards) < 0.994);
+    // (and when the weather takes the sun's light or gives it back: the sky's own went on as it was, and
+    // the storm's sea and bird were blue under a black cloud)
+    let strength = (light * (1.0 - 0.88 * sky.dark) * sky.sun).max(0.006);
+    let moved = lit_for.is_none_or(|(l, s)| l.dot(towards) < 0.994 || (strength / s).ln().abs() > 0.16);
     if moved {
-        *lit_for = Some(towards);
+        *lit_for = Some((towards, strength));
         refresh.0 = true;
     }
     // The cumulus layer
@@ -3281,7 +3304,9 @@ fn weather(
     // the land. Its colour is the horizon's: pale blue by day, warm and dim about a low sun
     let low = 1.0 - ((towards.y - 0.05) / 0.3).clamp(0.0, 1.0);
     let dim = ((0.2 + 0.8 * light) * (1.0 - 0.8 * sky.dark) * (1.0 - 0.45 * low)).max(0.09);
-    let colour = sky.fog.lerp(Vec3::new(0.62, 0.52, 0.45), 0.4 * low * (1.0 - sky.dark)) * dim;
+    // (the haze of a clear evening takes the low sun's colour; a valley's mist, in its shade, the sky's)
+    let clear_air = super::smoothstep(9.6, 11.0, sky.visibility.max(1.0).ln());
+    let colour = sky.fog.lerp(Vec3::new(0.62, 0.52, 0.45), 0.4 * low * (1.0 - sky.dark) * (0.25 + 0.75 * clear_air)) * dim;
     if fog_now.is_some() {
         commands.entity(camera).remove::<DistanceFog>();
     }
@@ -3441,7 +3466,9 @@ fn weather(
     // And murk that takes the sun's light gives its own, the same from every side: the grey of it is
     // what a grey day's sea mirrors and what lights a white bird (with the sun's light gone the sky's,
     // which is made from it, went too, and she was black over black water under a bright sky)
-    let murk = (1.0 - sky.sun * (1.0 - 0.88 * sky.dark)).clamp(0.0, 1.0);
+    // (only where there is murk: under a cloud in clear air it is the sky's light that is left)
+    let thick = 1.0 - super::smoothstep(9.2, 10.8, sky.visibility.max(1.0).ln());
+    let murk = (1.0 - sky.sun * (1.0 - 0.88 * sky.dark)).clamp(0.0, 1.0) * thick;
     let seen = exposure.as_ref().map_or(1e-4, |e| e.exposure()).max(1e-9);
     let glow = colour.max_element().max(1e-4);
     let grey = murk * 0.85 * glow / seen;
@@ -3510,7 +3537,8 @@ fn weather(
             Weather::Veil => {
                 *visible = Visibility::Inherited;
                 m.kind.y = 1.0;
-                m.place = Vec4::new(scale_height, sky.rain, 0.0, 0.0);
+                let wind = j.env.wind_to * j.env.wind_speed;
+                m.place = Vec4::new(scale_height, sky.rain, wind.x, wind.y);
                 let bolt = origin.map(struck.0);
                 m.extent = Vec4::new(sky.dark, bolt.x, bolt.z, 1500.0);
                 t.translation = eye.translation;
@@ -3723,6 +3751,10 @@ fn swell_state(
             if settings.foam_line != foam {
                 settings.foam_line = foam;
             }
+            // (the squall: its crests break, and their foam is blown out along the wind)
+            let gale = if journey { j.sky_now.rain * ((j.env.wind_speed - 8.0) / 5.0).clamp(0.0, 1.0) } else { 0.0 };
+            let way = j.env.wind_to.normalize_or(Vec2::X);
+            settings.gale = Vec4::new(way.x, way.y, gale, 0.0);
         }
     }
 }
@@ -3815,6 +3847,9 @@ pub struct WindMaterial {
     /// land.
     #[uniform(7)]
     ground: [Vec4; 16],
+    /// The mist's colour.
+    #[uniform(8)]
+    mist: Vec4,
 }
 
 /// The lift streaks' grid: cells a side, metres a cell (and a cell of the mist's, which is
@@ -3906,7 +3941,7 @@ fn wind_shown(
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, kinds);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, corners);
         mesh.insert_indices(bevy::mesh::Indices::U32(indices));
-        let material = winds.add(WindMaterial { wind: Vec4::ZERO, swell: Vec4::ZERO, swell_phase: Vec4::ZERO, light: Vec4::ONE, more: Vec4::ZERO, lift: [Vec4::ZERO; 16], lift_grid: Vec4::ZERO, ground: [Vec4::ZERO; 16] });
+        let material = winds.add(WindMaterial { wind: Vec4::ZERO, swell: Vec4::ZERO, swell_phase: Vec4::ZERO, light: Vec4::ONE, more: Vec4::ZERO, lift: [Vec4::ZERO; 16], lift_grid: Vec4::ZERO, ground: [Vec4::ZERO; 16], mist: Vec4::ONE });
         commands.spawn((WindShown, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
     }
     let dt = time.delta_secs().min(0.05);
@@ -3948,6 +3983,8 @@ fn wind_shown(
             let spray = ((speed - 3.0) / 6.0).clamp(0.0, 1.3) * ((swell.amplitude - 0.3) / 0.6).clamp(0.0, 1.0) * env_or("WIND_SPRAY", 0.0_f32);
             let light = if journey { j.veil * 1.6 + Vec3::splat(0.4 * (1.0 - 0.85 * j.sky_now.dark)) } else { Vec3::splat(1.6) };
             m.light = light.extend(spray);
+            // (the colour of the air it is, a little lighter)
+            m.mist = (j.veil * 1.3 + Vec3::splat(0.05 * (1.0 - j.sky_now.dark))).extend(0.0);
             // The lift streaks (an aid, design section 16: "soft streaks where the air rises"):
             // the air's rise sampled about the bird, on a grid fixed to the map so it does not
             // swim as she flies

@@ -9,6 +9,8 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
     mesh_view_bindings::{view, globals, lights},
 };
+@if(DEPTH_PREPASS) import bevy_pbr::prepass::utils::prepass_depth;
+@if(DEPTH_PREPASS) import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 
 /// xz: where the streaks run (unit); z: the wind's speed, m/s; w: how much it has been asked (0 to 1).
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> wind: vec4<f32>;
@@ -27,6 +29,9 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> lift_grid: vec4<f32>;
 /// The ground's height in each cell of the grid (the sea's where there is no land).
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var<uniform> ground: array<vec4<f32>, 16>;
+
+/// rgb: the mist's colour, the air's own.
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var<uniform> mist: vec4<f32>;
 
 /// The ground's height at `p` (x, z), from the grid.
 fn ground_here(p: vec2<f32>) -> f32 {
@@ -246,9 +251,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // (and torn: rags of it, drawn out upwards as they rise; whole, a puff against a dark wall was a
         // white ball)
         let q = in.world_position.xyz / vec3<f32>(9.0, 15.0, 9.0) - vec3<f32>(0.0, globals.time * 0.22, 0.0);
-        let torn = rag_noise(q) * 0.6 + rag_noise(q * 2.4 + 5.3) * 0.4;
-        let r = max(exp(-2.8 * dot(in.uv, in.uv)) - 0.07, 0.0) * smoothstep(0.34, 0.74, torn) * 1.5;
-        return vec4<f32>(light.rgb * vec3<f32>(0.80, 0.84, 0.90), in.uv_b.x * r);
+        let torn = rag_noise(q) * 0.55 + rag_noise(q * 2.4 + 5.3) * 0.3 + rag_noise(q * 5.9 + 1.7) * 0.15;
+        var r = max(exp(-2.8 * dot(in.uv, in.uv)) - 0.07, 0.0) * smoothstep(0.30, 0.80, torn) * 1.2;
+        // (it thins where it comes up against the trees: cut by their crowns it was a sheet of paper
+        // stuck through them)
+        @if(DEPTH_PREPASS) {
+            let behind = -depth_ndc_to_view_z(prepass_depth(in.position, 0u));
+            let here = -depth_ndc_to_view_z(in.position.z);
+            r *= smoothstep(0.0, 22.0, behind - here);
+        }
+        return vec4<f32>(mist.rgb, in.uv_b.x * r);
     }
     return vec4<f32>(colour, in.uv_b.x * body * mix(0.4, 0.5, streak));
 }

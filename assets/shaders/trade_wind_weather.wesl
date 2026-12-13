@@ -421,7 +421,13 @@ fn squall_at(p: vec3<f32>) -> vec2<f32> {
     let nose = 900.0 * exp(-pow((y - 650.0) / 330.0, 2.0)) + 500.0 * smoothstep(1200.0, top, y);
     let w = vec3<f32>(u, y, s);
     let rag = (noise3(w / 1100.0 + vec3<f32>(globals.time * 0.012, 0.0, 0.0)) - 0.5) * 700.0 + (noise3(w / 310.0) - 0.5) * 220.0;
-    let fine = (noise3(w / 120.0 + vec3<f32>(0.0, globals.time * 0.02, 0.0)) - 0.5) * 90.0;
+    // (the shelf is laid up in plates, one jutting over the next, worn smooth by the air that runs up it;
+    // over it the cloud boils up in heads)
+    let shelf = smoothstep(260.0, 420.0, y) * smoothstep(1500.0, 1000.0, y);
+    let rung = fract(y / 150.0 + 0.9 * noise2(vec2<f32>(u / 2600.0, s / 1500.0)) + 0.25 * noise2(vec2<f32>(u / 420.0, 3.0)));
+    let plates = (smoothstep(0.0, 0.75, rung) - smoothstep(0.82, 1.0, rung) - 0.45) * 210.0 * shelf;
+    let heads = (textureSampleLevel(detail_texture, detail_sampler, (w + vec3<f32>(0.0, -globals.time * 6.0, 0.0)) / 2600.0, 0.0).r - 0.5) * 1150.0 * smoothstep(1100.0, 1900.0, y);
+    let fine = (noise3(w / 120.0 + vec3<f32>(0.0, globals.time * 0.02, 0.0)) - 0.5) * 90.0 * (1.0 - 0.6 * shelf) + plates + heads;
     let inside = nose + rag + fine - s;
     if inside <= 0.0 {
         return vec2<f32>(0.0);
@@ -441,9 +447,10 @@ fn squall_at(p: vec3<f32>) -> vec2<f32> {
     // Black under the shelf, paler up its face and in the rain
     // (deeper in, darker: its own bulk between it and the sky)
     let deep = saturate(inside / 2500.0);
-    let dark = 0.06 + 0.5 * smoothstep(1300.0, top, y) * (1.0 - 0.6 * deep) + 0.08 * (1.0 - edge);
-    let light = mix(mix(0.2, 0.3, shafts) * (1.0 - 0.4 * deep), dark, cloud);
-    return vec2<f32>(density, mix(light, 0.42, foot * (1.0 - cloud)));
+    let dark = 0.035 + 0.62 * smoothstep(1250.0, top * 0.86, y) * (1.0 - 0.6 * deep) + 0.07 * (1.0 - edge) + 0.05 * shelf * smoothstep(0.35, 0.85, rung);
+    // (the rain is the slate of the cloud over it, lighter only where a shaft of it is thin)
+    let light = mix(mix(0.15, 0.085, shafts) * (1.0 - 0.45 * deep), dark, cloud);
+    return vec2<f32>(density, mix(light, 0.5, saturate(foot * 2.4) * (1.0 - cloud)));
 }
 
 fn squall(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32> {
@@ -482,7 +489,7 @@ fn squall(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32
         if t_first < 0.0 {
             t_first = t;
         }
-        var shade = mix(cloud_light, rain_light, smoothstep(0.25, 0.5, s.y)) * s.y;
+        var shade = mix(rain_light, cloud_light, smoothstep(400.0, 700.0, p.y)) * s.y;
         shade += vec3<f32>(0.75, 0.82, 1.0) * kind.z * 1.6 * smoothstep(300.0, 1500.0, p.y);
         let through = exp(-s.x * sigma * dt);
         light += transmittance * shade * (1.0 - through);
@@ -783,7 +790,10 @@ fn haze_veil(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
     }
     // (on a clear day it begins far off, as the physical air's haze does: see
     // `AtmosphereSettings::aerial_view_onset`; close weather hides what is near)
-    let onset = 18000.0 * smoothstep(40000.0, 120000.0, haze.w);
+    // (and in the rain it lets a stone's throw be seen clear: fog that began at the eye washed the
+    // sea under her out with all the rest)
+    let onset = 18000.0 * smoothstep(40000.0, 120000.0, haze.w) + 0.32 * haze.w * place.y
+        + 0.10 * haze.w * (1.0 - smoothstep(15000.0, 40000.0, haze.w)) * (1.0 - place.y);
     distance = distance * distance / (distance + onset);
     let hidden = haze_between(eye, ray, distance);
     if hidden < 0.003 {
@@ -793,10 +803,44 @@ fn haze_veil(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
     let towards_sun = lights.directional_lights[0].direction_to_light;
     let glow = pow(saturate(dot(ray, towards_sun)), 8.0) * (1.0 - extent.x) * smoothstep(0.35, 0.0, towards_sun.y);
     var colour = haze.rgb * (1.0 + 0.8 * glow) + vec3<f32>(1.0, 0.75, 0.5) * glow * 0.12;
+    if place.y > 0.02 {
+        colour *= mix(1.0, storm_sky(eye, ray, distance), place.y);
+    }
     if kind.z > 0.001 {
         colour += flash_between(eye, ray, distance) / max(hidden, 0.04);
     }
     return vec4<f32>(colour, hidden * kind.y);
+}
+
+/// How light the murk of a storm is along `ray`, beside its mean: torn cloud tearing past low overhead,
+/// and curtains of rain standing off, one behind the other. (One grey all over, it was no weather but
+/// a want of it)
+fn storm_sky(eye: vec3<f32>, ray: vec3<f32>, distance: f32) -> f32 {
+    let wind = place.zw * globals.time;
+    var tone = 1.0;
+    let ceiling = 190.0;
+    if ray.y > 0.02 && eye.y < ceiling {
+        let t = (ceiling - eye.y) / ray.y;
+        let p = eye.xz + ray.xz * t - wind * 1.5;
+        let broad = textureSampleLevel(detail_texture, detail_sampler, vec3<f32>(p.x, 0.0, p.y) / 2100.0, 0.0).r;
+        let torn = textureSampleLevel(detail_texture, detail_sampler, vec3<f32>(p.x * 0.8, 170.0 + globals.time * 3.0, p.y) / 620.0, 0.0).r;
+        let fine = textureSampleLevel(detail_texture, detail_sampler, vec3<f32>(p.x, 90.0, p.y) / 190.0, 0.0).r;
+        let lump = broad * 0.5 + torn * 0.36 + fine * 0.14;
+        // (darkest where it hangs lowest; far off the rain between hides it)
+        tone += (mix(0.36, 1.5, smoothstep(0.38, 0.64, lump)) - 1.0) * exp(-0.17 * t / haze.w) * smoothstep(0.02, 0.10, ray.y);
+    }
+    // The curtains, by the way they stand in, each slanted by the wind
+    let bearing = atan2(ray.z, ray.x);
+    let rise = max(ray.y, -0.02);
+    for (var k = 0; k < 2; k++) {
+        // (read round a circle: the bearing itself jumps where it comes round to itself, and drew a line)
+        let turn = bearing + rise * (0.25 - 0.4 * f32(k)) + globals.time * (0.005 + 0.002 * f32(k));
+        let at = vec2<f32>(cos(turn), sin(turn));
+        let wide = noise2(at * (7.0 + 8.0 * f32(k)) + vec2<f32>(f32(k) * 17.3 + 31.0, globals.time * 0.02));
+        let curtain = smoothstep(0.35, 0.8, wide) * (0.75 + 0.25 * noise2(at * 160.0 + vec2<f32>(57.0, rise * 2.0)));
+        tone *= 1.0 - (0.30 - 0.08 * f32(k)) * curtain * smoothstep(0.75, 0.05, rise) * saturate(distance / haze.w);
+    }
+    return tone;
 }
 
 /// Lightning in the rain: what the air between here and `distance` sends on of the light of a bolt that
