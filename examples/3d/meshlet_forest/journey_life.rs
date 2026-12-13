@@ -1430,7 +1430,11 @@ pub fn creatures(
                 // (circling: a few beats, a glide; climbing: beating all the way)
                 let burst = if ((now * 0.23 + c.phase).fract()) < 0.45 { 1.0 } else { 0.0 };
                 c.effort = if c.kind == Kind::Rising && c.at.y < c.home.y - 8.0 { 1.0 } else { burst };
-                if (c.at.distance(here) < 32.0 || (called && c.at.distance(here) < 120.0)) && !perched && life.flock + joined < 12 {
+                // (those that pass close fall in beside her; a call is answered from further off, and by a
+                // bird on a rock as well: on the summit she sits and calls)
+                let near = c.at.distance(here) < 32.0 && !perched;
+                let heard = called && c.at.distance(here) < if perched { 190.0 } else { 120.0 };
+                if (near || heard) && life.flock + joined < 12 {
                     c.kind = Kind::Flock;
                     c.index = life.flock + joined;
                     joined += 1;

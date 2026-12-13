@@ -379,6 +379,8 @@ struct Places {
     rocks: Vec<crate::props::Placed>,
     /// The dead trees she roosts in: on Maiao, by the bay, over the camp.
     snags: [Snag; 3],
+    /// Where the flock settles on the summit, the way each faces.
+    summit_seats: Vec<(Vec3, Vec3)>,
 }
 
 /// A dead tree standing over the forest (`docs/trade_wind/snag.py`), where a bird that comes in from
@@ -607,6 +609,26 @@ impl Places {
         let out = (at(-17.8930, -149.1800) - summit.xz()).normalize_or(Vec2::X);
         let mut top = heap(dem, summit.xz(), out, Coat::Weathered, &SUMMIT_ROCKS);
         let highest = crate::props::stand_on(&top, summit.xz() + out * 0.4, 2.6, out).unwrap_or(summit);
+        // (and where the flock can, about her: none between her and the eye behind her)
+        let mut summit_seats: Vec<(Vec3, Vec3)> = Vec::new();
+        let beside = Vec2::new(-out.y, out.x);
+        for (k, (aside, ahead)) in [
+            (-0.75, 0.15), (0.85, 0.25), (-1.35, -0.15), (1.45, 0.0), (-1.0, 0.85), (0.45, 1.05), (-2.0, 0.3), (2.0, 0.45), (1.3, 1.0), (-0.3, 1.5), (-1.7, 1.3), (2.6, 0.2), (-2.7, -0.1), (1.0, 2.0), (-1.1, 2.2), (3.1, 1.0), (-3.2, 1.2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let about = highest.xz() + beside * aside + out * ahead;
+            if let Some(seat) = crate::props::stand_on(&top, about, 0.42, out)
+                && seat.y > dem.ground(seat.x, seat.z) + 0.05
+                && seat.distance(highest) > 0.55
+                && summit_seats.iter().all(|s| s.0.distance(seat) > 0.55)
+            {
+                let facing = Quat::from_rotation_y(0.9 * (k as f32 * 1.7).sin()) * Vec3::new(out.x, 0.0, out.y);
+                summit_seats.push((seat, facing));
+            }
+        }
+        info!("Journey: {} places for the flock on the summit.", summit_seats.len());
         top.extend(ferns_about(dem, summit.xz(), highest, &SUMMIT_ROCKS, out));
         rocks.extend(top);
         let taravao = at(-17.735, -149.300);
@@ -686,6 +708,7 @@ impl Places {
             tahiti_top: summit,
             rocks,
             snags,
+            summit_seats,
         }
     }
 }
@@ -1074,7 +1097,7 @@ fn auto_controls(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut c
 
 /// `JOURNEY_AUTO=1`: flies the bird to the objective (by hand of God: it turns and climbs
 /// as needed, to check the chapters can be played through, not to play them well).
-fn auto_steer(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut birds: Query<(&mut Bird, &mut Transform)>, swell: Res<airs::Swell>, air: Res<Air>, mut told: Local<(u32, f32)>) {
+fn auto_steer(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut birds: Query<(&mut Bird, &mut Transform)>, swell: Res<airs::Swell>, air: Res<Air>, island: Option<Res<tahiti::Island>>, mut told: Local<(u32, f32)>) {
     if !j.auto || j.fade > 0.5 {
         return;
     }
@@ -1114,6 +1137,24 @@ fn auto_steer(time: Res<Time>, j: Res<Journey>, origin: Res<MapOrigin>, mut bird
     if (target - t.translation).length() > 1500.0 && env_or("JOURNEY_JUMP", 0u8) != 0 {
         let back = (t.translation - target).with_y(0.0).normalize_or(Vec3::X);
         t.translation = target + back * 700.0 + Vec3::Y * 40.0;
+    }
+    // (over what stands in the way, as anyone would fly: straight at its goal it went through hills)
+    if let Some(island) = &island {
+        let here = origin.map(t.translation);
+        let way = (target - t.translation).with_y(0.0);
+        let (far, way) = (way.length(), way.normalize_or(Vec3::X));
+        let clear = (1..=14)
+            .map(|k| k as f32 * 30.0)
+            .filter(|d| *d < far - 60.0)
+            .map(|d| {
+                let p = here + way * d;
+                let g = island.dem.ground(p.x, p.z);
+                if g > 1.0 { g + island.dem.canopy_height(p.x, p.z) + 32.0 - d * 0.12 } else { f32::MIN }
+            })
+            .fold(f32::MIN, f32::max);
+        if clear > here.y {
+            target.y = target.y.max(t.translation.y + (clear - here.y).min(60.0));
+        }
     }
     let to = target - t.translation;
     let flat = to.with_y(0.0);
@@ -1445,6 +1486,13 @@ fn story(
             if chapter == 6 && beat >= 1 {
                 c.flock(c.j.flock_goal);
             }
+            // (a test start at the falls or over them, not on the ledge by the sea)
+            if chapter == 5 && beat >= 3 {
+                let at = c.p.falls.with_y(if beat == 3 { c.p.falls.y + 160.0 } else { 1010.0 });
+                c.j.env.thermals.push(Thermal { at: at.xz(), radius: 260.0, strength: 4.5, bottom: c.p.falls.y - 40.0, top: 2100.0 });
+                let at = if beat >= 5 { c.p.summit + (at - c.p.summit).with_y(0.0).normalize_or(Vec3::X) * 1500.0 + Vec3::Y * 190.0 } else { at };
+                c.place = Some(Place::Air(at, (c.p.summit - at).with_y(0.0)));
+            }
             // (a test start late in the last chapter: by the canoe, not on the summit)
             if chapter == 6 && beat >= 2 {
                 c.place = Some(Place::Air(Ctx::sea(c.p.te_pari, 90.0) + Vec3::new(500.0, 0.0, 200.0), Vec3::NEG_X));
@@ -1555,6 +1603,11 @@ fn story(
             c.life.flock_wanted,
             c.life.canoe.position().distance(c.here)
         );
+    }
+    // (`JOURNEY_HEIGHTS=1`: every second, what is under her: the ground, the canopy, her height over both)
+    if env_or("JOURNEY_HEIGHTS", 0u8) != 0 && c.j.t.floor() != (c.j.t - dt).floor() {
+        let (g, h) = (c.dem.ground(c.here.x, c.here.z), c.dem.canopy_height(c.here.x, c.here.z));
+        info!("Heights: t {:.0} at {:.0} {:.0} {:.0}: ground {g:.0}, canopy {h:.1}, over it {:.1}, slope {:.2}, speed {:.0}.", c.j.t, c.here.x, c.here.y, c.here.z, c.here.y - g - h, c.dem.slope(c.here.x, c.here.z), c.speed);
     }
     if c.j.log && c.j.t > dt && (c.j.t / 10.0).floor() != ((c.j.t - dt) / 10.0).floor() {
         info!("Journey: {} canoe at {:.0} of {:.0} m, top {:.1}, going {:.1} {:?}, beat count {:.0}, sets {:.2}, bird {:.0} {:.0} {:.0}.", debug_line(), c.life.canoe.along, c.life.canoe.course_length(), c.life.canoe.top_speed, c.life.canoe.speed, c.life.canoe.mode, c.j.acc[1], c.j.sets, c.here.x, c.here.y, c.here.z);
@@ -2601,6 +2654,8 @@ fn mountain(c: &mut Ctx) {
             if c.first() {
                 let out = (Ctx::sea(p.te_pari, 0.0) - p.summit).with_y(0.0).normalize_or(Vec3::X);
                 c.perch(PERCH_SUMMIT, p.summit + Vec3::Y * life::PERCH_REST, out);
+                c.life.seats = p.summit_seats.clone();
+                c.life.roost = true;
             }
             let o = c.go(p.summit, 85.0);
             o.act = true;
@@ -2614,7 +2669,11 @@ fn mountain(c: &mut Ctx) {
                 }
                 c.j.acc[1] += c.dt;
             }
-            if c.life.flock >= 8 || c.j.acc[1] > 70.0 {
+            // (once they have answered, time for them to come down about her)
+            if c.life.flock >= 8 {
+                c.j.acc[2] += c.dt;
+            }
+            if c.j.acc[2] > 17.0 || c.j.acc[1] > 75.0 {
                 c.next();
             }
         }

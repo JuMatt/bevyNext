@@ -388,6 +388,24 @@ impl<'a> Land<'a> {
     fn forest_cover(&self, x: f32, z: f32) -> f32 {
         self.dem.forest_cover(x + self.o.x, z + self.o.y)
     }
+    /// The top of what stands about here, ground and trees: the highest within a crown's reach. (On a
+    /// steep slope the trees uphill lean out over the ones below, and a point's own height put a bird, and
+    /// the eye behind her, among their leaves)
+    fn crowns(&self, x: f32, z: f32) -> f32 {
+        // (and the thickets of the high slopes, which are no canopy but stand a few metres tall)
+        let over = |x: f32, z: f32| self.ground(x, z).max(0.0) + self.canopy_height(x, z).max(2.6 * self.dem.scrub(x + self.o.x, z + self.o.y));
+        let mut top = over(x, z);
+        for k in 0..6 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_3;
+            let there = over(x + 6.5 * a.cos(), z + 6.5 * a.sin());
+            // (only trees reach over: a rock face beside her is beside her)
+            if self.canopy_height(x + 6.5 * a.cos(), z + 6.5 * a.sin()) > 4.0 {
+                top = top.max(there - 1.5);
+            }
+        }
+        top
+    }
+
     fn canopy_height(&self, x: f32, z: f32) -> f32 {
         self.dem.canopy_height(x + self.o.x, z + self.o.y)
     }
@@ -2174,7 +2192,7 @@ fn fly(
             air.sea = 0.0;
             0.0
         };
-        let surface = ground.max(0.0) + sea + island.canopy_height(x, z) * 0.85 + margin;
+        let surface = if ground < 0.0 { sea + margin } else { island.crowns(x, z) + margin };
         air.above = t.translation.y - (surface - margin);
         air.at_sea = ground < -1.0;
         if journey {
@@ -2680,7 +2698,10 @@ fn chase_camera(
     if let Some(island) = island {
         // (over land it may come down near a resting bird; over the sea it stays clear of the swell)
         let g = island.ground(c.translation.x, c.translation.z);
-        let ground = if g > 0.0 { g + if resting { 1.5 } else { 0.35 } } else { {
+        let ground = if g > 0.0 {
+            // (in flight over the forest, over its crowns as she is)
+            if resting || !matches!(bird.perch, Perch::Flying) { g + if resting { 1.5 } else { 0.35 } } else { (g + 0.35).max(island.crowns(c.translation.x, c.translation.z) + 0.6) }
+        } else { {
             // (over the waves: the sea she skims, or the one right under the eye)
             // (where it is not read yet, clear of the highest there may be)
             // (the highest about the eye: a storm's crests are sharper than the points they are read at,

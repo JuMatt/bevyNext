@@ -806,6 +806,15 @@ fn haze_veil(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
     if place.y > 0.02 {
         colour *= mix(1.0, storm_sky(eye, ray, distance), place.y);
     }
+    // In the cloud: white all round, and brighter the way the sun and the open sky are, which is the way
+    // out; dim below
+    let within = (1.0 - smoothstep(250.0, 1200.0, haze.w)) * (1.0 - place.y);
+    if within > 0.0 {
+        let up = normalize(towards_sun + vec3<f32>(0.0, 0.9, 0.0));
+        let open = saturate(dot(ray, up) * 0.5 + 0.5);
+        let billow = textureSampleLevel(detail_texture, detail_sampler, (eye + ray * 46.0 + vec3<f32>(0.0, -globals.time * 2.0, 0.0)) / 240.0, 0.0).r - 0.5;
+        colour *= mix(1.0, (0.62 + 0.85 * open * open * open * open) * (1.0 + 0.22 * billow), within);
+    }
     if kind.z > 0.001 {
         colour += flash_between(eye, ray, distance) / max(hidden, 0.04);
     }
