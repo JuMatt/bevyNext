@@ -198,6 +198,8 @@ pub struct GameSettings {
     pub assist_level: bool,
     /// The view widens less with speed, and does not shake.
     pub calm_camera: bool,
+    /// Free flight is seen from as near as the chapters are (`near_or_far`).
+    pub camera_near: bool,
     /// The reef passes: longer gaps between the waves.
     pub calm_passes: bool,
     /// The mouse banks and pitches (held with the right button, it looks around).
@@ -222,6 +224,7 @@ impl Default for GameSettings {
             flap_toggle: false,
             assist_level: false,
             calm_camera: false,
+            camera_near: false,
             calm_passes: false,
             mouse_flight: false,
         }
@@ -269,7 +272,9 @@ struct Controls {
     held_more: [bool; 2],
     /// The photo mode's button, pressed; and what was held of photo, pause and flap.
     photo: bool,
-    held_act: [bool; 3],
+    /// The camera nearer, or farther again, pressed.
+    camera: bool,
+    held_act: [bool; 4],
     /// Flap as a toggle: the wings are beating.
     flap_on: bool,
     /// Where the mouse has put the stick (`GameSettings::mouse_flight`).
@@ -650,7 +655,7 @@ impl Plugin for GamePlugin {
         .add_systems(OnExit(Screen::Playing), (despawn::<Hud>, quiet, interface::photo_off))
         .add_systems(
             Update,
-            (fly, autopilot, rig_bird, animate_bird, bird_clips, water_trail, chase_camera, rings, hud, interface::overlay, interface::photo_mode, interface::pause)
+            (near_or_far, fly, autopilot, rig_bird, animate_bird, bird_clips, water_trail, chase_camera, rings, hud, interface::overlay, interface::photo_mode, interface::pause)
                 .chain()
                 .after(read_controls)
                 .run_if(in_state(Screen::Playing)),
@@ -930,7 +935,7 @@ fn read_controls(
     let held_more = [value(interface::CALL) > 0.5, value(interface::PERCH) > 0.5];
     // Held this frame: photo mode, pause, flap (whichever layout the flight reads)
     let journey = flight.active == Some(Mode::Journey);
-    let held_act = [value(interface::PHOTO) > 0.5, value(interface::PAUSE) > 0.5, if journey { trigger > 0.5 } else { flap > 0.5 }];
+    let held_act = [value(interface::PHOTO) > 0.5, value(interface::PAUSE) > 0.5, if journey { trigger > 0.5 } else { flap > 0.5 }, value(interface::CAMERA) > 0.5];
 
     // Flap as a toggle: one press starts the wings beating, the next stops them
     let mut flap_on = c.flap_on && playing && settings.flap_toggle;
@@ -980,6 +985,7 @@ fn read_controls(
         goal,
         held_more,
         photo: pressed_act(0),
+        camera: pressed_act(3),
         held_act,
         flap_on,
         mouse_stick,
@@ -2583,6 +2589,13 @@ fn log_pose(
     info!("GAME_LOG: {:?} origin {} bird {:?} camera {:?}", screen.get(), origin.offset, bird, camera);
 }
 
+/// Free flight is seen from near or from far, as its button says.
+fn near_or_far(controls: Res<Controls>, flight: Res<Flight>, mut settings: ResMut<GameSettings>) {
+    if controls.camera && flight.active != Some(Mode::Journey) {
+        settings.camera_near = !settings.camera_near;
+    }
+}
+
 fn chase_camera(
     time: Res<Time>,
     controls: Res<Controls>,
@@ -2598,7 +2611,7 @@ fn chase_camera(
     origin: Res<MapOrigin>,
     air: Res<Air>,
     (swell, water): (Res<journey_air::Swell>, Res<afloat::SeaLevel>),
-    (mut framing, mut settled, mut closing): (Local<(f32, f32, f32)>, Local<f32>, Local<(f32, f32)>),
+    (mut framing, mut settled, mut closing, mut near): (Local<(f32, f32, f32)>, Local<f32>, Local<(f32, f32)>, Local<Option<f32>>),
     view: interface::ViewOptions,
 ) {
     // (the photo mode has the camera)
@@ -2625,6 +2638,16 @@ fn chase_camera(
         }
         return;
     }
+    // `EYE=x,y,z,yaw[,pitch]`: the camera stands there (map coordinates), wherever the bird is
+    if let Ok(eye) = std::env::var("EYE") {
+        let v: Vec<f32> = eye.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        if v.len() >= 4 {
+            let (yaw, pitch) = (v[3].to_radians(), v.get(4).copied().unwrap_or(0.0).to_radians());
+            c.translation = origin.render(Vec3::new(v[0], v[1], v[2]));
+            c.look_to(Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()), Vec3::Y);
+            return;
+        }
+    }
     // `BIRD_CAM=side|front|top|close`: a still view framing the bird, to look at the model
     let debug = env_or("BIRD_CAM", String::new());
     if !debug.is_empty() {
@@ -2648,13 +2671,19 @@ fn chase_camera(
     // The journey's (design section 15): about 3 m behind and 1 m above; skimming, within 8 m
     // of the water, it drops to just over the bird's back and tilts up a little, so the
     // surface rushes under the frame; in a dive it falls back to about 6 m
+    // (free flight has it too, for who wants it: its button eases over from its own, higher and
+    // further back, to this one)
+    let nearer = if journey || view.settings.camera_near { 1.0 } else { 0.0 };
+    let near = near.get_or_insert(nearer);
+    *near = if journey { 1.0 } else { *near + (nearer - *near) * (1.0 - (-4.5 * dt).exp()) };
+    let near = *near;
     let fast = ((bird.speed - 19.4) / 25.0).clamp(0.0, 1.0);
-    let skim_now = if journey && air.at_sea && matches!(bird.perch, Perch::Flying) { 1.0 - smoothstep(3.0, 8.0, air.above) } else { 0.0 };
-    let dive_now = if journey { smoothstep(0.25, 0.7, -forward.y) * smoothstep(20.0, 32.0, bird.speed) } else { 0.0 };
+    let skim_now = if near > 0.01 && air.at_sea && matches!(bird.perch, Perch::Flying) { 1.0 - smoothstep(3.0, 8.0, air.above) } else { 0.0 };
+    let dive_now = if near > 0.01 { smoothstep(0.25, 0.7, -forward.y) * smoothstep(20.0, 32.0, bird.speed) } else { 0.0 };
     framing.0 += (skim_now - framing.0) * (1.0 - (-2.5 * dt).exp());
     framing.1 += (dive_now - framing.1) * (1.0 - (-2.5 * dt).exp());
-    let (skim, dive, _) = *framing;
-    let behind = if journey { -forward * (3.9 + 0.7 * fast + 2.4 * dive) + Vec3::Y * (1.3 - 0.6 * skim + 0.3 * dive) } else { -forward * 5.5 + Vec3::Y * 2.6 } * k_cam;
+    let (skim, dive) = (framing.0 * near, framing.1 * near);
+    let behind = (-forward * 5.5 + Vec3::Y * 2.6).lerp(-forward * (3.9 + 0.7 * fast + 2.4 * dive) + Vec3::Y * (1.3 - 0.6 * skim + 0.3 * dive), near) * k_cam;
     let level = forward.with_y(0.0).normalize_or(Vec3::NEG_Z);
     let side = level.cross(Vec3::Y);
     // A perched bird is seen from the open side, above the grass: behind it if there is air
@@ -2694,7 +2723,7 @@ fn chase_camera(
     let desired = b.translation + offset;
     // (the journey's camera keeps close at any speed: an easy follow left the bird a speck
     // ten metres ahead at 160 km/h)
-    let k = 1.0 - (-if journey { 20.0 } else { 7.0 } * dt).exp();
+    let k = 1.0 - (-(7.0 + 13.0 * near) * dt).exp();
     c.translation = c.translation.lerp(desired, k);
     if let Some(island) = island {
         // (over land it may come down near a resting bird; over the sea it stays clear of the swell)
@@ -2762,7 +2791,7 @@ fn chase_camera(
     if let Projection::Perspective(p) = projection.as_mut() {
         // (the journey's: 62 degrees in a level glide, opening to 90 at top speed)
         let wide = ((bird.speed - 20.0) / 40.0).clamp(0.0, 1.0);
-        let wanted = if journey { LENS + 28.0 * fast * fast.sqrt() * if view.settings.calm_camera { 0.5 } else { 1.0 } } else { 50.0 + 18.0 * wide };
+        let wanted = (50.0 + 18.0 * wide).lerp(LENS + 28.0 * fast * fast.sqrt() * if view.settings.calm_camera { 0.5 } else { 1.0 }, near);
         let wanted = wanted + (lens - wanted) * (closing.0 * 3.0).min(1.0);
         p.fov += (wanted.to_radians() - p.fov) * (1.0 - (-if closing.0 > 0.01 { 8.0 } else { 3.0 } * dt).exp());
     }
@@ -2869,6 +2898,8 @@ fn clock(seconds: f32) -> String {
 }
 
 fn hud(
+    (time, controls, bindings): (Res<Time>, Res<Controls>, Res<interface::Bindings>),
+    mut told: Local<(f32, bool)>,
     flight: Res<Flight>,
     course: Option<Res<Course>>,
     birds: Query<(&Bird, &Transform)>,
@@ -2899,6 +2930,12 @@ fn hud(
             c.rings.len(),
             to_next
         );
+    }
+    // (the camera's button, for the first seconds of free flight until it has been used)
+    told.0 += time.delta_secs();
+    told.1 |= controls.camera;
+    if flight.active == Some(Mode::Free) && told.0 < 14.0 && !told.1 {
+        line.push_str(&format!("\n{}   CAMERA NEAR OR FAR", interface::on_both(&bindings, interface::CAMERA, controls.playstation)));
     }
     match bird.perch {
         Perch::Resting { .. } => line.push_str("\nTRIANGLE, L   TAKE OFF"),

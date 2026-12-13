@@ -953,9 +953,14 @@ fn add_leaves(
             } else {
                 let mut leaves: Vec<usize> = (0..count).collect();
                 let at = |leaf: usize| position(&level.vertices[(run.start + leaf) * level.points]);
-                // (no lot may come out larger than a cluster holds)
-                neighbours(&mut leaves, &at, count.div_ceil(per_meshlet - 1), &mut lots);
+                // (as many lots as it takes of full clusters: parting them in proportion to the lots on
+                // either side, none comes out larger than one)
+                neighbours(&mut leaves, &at, clusters, &mut lots);
             }
+            assert!(
+                lots.len() < u8::MAX as usize,
+                "a run of {count} leaves of {triangles} triangles takes more clusters than a group may have"
+            );
             for lot in lots {
                 let mut meshlet = Meshlets {
                     meshlets: Vec::new(),

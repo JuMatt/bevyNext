@@ -366,3 +366,61 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
         .map(|cell| cell.into_iter().enumerate().filter(|(_, trees)| !trees.is_empty()).map(|(kind, trees)| (kind, MeshletCell::new(trees))).collect())
         .collect()
 }
+
+/// `PLANT_LIST=x,z`: logs, once, the plants of each kind nearest to that place on the map, and for
+/// each where to stand to see its crown from `PLANT_FAR` metres off (8): `EYE` (a test's).
+pub fn list(island: Option<Res<super::tahiti::Island>>, forest: Option<Res<super::tahiti::Forest>>, mut done: Local<bool>) {
+    let (Some(island), Some(forest), false) = (island, forest, *done) else { return };
+    *done = true;
+    let Ok(at) = std::env::var("PLANT_LIST") else { return };
+    let v: Vec<f32> = at.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    let [x, z] = v[..] else { return };
+    let place = Vec2::new(x, z);
+    let far = super::env_or("PLANT_FAR", 8.0f32);
+    let key = (place / BLOCK).floor().as_ivec2();
+    let mut found: Vec<Vec<(f32, Transform)>> = vec![Vec::new(); forest.kinds.len()];
+    for dj in -1..=1 {
+        for di in -1..=1 {
+            for (kind, cell) in plant_block(&island.dem, &forest.kinds, (key.x + di, key.y + dj), true).into_iter().flatten() {
+                found[kind].extend(cell.instances.iter().map(|t| (t.translation.xz().distance(place), *t)));
+            }
+        }
+    }
+    let crowns: Vec<(Vec3, f32)> = found
+        .iter()
+        .enumerate()
+        .flat_map(|(kind, plants)| {
+            let crown = forest.kinds[kind].crown;
+            plants.iter().map(move |(_, t)| (t.transform_point(crown.truncate()), crown.w * t.scale.x))
+        })
+        .collect();
+    for (kind, plants) in found.iter_mut().enumerate() {
+        plants.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let name = forest.kinds[kind].grown.map_or("palm", |g| super::tahiti::GROWN[g.number]);
+        let crown = forest.kinds[kind].crown;
+        let mut shown = 0;
+        for (d, t) in plants.iter() {
+            let centre = t.transform_point(crown.truncate());
+            let radius = crown.w * t.scale.x;
+            // (from any side nothing else stands on)
+            let clear = [28.0f32, 40.0, 52.0].into_iter().flat_map(|pitch| (0..12).map(move |k| (pitch, k as f32 * 30.0))).find(|&(pitch, yaw)| {
+                let (p, y) = (pitch.to_radians(), yaw.to_radians());
+                let off = Vec3::new(-y.sin() * p.cos(), p.sin(), y.cos() * p.cos());
+                let (from, to) = (centre + off * (radius * 0.8 + far), centre + off * radius * 0.8);
+                island.dem.ground(from.x, from.z) + 1.0 < from.y
+                    && crowns.iter().filter(|(c, _)| c.distance(centre) > 0.01).all(|&(c, r)| {
+                        let s = ((c - from).dot(to - from) / (to - from).length_squared()).clamp(0.0, 1.0);
+                        c.distance(from.lerp(to, s)) > r * 0.95
+                    })
+            });
+            let Some((pitch, yaw)) = clear else { continue };
+            let (p, y) = (pitch.to_radians(), yaw.to_radians());
+            let eye = centre + Vec3::new(-y.sin() * p.cos(), p.sin(), y.cos() * p.cos()) * (radius * 0.8 + far);
+            info!("PLANT_LIST: {name} {d:.0} m off, crown {radius:.1} m, EYE={:.1},{:.1},{:.1},{yaw:.0},-{pitch:.0}", eye.x, eye.y, eye.z);
+            shown += 1;
+            if shown == 2 {
+                break;
+            }
+        }
+    }
+}

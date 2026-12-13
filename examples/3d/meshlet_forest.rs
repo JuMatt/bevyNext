@@ -1085,6 +1085,7 @@ fn main() {
                 update_hlod,
                 tahiti::stream_terrain,
                 tahiti::stream_trees,
+                planting::list,
                 props::finish_kit,
                 props::stream_props,
                 tahiti::follow_ocean,
@@ -2480,7 +2481,7 @@ fn grown_name(path: &str) -> Option<&str> {
 
 /// The part a tree's leaves are cached as: a grown plant's foliage is built in its own way (the
 /// number goes up whenever that changes what it gives).
-const FOLIAGE_PART: &str = "foliage3";
+const FOLIAGE_PART: &str = "foliage4";
 
 fn leaf_part(tree: &str) -> &'static str {
     if grown_name(tree).is_some() { FOLIAGE_PART } else { "leaves" }
@@ -2488,10 +2489,11 @@ fn leaf_part(tree: &str) -> &'static str {
 
 /// A grown plant's foliage, from its leaves, its crown's core and its shell.
 ///
-/// What happens at which distance hangs on how long its leaves are: they lose their fold where they
-/// are some twenty pixels long, their last corners at ten; from there to five those go that the
-/// crown's surface hides as it comes in, and by one the rest (pixels of the picture as it is
-/// rendered, two of error allowed: `MeshletLodSettings`).
+/// What happens at which distance hangs on how long its leaves are: their outline is drawn in full
+/// where they are some twenty pixels long or more, they lose their fold at fifteen, their last
+/// corners at ten; from there to five those go that the crown's surface hides as it comes in, and
+/// by one the rest (pixels of the picture as it is shown, 1.6 to one of those it is rendered in, two
+/// of error allowed: `MeshletLodSettings`).
 fn grown_foliage(name: &str) -> MeshletMesh {
     let file = grown_file(name, "leaves");
     assert!(file.starts_with(b"TWLV"), "{name}.leaves: not a plant's leaves");
@@ -2516,10 +2518,12 @@ fn grown_foliage(name: &str) -> MeshletMesh {
     let core = vertices(words(core_points as usize * 8));
     let core = plant_mesh(&core, words(core_indices as usize));
     // (a frond is many blades: it keeps them longer, and is gone sooner than a leaf of its length)
-    let frond = levels.last().unwrap().points > 4;
-    let [fold, corners, whole, last] = if frond { [0.06, 0.12, 0.26, 0.95] } else { [0.09, 0.19, 0.44, 1.7] }.map(|share| 0.025 + share * length);
-    levels[0].until = fold;
-    levels[1].until = corners;
+    let frond = levels[0].points > 40;
+    let [whole, last] = if frond { [0.26, 0.95] } else { [0.44, 1.7] }.map(|share| 0.025 + share * length);
+    let [round, fold, corners] = if frond { [0.014 + 0.055 * length, 0.018 + 0.095 * length, 0.025 + 0.13 * length] } else { [0.012 + 0.11 * length, 0.016 + 0.16 * length, 0.025 + 0.2 * length] };
+    for (level, until) in levels.iter_mut().zip([round, fold, corners]) {
+        level.until = until;
+    }
     let shell = crown_shell(name);
     MeshletMesh::from_foliage(
         &MeshletFoliage {

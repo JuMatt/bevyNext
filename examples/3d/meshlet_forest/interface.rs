@@ -106,7 +106,8 @@ pub(super) const PERCH: usize = 4;
 pub(super) const ASK: usize = 5;
 pub(super) const PHOTO: usize = 6;
 pub(super) const PAUSE: usize = 7;
-const ACTIONS: [(&str, &str); 8] = [
+pub(super) const CAMERA: usize = 8;
+const ACTIONS: [(&str, &str); 9] = [
     ("flap", "FLAP, HOLD TO CLIMB"),
     ("dive", "TUCK AND DIVE"),
     ("brake", "FLARE AND BRAKE"),
@@ -115,6 +116,7 @@ const ACTIONS: [(&str, &str); 8] = [
     ("ask", "ASK THE WIND, HOLD"),
     ("photo", "PHOTO MODE"),
     ("pause", "PAUSE"),
+    ("camera", "CAMERA NEAR OR FAR, FREE FLIGHT"),
 ];
 const LAYOUTS: [&str; 4] = ["STANDARD", "ONE HAND, RIGHT", "ONE HAND, LEFT", "YOUR OWN"];
 
@@ -199,9 +201,9 @@ pub(super) fn key_down(keys: &ButtonInput<KeyCode>, key: KeyCode) -> bool {
 /// brake a second, the bumpers), one key. `read_controls` reads it.
 #[derive(Resource, Clone, PartialEq)]
 pub(super) struct Bindings {
-    pub pad: [Pad; 8],
-    pub pad_also: [Option<Pad>; 8],
-    pub key: [KeyCode; 8],
+    pub pad: [Pad; 9],
+    pub pad_also: [Option<Pad>; 9],
+    pub key: [KeyCode; 9],
     /// Bank and pitch on the right stick, the look on the left.
     pub swap_sticks: bool,
     /// Which of [`LAYOUTS`] this is.
@@ -214,25 +216,25 @@ impl Bindings {
     /// the left stick, the left shoulder and the D-pad; the keys round W, A, S, D).
     pub(super) fn layout(layout: u8) -> Self {
         use KeyCode::*;
-        let standard = [Space, ShiftLeft, ControlLeft, KeyE, KeyF, KeyQ, KeyP, Escape];
+        let standard = [Space, ShiftLeft, ControlLeft, KeyE, KeyF, KeyQ, KeyP, Escape, KeyC];
         match layout {
             1 => Self {
-                pad: [Pad::R2, Pad::R1, Pad::B, Pad::A, Pad::X, Pad::Y, Pad::Up, Pad::Menu],
-                pad_also: [None; 8],
-                key: [ShiftLeft, Slash, Period, Enter, Quote, Comma, KeyP, Escape],
+                pad: [Pad::R2, Pad::R1, Pad::B, Pad::A, Pad::X, Pad::Y, Pad::Up, Pad::Menu, Pad::Down],
+                pad_also: [None; 9],
+                key: [ShiftLeft, Slash, Period, Enter, Quote, Comma, KeyP, Escape, KeyC],
                 swap_sticks: true,
                 layout: 1,
             },
             2 => Self {
-                pad: [Pad::L2, Pad::L1, Pad::Right, Pad::Down, Pad::Left, Pad::Up, Pad::Y, Pad::Menu],
-                pad_also: [None; 8],
+                pad: [Pad::L2, Pad::L1, Pad::Right, Pad::Down, Pad::Left, Pad::Up, Pad::Y, Pad::Menu, Pad::X],
+                pad_also: [None; 9],
                 key: standard,
                 swap_sticks: false,
                 layout: 2,
             },
             _ => Self {
-                pad: [Pad::R2, Pad::L2, Pad::B, Pad::A, Pad::X, Pad::Y, Pad::Up, Pad::Menu],
-                pad_also: [Some(Pad::R1), None, Some(Pad::L1), None, None, None, None, None],
+                pad: [Pad::R2, Pad::L2, Pad::B, Pad::A, Pad::X, Pad::Y, Pad::Up, Pad::Menu, Pad::Down],
+                pad_also: [Some(Pad::R1), None, Some(Pad::L1), None, None, None, None, None, None],
                 key: standard,
                 swap_sticks: false,
                 layout: 0,
@@ -243,7 +245,7 @@ impl Bindings {
     /// The action is put on this button; what was on it takes the action's old one.
     fn bind_pad(&mut self, action: usize, button: Pad) {
         let old = self.pad[action];
-        for other in 0..8 {
+        for other in 0..ACTIONS.len() {
             if other != action && self.pad[other] == button {
                 self.pad[other] = old;
             }
@@ -257,7 +259,7 @@ impl Bindings {
 
     fn bind_key(&mut self, action: usize, key: KeyCode) {
         let old = self.key[action];
-        for other in 0..8 {
+        for other in 0..ACTIONS.len() {
             if other != action && self.key[other] == key {
                 self.key[other] = old;
             }
@@ -278,6 +280,11 @@ impl Default for Bindings {
     fn default() -> Self {
         Self::layout(0)
     }
+}
+
+/// What an action is on, on the pad and on the keyboard ("D-PAD DOWN, C").
+pub(super) fn on_both(bindings: &Bindings, action: usize, playstation: bool) -> String {
+    format!("{}, {}", bindings.pad_name(action, playstation), key_name(bindings.key[action]))
 }
 
 /// A first-use prompt of the journey ("RIGHT TRIGGER   FLAP"), with the button or key the
@@ -336,6 +343,7 @@ pub(super) fn load_options() -> (GameSettings, Bindings) {
             "flap_toggle" => s.flap_toggle = on,
             "assist_level" => s.assist_level = on,
             "calm_camera" => s.calm_camera = on,
+            "camera_near" => s.camera_near = on,
             "calm_passes" => s.calm_passes = on,
             "mouse_flight" => s.mouse_flight = on,
             "layout" => b = Bindings::layout(number.unwrap_or(0).min(2) as u8),
@@ -358,7 +366,8 @@ pub(super) fn load_options() -> (GameSettings, Bindings) {
         }
     }
     // (`GAME_AIDS=1`: the stamina arc, captions, answer ticks and lift streaks on for this run,
-    // to look at them; `GAME_LEVEL=1`, `GAME_CALM=1`: hold height, calm reef passes)
+    // to look at them; `GAME_LEVEL=1`, `GAME_CALM=1`: hold height, calm reef passes;
+    // `GAME_NEAR=1`: free flight's near camera)
     if env_or("GAME_AIDS", 0u8) != 0 {
         (s.aid_stamina, s.captions, s.aid_answers, s.aid_lift) = (true, true, true, true);
     }
@@ -367,6 +376,9 @@ pub(super) fn load_options() -> (GameSettings, Bindings) {
     }
     if env_or("GAME_CALM", 0u8) != 0 {
         s.calm_passes = true;
+    }
+    if let Ok(near) = std::env::var("GAME_NEAR") {
+        s.camera_near = near.trim() != "0";
     }
     if let Ok(blur) = std::env::var("GAME_BLUR") {
         s.motion_blur = blur.trim() != "0";
@@ -401,6 +413,7 @@ fn options_text(s: &GameSettings, b: &Bindings) -> String {
     put("flap_toggle", flag(s.flap_toggle));
     put("assist_level", flag(s.assist_level));
     put("calm_camera", flag(s.calm_camera));
+    put("camera_near", flag(s.camera_near));
     put("calm_passes", flag(s.calm_passes));
     put("mouse_flight", flag(s.mouse_flight));
     put("layout", b.layout.min(2).to_string());
@@ -537,7 +550,7 @@ const NUMERALS: [&str; 6] = ["I", "II", "III", "IV", "V", "VI"];
 const OPTIONS_RIGHT: usize = 9;
 const OPTIONS_HEADS: [(usize, &str); 5] = [(0, "PICTURE"), (3, "SOUND"), (6, "CONTROLS"), (9, "FLIGHT AIDS"), (13, "ACCESSIBILITY")];
 const OPTIONS_CONTROLS: usize = 8;
-/// The controls screen: its first rows are the two sticks, then the eight actions.
+/// The controls screen: its first rows are the two sticks, then the actions.
 const CONTROLS_ACTIONS: usize = 2;
 
 /// How many of the pause's items are the arc's chapter marks.
@@ -574,6 +587,7 @@ fn menu_items(screen: Screen, c: &Ctx) -> Vec<Item> {
             valued("HOLD HEIGHT", on(s.assist_level)),
             valued("CALM REEF PASSES", on(s.calm_passes)),
             valued("LESS CAMERA MOTION", on(s.calm_camera)),
+            valued("CAMERA IN FREE FLIGHT", if s.camera_near { "NEAR" } else { "FAR" }),
             item("BACK"),
         ],
         Screen::Controls => {
@@ -1112,6 +1126,7 @@ fn change_option(s: &mut GameSettings, i: usize, step: i32, wrap: bool) {
         15 => s.assist_level = !s.assist_level,
         16 => s.calm_passes = !s.calm_passes,
         17 => s.calm_camera = !s.calm_camera,
+        18 => s.camera_near = !s.camera_near,
         _ => {}
     }
 }
