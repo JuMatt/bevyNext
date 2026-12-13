@@ -5,7 +5,130 @@ The design is the user's "Trade Wind — The Tern and the Canoe: Journey Design"
 no fail state. This file says how that design is realised in `examples/3d/meshlet_forest`, and
 where the build is thinner than the design. It is the reference for anyone continuing the work.
 
-## The design was updated on 8 December 2026: what is still to build
+## State of the game and what remains: 13 December 2026
+
+**Read this first.** The user paused the work here, early in the afternoon. The sections after this
+one are the history: what was built, how, and what was measured. Where one of them disagrees with
+this one, this one is right.
+
+**Everything is saved.** This repository: branch `trade-wind-0.20`, pushed to the user's fork. The
+water library, `../bevy_fft`: branch `trade-wind`, committed on this machine only (84a752d). The
+game does not build without it.
+
+To play (the prebuilt program is up to date):
+
+```
+cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1 ./target/release/examples/meshlet_forest
+```
+
+`JOURNEY=n` in front of `GAME=1` starts at chapter n (0 the prologue, 7 the epilogue). To build:
+`cargo build --release --example meshlet_forest --features "meshlet meshlet_processor free_camera"`.
+
+### Where it stands
+
+| Part | State | Judged from |
+|---|---|---|
+| Free flight, midday and sunset | Done: grown forest and palms, clouds, lagoons, the light of both hours | The user's own flights ("it look better for sure already") |
+| Trees from 5 to 170 m | Remade on 13 December after the user's "bit blocky in their shape": leaves have their own outlines near by, and a crown is separate leaves out to 170 m (it was a smooth lump from 35 m on) | Stills and recorded flights. The user has not seen this version yet |
+| Near camera in free flight | Built: D-pad down or C, a row in the options, remembered | Its view, in a still. Not the button, its hint or its row |
+| Dolphins | New model and motion. The water answers them: ripples, splashes, foam, breath; seen from above they waver with the surface. Seven pods in free flight | Films |
+| The atoll (Tetiaroa) | Quality pass done: one ring of reef and motus, its lagoon floor, its birds | Stills and recorded flights |
+| Sea to the north | 3 km more, in the world and on the menu's map | Stills |
+| Prologue, chapters 1, 4 and 5 | Reworked on 13 December | Stills and film strips, flown by the autopilot |
+| Chapter 6 | In the middle of its pass: the wave at Teahupo'o and the canoe's way in beside it are there | Film strips |
+| Chapters 2 and 3, the epilogue | Built from 8 to 10 December. Since then only chapter 2's boil of fish, the lens of chapter 3's reveal and that chapter's start were worked on | Old stills, from before the new trees, clouds and water |
+| Interface | Built | Stills of 10 December |
+| Sound and music | All synthesised | Measurements. Nobody has listened to any of it |
+
+### What remains, in this order
+
+1. **Chapter 6, the pass.**
+   - *Her look back at the canoe beside the breaking wave comes too late.* It is the one image this
+     chapter is for. On the autopilot the wave breaks best 30 to 45 seconds into beat 4; the view
+     turns back at 83 to 90 seconds, when the canoe is a speck on the horizon. In `the_pass`
+     (`journey.rs`) the wave is called with the canoe 60 m in (`abreast > 60.0`) and the look back
+     starts at 170 m. Either have the canoe nearer when she gets to the reef, or start from where
+     she is as well.
+   - The lagoon at sunset and the tree: not looked at yet.
+   - Seats on the nest tree's bare branch for the flock (last beat) and for the epilogue's second
+     bird. Its tops, in the model's own frame (x about 0): z -4.0, y 5.06; z -2.5, y 5.09; z -1.9,
+     y 5.08. The nest is at (0.037, 5.049, -3.27). Place them with `nest_tree` and `nest_yaw`.
+2. **Chapter 2.** Its one image is the pile from a kilometre away: a column of white birds over a
+   silver patch of sea. Then look again at the company on the way, the frigatebird's chase, the
+   dolphins (beat 5) and the pile streaming towards the land.
+3. **Chapter 3.** The reveal from the high ridge (a 42 degree lens) with the new trees, clouds and
+   water; and its new start from the player's own camera (the canoe now gets under way as she
+   leaves the mast, with dolphins at its bows).
+4. **Chapter 4.** Its one image is the sail in a lightning flash, far away. The flashes stand at 260,
+   620 and 1,150 m, and one sees 420 m in the storm.
+5. **The epilogue**, with the new trees, clouds and water: the nest tree from near, the second bird,
+   the village's things.
+6. **The whole journey again on the autopilot**, from the prologue to the credits. The last complete
+   run was on 10 December, before all of the changes since.
+7. **The water and what swims in it, to finish.** Never looked at: rings of ripples in calm water from
+   near, the bird's skim, the dolphins at the bows from near. Not measured: what the ripples cost
+   the GPU. The whale still meets the water the old way; `dolphins.rs` has what it needs. Only
+   the dolphins are drawn through the water as swimmers (they write an alpha under 0.75 below the
+   surface, `trade_wind_dolphin.wesl`); the whale, the fish and the canoe's hulls could do the same.
+8. **Smaller things.** The far sea's grid seen from the ridge; the bird flat in foggy light; how the
+   flare, the brake and the hover feel; the captions and aids, checked against what is heard; the
+   credits' wording. If there is time: the sounds of a bird colony, rays and turtles in the
+   atoll's lagoon, beach rocks and driftwood.
+9. **Speed, last** (the user: "final optimization can happen at the end"). The aim is 33 ms a frame on
+   an M2 Pro at 720p to 900p, upscaled to 1440p. At 900p most views take 20 to 37 ms. Over it: fast
+   flight along the lagoon and the coast (about 50 ms), the summit and the dive through the cloud
+   (46 to 61 ms). The new leaves cost a forest view about 3 ms (30 to 33).
+10. **`TRADE_WIND.md`.** Its list of what the fork changes in Bevy stops before this week. To add: loose
+    leaves (`loose_foliage_share`, `LOOSE_LEAF_GROWTH`), a crown's core levels (`core_coarser`),
+    `no_voxels`, leaves in shadow maps, the crowns' depth offset (`MESHLET_CROWN_DEPTH`), the shadow
+    maps' depth kept in a buffer, `shadow_caster_height`, the far plane of the shadow maps, the
+    inverse of the view matrix, `FRAMES_AHEAD`.
+
+### Only a person can judge
+
+- Every sound and the music.
+- How it flies: the swell, the surf chain, the flare, the hover.
+- Every button and key, the near camera's first of all: no test can press one.
+
+### Waiting for the user's word
+
+- The seven pods of dolphins in free flight were added before the user had answered. Keep them or take
+  them out (`free_pods` in `dolphins.rs`; `DOLPHINS=0` hides them).
+- Where the water library's changes go. Its remote belongs to its author, so publishing them takes a
+  fork of it under the user's account. Until then nobody else can build the pushed branch.
+- Whether the trees still look blocky.
+
+### The rules the user has set
+
+- Commit, and push this repository's branch to the user's own fork. No pull request unless asked.
+  `../bevy_fft`: commit only; its remote is its author's.
+- One test run at a time, never in front of the user's windows, and none while the user plays.
+  Test runs do not write the player's save.
+- No change of detail, shadow or light may be noticed in flight. Judge that on recorded flights
+  (`FILM`, then `pops.py`), not on stills.
+- Midday is judged against `../targets/target_midday_ridge.jpg`, for its rendering, not its
+  composition. The sea of cloud follows *Sky: Children of the Light*.
+- The island is pure nature in free flight. MetalFX is the temporal scaler, never the spatial one.
+- Recordings stay small. A GPU recording (`xctrace`) leaves gigabytes in `$TMPDIR`
+  (`instruments*.ktrace`); on 13 December they filled the disk and a build failed. Record a few
+  seconds and delete them at once.
+- Say plainly what is not there yet and what was not checked.
+
+### Open in the older lists
+
+Not looked at again since the forest, the clouds and the light were remade on 12 and 13 December, so
+some of it may be gone: no jungle to walk through under the trees; moss and few plants on the high
+ground within 20 m; a faint grid of white dots on the open sea from 9 km up; a thin bright line
+across the mountains at the eye's own height. On hold by the user's word: a path-traced bake for
+free flight's two hours. Kept on purpose: `assets/trade_wind/islands_before_north_sea` (427 MB), the
+map before its northern sea; delete it once the new one is accepted.
+
+A still with the interface on it cannot be taken while the window is covered or the screen locked.
+Tried on 13 December and taken out again: `IsDefaultUiCamera` on the camera that draws
+`MetalFxImages::shown`, with the window's scale factor on its target. Every picture was black, with
+the interface or without it. The Mac was locked for at least some of them, so the cause is not known.
+
+## The design was updated on 8 December 2026: what was still to build then
 
 The text of the updated design is in `journey_design_2026-12-08.txt` (from the PDF). It
 replaces the flight of the first build (section 4: the first build's sea "asked nothing of the
@@ -83,10 +206,7 @@ Open in the design itself: the summit (the model topped out at 1,836 m; raised t
 
 ## Since the handover: 8 December evening and 9 to 10 December 2026
 
-Read this with the handover below, which it brings up to date. Committed on `trade-wind-0.20`
-(not pushed). `../bevy_fft`'s changes the game needs (the swell, the foam line, the far
-whitecaps, the reef's waves) were committed there with the user's word on 10 December
-(branch `trade-wind`, 0b52e3e, not pushed).
+(History. What remains today is in the section at the top of this file.)
 
 Done on 8 December after the handover (commits 3d5c5c926, e9aa23104): the credits and
 `mark_finished`; hold height (`assist_level`), calm reef passes (sets at the pass), lift streaks
@@ -575,8 +695,6 @@ carry that out to the distance):
    `assets/trade_wind/islands_before_north_sea` (the map before its 2 km of northern sea,
    427 MB: delete once the new map is judged good). Test runs no longer write the player's
    save (`journey::save`); `assets/trade_wind/cache/journey.save` was reset to `0 0 0`.
-   `../bevy_fft` is committed (0b52e3e, branch `trade-wind`, not pushed); ask before any
-   later commit there. Nothing is pushed anywhere.
 
 The earlier list's item on the reef, as it was written:
 - The reef's surf, begun (the user, 10 December, with a photograph over Punaauia's lagoon: "a
@@ -594,8 +712,8 @@ The earlier list's item on the reef, as it was written:
 
 ## Handover: what remains, as of 8 December 2026, 17:00 (for whoever takes this on)
 
-Read this section first. Everything above it in this file is the running list; this is the
-state at the moment of writing, most important first. "Seen" means seen in a still or a log
+(History: the section at the top of this file replaces it.) This was the state at the moment of
+writing, most important first. "Seen" means seen in a still or a log
 from a test run; nobody has played any of this by hand yet except the user, briefly. Work was
 paused by the user at this point, in the middle of several things: see "Work in progress".
 
@@ -608,8 +726,7 @@ needs to build and to look as described: `src/water/surface.rs` (the swell's two
 the foam line's, the reef waves'), `src/water/surface.wesl` (the swell and its crest foam,
 the ripple layers, the reflection lobe near the eye, the reef's breaking waves),
 `src/water/optics.wesl` (light through the crests; an older fix to the refraction path).
-Committed with the user's word on 10 December (branch `trade-wind`, 0b52e3e, not pushed);
-ask again before any later commit there.
+Committed there since (branch `trade-wind`).
 
 **The two side jobs ended at the pause (their work is committed, reviewed in stills only).**
 - Clouds (`trade_wind_clouds.wesl`, `CloudMaterial`, `cloud_field()`, `cloud_detail()` in
@@ -659,7 +776,7 @@ ask again before any later commit there.
   are a few lines each (build with the cargo line above; a still is the game run with
   `SCREENSHOT=path STILL_IMAGE=2 WARMUP_SECS=30` and the `JOURNEY*` switches).
 
-**Rules the user set.** Never push or open a PR without asking. Budget: 720p render under about
+**Rules the user set** (then; today's are at the top). Budget: 720p render under about
 33 ms on an M2 Pro (render height is now a setting: 720/900/1080, upscaled to 1440p). Do not
 bring the game's window to the front. One test instance of the game at a time
 (`scratchpad/one.sh` wraps launches). The
@@ -732,7 +849,15 @@ set up (sky, props, flock): judge looks from runs that start at the chapter's fi
 | `game.rs` | Menus, the flight model (`fly`), the chase camera, the bird's rig. `Mode::Journey` switches the flight model to the journey's rules (stamina, lift, sink). |
 | `journey.rs` | The journey's state (`Journey`), its clock and sky, the chapters and their beats (`story`), cards and prompts, saving. |
 | `journey_air.rs` | Rising air: ridge lift from the elevation model, placed thermals, wave lift, the gust front, valley wind. One function, `air_at`. |
-| `journey_life.rs` | Everything alive or afloat: the canoe and its crew, the flock, the bird pile, the frigatebird, flying fish, dolphins, the whales, rays, drift, the settlement of the epilogue. |
+| `journey_life.rs` | Everything alive or afloat: the canoe and its crew, the flock, the bird pile, the frigatebird, flying fish, the whales, rays, drift, the settlement of the epilogue. |
+| `dolphins.rs` | The dolphins: how they swim, breathe, leap and spin, their pods (feeding, at the bows, resting), what they do to the water. Their skin is `trade_wind_dolphin.wesl`. |
+| `afloat.rs` | The sea as what flies, floats and swims meets it: its height, read back from the GPU (`SeaLevel`), and the drops and foam thrown up (`Spray`). |
+| `boil.rs`, `wave.rs` | A school of small fish driven to the surface (chapter 2); the wave at Teahupo'o (chapter 6 and free flight). |
+| `perched.rs` | A bird standing on a perch, the player's and the flock's beside her. |
+| `planting.rs`, `palms.rs`, `canopy_shade.rs` | Where the grown plants stand; the coconut palms; the shade the forest casts past the reach of the shadow maps. |
+| `cumulus.rs`, `sea.rs`, `seabirds.rs`, `relief.rs` | The grown clouds; the clouds' shade and the wind's marks on the sea; the birds of the coasts and the atoll; the land's fine relief and light round the camera. |
+| `film.rs` | Films of a flight, frame by frame, for what only shows in motion. |
+| `../bevy_fft/src/ripples` | The ripples that bodies push up, 64 m of them round the eye, laid into the sea's height and slopes. |
 | `interface.rs` | The interface (design section 16), a child of `game.rs`: the type, the title and the other menus, the pause's arc, the options and their file, the bindings and their screen, the stamina arc, captions and ticks, the photo mode. |
 
 Assets are in `assets/trade_wind/journey/` (built in Blender by script; listed below).
@@ -824,7 +949,9 @@ Positions are latitude and longitude, turned into map coordinates by `Dem::world
   spray off the bows; the crew lean against the roll, look about them, turn their heads to the
   bird when she is near or calls, and the navigator's arm goes up.
 - **Whales** come up to breathe (the back rolls through the surface, a blow), move flukes and
-  fins, and breach with white water; **dolphins** beat their tails through each leap.
+  fins, and breach with white water. **Dolphins** are steered by the shoulders, and the spine
+  follows the way they took; they roll up to breathe in pairs, run, leap and spin, ride the bows,
+  and race a bird that flies low over them. The waves carry them (`dolphins.rs`).
 - **Rays** are drawn on the water as their shadow (the sea is opaque to what swims under it).
 - **Spray** everywhere is the bird's own wake's drops and foam (`TrailBit`).
 
@@ -884,15 +1011,16 @@ Stated plainly, so nobody takes the build for the finished four-hour game:
   35 to 45: the long legs are shortened and the canoe sails faster than a real one.
 - **Crew.** Rigid figures that lean with the hull, look about and turn to the bird; the
   navigator's arm rises. No walking, paddling or hauling.
-- **Sea life.** Whales and dolphins move tail and fins on rigid bodies; fish boils and rays
-  are drawn on the water.
+- **Sea life.** The whales move tail and fins on a rigid body (the dolphins bend); rays are
+  drawn on the water.
 - **Sound.** All synthesised (see above); no theme written for the journey, no voices.
-- **Interface.** Built (see "The interface" below) but never operated by hand: the call's
-  ring, lift streaks and the answers' ticks are not drawn yet, and two options (hold height,
-  calm reef passes) are not read yet.
-- **Free flight after the credits** is the existing free flight; the thirty signs are not there.
+- **Interface.** Built (see "The interface" below) but never operated by hand.
+- **Free flight after the credits** has its six skies and thirty sights (`journey::SIGHTS`); nobody
+  has played it.
 
 ## What has been checked, and how
+
+(As of 8 to 10 December. What has been looked at since is in the section at the top.)
 
 Nothing here was played by hand: the Mac's screen was locked for most of the work, and a
 locked screen gives black window shots. Everything below was seen in stills read from the
@@ -979,4 +1107,23 @@ All of it is in `interface.rs`, but the journey's cards, prompts and fade (`jour
   (2), squall (4), sea of cloud (8).
 - `JOURNEY_HUD=1`: speed, height and the story's state as text.
 - `STILL_IMAGE=2` (with `SCREENSHOT=`): the still is read from the render image, which is drawn
-  even when the screen is locked or the window covered.
+  even when the screen is locked or the window covered. `STILL_IMAGE=1`: the same for the
+  finished picture, upscaled and sharpened; no window is shown. Neither has the interface on it.
+
+Added on 12 and 13 December:
+
+- `FREE_TIME=midday`: free flight at midday (sunset without it). `GAME_NEAR=1`: its near camera.
+- `GAME_POSE=x,y,z,yaw[,pitch]`: start there (map coordinates; yaw 0 north, 90 east). `GAME_HOLD=1`:
+  stay there. `GAME_AUTO=level,km/h[,sink]`: fly on from there, sinking so many metres a second.
+  Leave free flight 26 seconds of `WARMUP_SECS` before a picture.
+- `EYE=x,y,z,yaw[,pitch]`: the camera stands there, wherever the bird is.
+- `FILM=frames[,fps[,shrink[,every]]]`: every frame of a flight written out; `pops.py` then says how
+  much of the picture jumped.
+- `PLANT_LIST=x,z`: the plants nearest to that place, and where to stand to see each crown from
+  `PLANT_FAR` metres.
+- `DOLPHINS=0`: none in free flight. `DOLPHIN_CAM=metres,height,bearing[,which]`: the eye keeps with
+  one of them. `DOLPHIN_LOG=2`: small red balls where the sea is thought to be.
+- `SEA_LEVEL=1`: the same about the bird and under the canoe. `CREST_SPRAY=rate` (26).
+- `WAVE_AGE=seconds`: the wave at Teahupo'o held at that age.
+- `JOURNEY_FLASH_HOLD=1` to `3`: one of the prologue's flashes held.
+- `FRAMES_AHEAD=n` (2): how far the game may run ahead of the GPU.

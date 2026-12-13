@@ -1,7 +1,8 @@
 # Trade Wind engine notes
 
 Working notes for the Bevy fork behind Trade Wind, an albatross flight game over
-Tahiti and Moorea rebuilt 1:1. Read this first when picking the work up.
+Tahiti and Moorea rebuilt 1:1. Read this first when picking the work up. The state of the game and
+the tasks that remain are in the first section of `docs/trade_wind/journey.md`.
 
 ## Start here (for a new session)
 
