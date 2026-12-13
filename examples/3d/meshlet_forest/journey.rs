@@ -1865,11 +1865,13 @@ fn bird_pile(c: &mut Ctx) {
             }
             let to = (p.maiao_beach.xz() + Vec2::new(-1500.0, 0.0) - pile.xz()).normalize_or(Vec2::X);
             if pile.xz().distance(p.maiao_beach.xz()) > 1700.0 {
-                // (it does not leave the player behind)
-                let pace = if c.over(pile.xz(), 900.0) { 30.0 } else { 6.0 };
+                // (as fast as she flies, so that she is in the midst of it all the way, hundreds
+                // of birds about her; it slows for her when she falls behind)
+                let lead = (pile.xz() - c.here.xz()).dot(to);
+                let pace = if lead > 900.0 { 5.0 } else { (c.speed + (45.0 - lead) * 0.35).clamp(7.0, 46.0) };
                 c.life.pile_at += Vec3::new(to.x, 0.0, to.y) * pace * c.dt;
             }
-            c.go(pile + Vec3::Y * 50.0, 300.0);
+            c.go(pile + Vec3::new(to.x, 0.0, to.y) * 300.0 + Vec3::Y * 9.0, 300.0);
             if pile.xz().distance(p.maiao_beach.xz()) < 1800.0 && c.over(pile.xz(), 1200.0) {
                 c.next();
             }
@@ -2707,6 +2709,10 @@ pub struct WeatherMaterial {
     #[texture(8, dimension = "3d")]
     #[sampler(9)]
     detail: Handle<Image>,
+    /// The tower's shape (`crate::cumulus::tower_volume`).
+    #[texture(10, dimension = "3d")]
+    #[sampler(11)]
+    tower: Handle<Image>,
     /// Later in the blended pass the higher this is: the veil over the world, then the things
     /// that haze themselves.
     order: f32,
@@ -2913,6 +2919,7 @@ fn weather(
             bevy::asset::RenderAssetUsages::RENDER_WORLD,
         ));
         let detail = clouds.iter().next().map(|(_, m)| m.detail.clone()).unwrap_or_else(|| images.add(crate::cloud_detail()));
+        let tower = images.add(crate::cumulus::tower_volume());
         for (k, what) in [Weather::Veil, Weather::Tower, Weather::Squall, Weather::CloudSea].into_iter().enumerate() {
             let material = weathers.add(WeatherMaterial {
                 kind: Vec4::new([3.0, 0.0, 1.0, 2.0][k], 0.0, 0.0, 0.0),
@@ -2923,6 +2930,7 @@ fn weather(
                 ground_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
                 ground: flat.clone(),
                 detail: detail.clone(),
+                tower: tower.clone(),
                 order: (k + 1) as f32 * 1.0e6,
             });
             commands.spawn((what, Mesh3d(cube.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
@@ -3069,23 +3077,21 @@ fn weather(
             }
             Weather::Tower => {
                 *visible = if tower_on > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
-                // (its base at the cumulus layer's, its anvil where the high wind shears it. That
-                // is the sign seen from a hundred kilometres out; from Moorea and nearer it is
-                // what the island wears on a fair day: a cap of cumulus sat on its summits, no
-                // anvil, a few kilometres high, its turrets smaller)
+                // (seen from a hundred kilometres out it is the sign to steer by: a bank of cloud
+                // over the mountains and two great heads above it, its foot in the haze
+                // (`grow_tower.py`). From Moorea and nearer it is what the island wears on a fair
+                // day: a cap of cumulus on its summits, a few kilometres high)
                 let cap = 1.0 - ((eye_map.xz().distance(tower_at.xz()) - 45_000.0) / 25_000.0).clamp(0.0, 1.0);
-                let base = sky.cloud_base.max(900.0).min(1400.0 + 250.0 * (1.0 - cap)) + 150.0 * (1.0 - cap);
-                let (top, radius) = (10_000.0 + (3800.0 - 10_000.0) * cap, 6800.0 + 1700.0 * cap);
-                let lean = Vec2::new(-5200.0, 2600.0) * (1.0 - 0.85 * cap);
+                let base = sky.cloud_base.clamp(900.0, 1400.0) + 150.0 * (1.0 - cap);
+                let top = base + 14_100.0;
+                let (radius, lean) = (8500.0, Vec2::new(-780.0, 390.0));
                 m.kind.y = tower_on;
-                m.place = Vec4::new(tower_at.x, tower_at.z, base, top);
+                m.place = Vec4::new(tower_at.x, tower_at.z, base, if cap >= 1.0 { 3800.0 } else { top });
                 m.extent = Vec4::new(radius, lean.x, lean.y, cap);
-                let reach = radius * 2.6;
-                // (the box the shader is drawn on holds the cap too, which comes down the
-                // slopes to the height the air condenses at: with its floor at the tower's
-                // base, nothing under it had a pixel, and from Moorea's ridge, a little below
-                // that base, the island looked cut off flat at the eye's level)
-                let (low, high) = if cap > 0.0 { (base.min(1400.0), top.max(5300.0)) } else { (base, top) };
+                let reach = radius * 2.0;
+                // (the box the shader is drawn on holds the cap too, whose base is the height the
+                // air condenses at, whatever the layer's)
+                let (low, high) = (base.min(1400.0) - 60.0, if cap >= 1.0 { 6100.0 } else { top });
                 t.translation = origin.render(Vec3::new(tower_at.x + lean.x * 0.5, (low + high) * 0.5, tower_at.z + lean.y * 0.5));
                 t.scale = Vec3::new(reach, (high - low) * 0.5, reach);
             }
@@ -3234,6 +3240,7 @@ fn swell_state(
     mut swell: ResMut<airs::Swell>,
     surfaces: Query<&MeshMaterial3d<bevy_fft::prelude::WaterSurfaceMaterial>, With<bevy_fft::prelude::WaterSurfaceTag>>,
     mut materials: ResMut<Assets<bevy_fft::prelude::WaterSurfaceMaterial>>,
+    cameras: Query<&Transform, With<Camera3d>>,
 ) {
     use std::f32::consts::TAU;
     let dt = time.delta_secs().min(0.05);
@@ -3249,6 +3256,9 @@ fn swell_state(
     }
     let rate = if j.fade > 0.9 { 10.0 } else { 0.15 };
     swell.amplitude += (swell.amplitude_to - swell.amplitude).clamp(-rate * dt, rate * dt);
+    if let Ok(eye) = cameras.single() {
+        swell.eye = origin.map(eye.translation).xz();
+    }
     swell.phase = (swell.phase - swell.k() * swell.speed * dt).rem_euclid(TAU);
     swell.group = (swell.group - 0.011 * swell.speed * 0.5 * dt).rem_euclid(TAU);
     // The waves breaking on the reefs: small, with the swell (`REEF_WAVES=amplitude`)
@@ -3485,9 +3495,9 @@ fn wind_shown(
             m.wind = Vec4::new(way.x, way.y, speed, j.asked);
             m.swell = Vec4::new(swell.to.x, swell.to.y, swell.amplitude, swell.k());
             m.swell_phase = Vec4::new(swell.phase, origin.offset.x, origin.offset.y, swell.group);
-            // (spray: small drops off the breaking peaks, a little lighter than the air they fly
-            // in; less of it in a light wind, none where the swell is low; `WIND_SPRAY=0`: none)
-            let spray = ((speed - 3.0) / 6.0).clamp(0.0, 1.3) * ((swell.amplitude - 0.3) / 0.6).clamp(0.0, 1.0) * env_or("WIND_SPRAY", 1.0_f32);
+            // (spray off the breaking peaks: the library's now, `afloat::weather`; this drew it as
+            // clusters of dots in rows. `WIND_SPRAY=1`: that, to compare)
+            let spray = ((speed - 3.0) / 6.0).clamp(0.0, 1.3) * ((swell.amplitude - 0.3) / 0.6).clamp(0.0, 1.0) * env_or("WIND_SPRAY", 0.0_f32);
             let light = if journey { j.veil * 1.6 + Vec3::splat(0.4 * (1.0 - 0.85 * j.sky_now.dark)) } else { Vec3::splat(1.6) };
             m.light = light.extend(spray);
             // The lift streaks (an aid, design section 16: "soft streaks where the air rises"):
@@ -3875,8 +3885,8 @@ fn rain(
     mut meshes: ResMut<Assets<Mesh>>,
     mut rains: ResMut<Assets<RainMaterial>>,
     mut entities: Query<(&mut Visibility, &mut Transform, &MeshMaterial3d<RainMaterial>), (With<Rain>, Without<Camera3d>)>,
-    trail: Option<Res<super::TrailAssets>>,
-    mut state: Local<(bool, Vec3, u32, f32)>,
+    (mut spray, level, swell): (super::afloat::Spray, Res<super::afloat::SeaLevel>, Res<airs::Swell>),
+    mut state: Local<(bool, Vec3, f32)>,
     mut sound: ResMut<StormSound>,
     settings: Res<super::GameSettings>,
     flight: Res<Flight>,
@@ -3893,7 +3903,7 @@ fn rain(
         sound.thunder.set(sound.claps + near.clamp(0.05, 0.99));
     }
     let dt = time.delta_secs().min(0.05);
-    let (made, last_eye, seed, carry) = &mut *state;
+    let (made, last_eye, carry) = &mut *state;
     if !*made {
         *made = true;
         // Each drop a spindle of six points: its head, a ring of four a third of the way
@@ -3956,30 +3966,16 @@ fn rain(
             m.glow = glow.extend(0.5);
         }
     }
-    // Where it meets the sea near the eye: small crowns of spray
-    if falling
-        && eye.translation.y - sea < 30.0
-        && let Some(trail) = trail.as_ref()
-    {
-        let mut rand = || {
-            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (*seed >> 8) as f32 / (1u32 << 24) as f32
-        };
-        *carry += dt * 140.0 * heavy;
+    // Where it meets the sea near the eye: small crowns of spray, the nearer the eye the more
+    if falling && eye.translation.y - sea < 30.0 {
+        *carry += dt * 900.0 * heavy;
         while *carry > 1.0 {
             *carry -= 1.0;
-            let (a, r) = (rand() * std::f32::consts::TAU, 13.0 * rand().sqrt());
-            let at = Vec3::new(eye.translation.x + a.cos() * r, sea + 0.08, eye.translation.z + a.sin() * r);
-            for _ in 0..2 {
-                let size = 0.008 + 0.012 * rand();
-                commands.spawn((
-                    super::TrailBit { age: 0.0, life: 0.22 + 0.2 * rand(), velocity: Vec3::new((rand() - 0.5) * 1.4, 0.9 + 1.3 * rand(), (rand() - 0.5) * 1.4), spray: true, size },
-                    Mesh3d(trail.drop.clone()),
-                    MeshMaterial3d(trail.drop_fade[3].clone()),
-                    Transform::from_translation(at).with_scale(Vec3::splat(size)),
-                    bevy::light::NotShadowCaster,
-                ));
-            }
+            let (a, r) = (spray.random() * std::f32::consts::TAU, 1.0 + 22.0 * spray.random().powf(1.3));
+            let at = Vec3::new(eye.translation.x + a.cos() * r, 0.0, eye.translation.z + a.sin() * r);
+            let top = level.height(&swell, None, origin.map(at).xz());
+            let up = 0.7 + 0.9 * spray.random();
+            spray.burst(at.with_y(sea + top + 0.01), 0.02, 3, Vec3::Y * up, 0.5, 0.009, 0.28);
         }
     }
 }

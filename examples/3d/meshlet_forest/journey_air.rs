@@ -30,8 +30,8 @@ pub struct GustFront {
 }
 
 /// The swell: one train of long waves running with the wind over the sea's own (design
-/// section 4: "the swell is the sea's dunes"). The water's shader draws it (`water_swell` in
-/// `bevy_fft`'s `surface.wesl`, fed by `journey::swell_state`) and this works the same sum for
+/// section 4: "the swell is the sea's dunes"). The water's shader draws it (`bevy_fft`'s
+/// `swell.wesl`, fed by `journey::swell_state`) and this works the same sum for
 /// what flies over it and floats on it: the two must be changed together.
 #[derive(Resource, Clone, Copy)]
 pub struct Swell {
@@ -49,6 +49,8 @@ pub struct Swell {
     /// Its phase at the map's origin, and its groups', radians (they run down with time).
     pub phase: f32,
     pub group: f32,
+    /// Where it is seen from (map x, z): far from there it is drawn lower.
+    pub eye: Vec2,
     /// The waves breaking on the reefs ([`reef_wave`]): their amplitude out on the open water
     /// (metres), their phase (radians, growing: they run in) and their sets' phase.
     pub reef_amplitude: f32,
@@ -71,6 +73,7 @@ impl Default for Swell {
             speed: 10.0,
             phase: 0.0,
             group: 0.0,
+            eye: Vec2::ZERO,
             reef_amplitude: 0.0,
             reef_phase: 0.0,
             reef_sets: 0.0,
@@ -85,25 +88,26 @@ impl Swell {
     pub fn reef_k(&self) -> f32 {
         std::f32::consts::TAU / REEF_WAVE_LENGTH
     }
-    /// Where `p` (map x, z) is in the wave: 0 (and every whole turn) on a crest.
+    /// Where `p` (map x, z) is in the wave: 0 (and every whole turn) on a crest. (Its crests bend
+    /// along their length, as no sea's are straight.)
     pub fn theta(&self, p: Vec2) -> f32 {
-        let across = p.dot(Vec2::new(-self.to.y, self.to.x));
-        self.k() * p.dot(self.to) + self.phase + 0.5 * (0.006 * across + 0.7).sin()
+        let (along, across) = (p.dot(self.to), p.dot(Vec2::new(-self.to.y, self.to.x)));
+        let a = 0.0083 * across + 0.35 * (0.0031 * along).sin() + 0.7;
+        let b = 0.0197 * across - 0.0043 * along + 2.1;
+        self.k() * along + self.phase + 0.9 * a.sin() + 0.55 * b.sin()
     }
+    /// Its amplitude at `p`: higher and lower in groups, and less of it far from the eye, where it is
+    /// the many waves of the wind's sea that are seen.
     fn groups(&self, p: Vec2) -> f32 {
-        let across = p.dot(Vec2::new(-self.to.y, self.to.x));
-        0.8 + 0.2 * (0.011 * p.dot(self.to) + 0.6 * (0.004 * across).sin() + self.group).sin()
+        let (along, across) = (p.dot(self.to), p.dot(Vec2::new(-self.to.y, self.to.x)));
+        let t = ((p.distance(self.eye) - 260.0) / 840.0).clamp(0.0, 1.0);
+        let fade = 1.0 - 0.8 * t * t * (3.0 - 2.0 * t);
+        (0.72 + 0.28 * (0.011 * along + 1.1 * (0.0061 * across).sin() + self.group).sin()) * fade
     }
     /// The swell's height at `p` on the open sea, metres above the still water.
     pub fn height(&self, p: Vec2) -> f32 {
         let theta = self.theta(p);
         self.amplitude * self.groups(p) * (theta.cos() + 0.28 * (2.0 * theta).cos() + 0.08 * (3.0 * theta).cos())
-    }
-    /// Its slope along its own heading at `p` (rise over run: negative on the face that
-    /// leads, the one a bird flying with it dives down).
-    pub fn slope(&self, p: Vec2) -> f32 {
-        let theta = self.theta(p);
-        -self.amplitude * self.groups(p) * self.k() * (theta.sin() + 0.56 * (2.0 * theta).sin() + 0.24 * (3.0 * theta).sin())
     }
     /// The swell's height where the land may be near: none in the last few metres of depth,
     /// a third in a lagoon (as the water's calm map has the sea's own waves).

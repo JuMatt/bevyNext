@@ -23,8 +23,8 @@ import bevy_pbr::prepass::utils::prepass_depth;
 /// moves (x, z). Sea of cloud: its crests' altitude over the high island, its relief, the
 /// island's middle (x, z). Haze: scale height, rain.
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> place: vec4<f32>;
-/// Tower: radius, lean of its top (x, z), how much it is a cap (0 the tall tower with its
-/// anvil, 1 a cap of cumulus on the summits). Squall: top altitude, depth behind the front,
+/// Tower: its cap's radius and lean (x, z), how much it is a cap (0 the tall tower seen from out
+/// at sea, 1 a cap of cumulus on the summits). Squall: top altitude, depth behind the front,
 /// half its length. Sea of cloud: how much lower its crests are far out, and how far out half
 /// of that is reached. Haze: gloom (0 day, 1 storm).
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> extent: vec4<f32>;
@@ -41,6 +41,10 @@ import bevy_pbr::prepass::utils::prepass_depth;
 /// bulges of three sizes, 3, 6 and 12 across; green: smooth noise; blue: finer billows.
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var detail_texture: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var detail_sampler: sampler;
+/// The tower seen from out at sea, grown as a solid shape (`docs/trade_wind/grow_tower.py`): metres to
+/// its surface, over [`TOWER_WIDTH`], negative inside.
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var tower_texture: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var tower_sampler: sampler;
 
 /// The land's height under a map point, metres (0 at sea).
 fn ground_at(xz: vec2<f32>) -> f32 {
@@ -149,47 +153,112 @@ fn box_span(eye: vec3<f32>, ray: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -> 
 const CAP_LOW: f32 = 1780.0;
 const CAP_TALL: f32 = 4300.0;
 
-/// Density 0 to 1 of the tower of cloud at a map point: a cluster of cumulus turrets on a flat
-/// base, narrowing as they rise, the tallest spreading into an anvil that leans downwind.
-fn tower_density(p: vec3<f32>, detailed: bool) -> f32 {
-    let cap = extent.w;
-    if cap >= 1.0 {
-        return cap_density(p, detailed);
+/// The tall tower's volume: metres it is wide, its texels, and where in it the flat base is
+/// (`grow_tower.py`).
+const TOWER_WIDTH: f32 = 24000.0;
+const TOWER_TEXELS: vec3<f32> = vec3<f32>(176.0, 108.0, 176.0);
+const TOWER_FLOOR: f32 = 0.03;
+
+/// Metres outside the tall tower at a map point, negative inside. `fine`: with the heads that are
+/// smaller than the volume's texels.
+fn tower_distance(p: vec3<f32>, fine: bool) -> f32 {
+    let l = vec3<f32>(p.x - place.x, p.y - place.z, p.z - place.y) / TOWER_WIDTH + vec3<f32>(0.5, TOWER_FLOOR, 0.5);
+    let tall = TOWER_TEXELS.y / TOWER_TEXELS.x;
+    let texel = 1.0 / TOWER_TEXELS.x;
+    let q = clamp(l, vec3<f32>(texel), vec3<f32>(1.0 - texel, tall - texel, 1.0 - texel));
+    var d = (textureSampleLevel(tower_texture, tower_sampler, vec3<f32>(q.x, q.y / tall, q.z), 0.0).r + length(l - q)) * TOWER_WIDTH;
+    if fine && abs(d) < 420.0 {
+        // (it boils, but slowly: from where it is seen it stands still, which is how it is known
+        // for a sign of land)
+        let still = p - vec3<f32>(0.0, globals.time * 1.5, 0.0);
+        let heads = textureSampleLevel(detail_texture, detail_sampler, still / 4200.0, 0.0);
+        let small = textureSampleLevel(detail_texture, detail_sampler, still / 1500.0 + vec3<f32>(0.31, 0.12, 0.73), 0.0);
+        d += (0.5 - heads.r) * 300.0 + (0.5 - small.r) * 130.0;
     }
-    let tall = tall_density(p, detailed);
-    if cap <= 0.0 {
-        return tall;
-    }
-    return mix(tall, cap_density(p, detailed), cap);
+    return d;
 }
 
-/// The tower seen from far out at sea: a cluster of turrets on a flat base, the tallest
-/// spreading into an anvil that leans downwind.
-fn tall_density(p: vec3<f32>, detailed: bool) -> f32 {
-    let h = (p.y - place.z) / (place.w - place.z);
-    if h <= 0.0 || h >= 1.0 {
-        return 0.0;
+/// The tower from far out at sea: a bank of cumulus over the mountains and two great heads above
+/// it, as solid as a cloud is from there, its sunlit sides white and its own shade on it.
+fn tall_tower(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32> {
+    let half = TOWER_WIDTH * 0.5;
+    let low = vec3<f32>(place.x - half, place.z - 60.0, place.y - half);
+    let high = vec3<f32>(place.x + half, place.z + TOWER_WIDTH * (TOWER_TEXELS.y / TOWER_TEXELS.x - TOWER_FLOOR), place.y + half);
+    let span = box_span(eye, ray, low, high);
+    let t1 = min(span.y, t_scene);
+    if t1 <= span.x {
+        return vec4<f32>(0.0);
     }
-    let lean = extent.yz * h * h;
-    let r = length(p.xz - place.xy - lean) / extent.x;
-    let envelope = mix(1.0, 0.66, smoothstep(0.05, 0.6, h)) + 0.35 * (1.0 - smoothstep(0.0, 0.16, h)) + 0.85 * smoothstep(0.72, 0.95, h);
-    if r > envelope + 0.75 {
-        return 0.0;
+    let towards_sun = lights.directional_lights[0].direction_to_light;
+    let cos_theta = dot(ray, towards_sun);
+    // (the sun's light at its foot and at its heads: at dusk the sea is dark and they still burn)
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let sun_low = sunlight_at(vec3<f32>(place.x, place.z + 1000.0, place.y), towards_sun) * 1.35;
+    let sun_high = sunlight_at(vec3<f32>(place.x, place.z + 11000.0, place.y), towards_sun) * 1.35;
+    let by_day = smoothstep(0.1, 0.4, towards_sun.y);
+    let phase_0 = mix(0.92, henyey_greenstein(cos_theta, 0.7) * 12.566, 0.32);
+    let phase_1 = mix(1.0, henyey_greenstein(cos_theta, 0.35) * 12.566, 0.35);
+    var transmittance = 1.0;
+    var light = vec3<f32>(0.0);
+    var height = 0.0;
+    var weight = 0.0;
+    var t = span.x;
+    for (var i = 0; i < 72; i++) {
+        if t >= t1 {
+            break;
+        }
+        let p = eye + ray * t;
+        let pixel = t * 0.00085;
+        let d = tower_distance(p, true);
+        if d > 0.0 {
+            t += max(d * 0.72, pixel * 0.7) * mix(0.8, 1.0, jitter);
+            continue;
+        }
+        let dt = max(70.0, pixel) * mix(0.8, 1.2, jitter);
+        let density = saturate(-d / 170.0 + 0.15);
+        // Through how much of itself the sun comes
+        var tau = 0.0;
+        var reach = 0.0;
+        for (var j = 0; j < 5; j++) {
+            let stride = array<f32, 5>(120.0, 240.0, 520.0, 1100.0, 2300.0)[j];
+            let v = tower_distance(p + towards_sun * (reach + stride * mix(0.35, 0.65, jitter)), j < 2);
+            reach += stride;
+            tau += saturate((40.0 - v) / 260.0) * stride * 0.0062;
+            if tau > 5.0 || v > 2600.0 {
+                break;
+            }
+        }
+        // How much of the sky it sees
+        let open = clamp(0.5 + tower_distance(p + vec3<f32>(0.0, 750.0, 0.0), false) / 1500.0, 0.08, 1.0);
+        let h = saturate((p.y - place.z) / 12000.0);
+        let sunlight = mix(sun_low, sun_high, h);
+        let luminance = dot(sunlight, luma);
+        let cloud_sun = mix(sunlight, vec3<f32>(luminance) * vec3<f32>(1.0, 0.985, 0.955), 0.6 * by_day);
+        let cloud_sky = mix(cloud_sun, vec3<f32>(luminance), 0.5) * vec3<f32>(0.60, 0.78, 1.08);
+        let sun = phase_0 * exp(-tau) + 0.40 * phase_1 * exp(-tau * 0.40) + 0.12 * exp(-tau * 0.13);
+        let scattered = cloud_sun * sun * 0.37 + cloud_sky * open * 0.13
+            + vec3<f32>(0.7, 0.8, 1.0) * kind.z * 0.8 * exp(-length(p.xz - place.xy) / 5000.0);
+        let through = exp(-density * 0.011 * dt);
+        let seen = transmittance * (1.0 - through);
+        light += seen * scattered;
+        height += seen * p.y;
+        weight += seen;
+        transmittance *= through;
+        if transmittance < 0.02 {
+            transmittance = 0.0;
+            break;
+        }
+        t += dt;
     }
-    // Turrets: lumps a few kilometres across, rising slowly
-    let q = (p + vec3<f32>(0.0, -globals.time * 3.0, 0.0)) / 2700.0;
-    let lumps = noise3(q) * 0.62 + noise3(q * 2.13 + vec3<f32>(7.3, 1.1, 4.7)) * 0.38;
-    var d = envelope - r + (lumps - 0.5) * 1.45;
-    d *= smoothstep(0.0, 0.035, h) * (1.0 - smoothstep(0.9, 1.0, h));
-    if d <= 0.0 {
-        return 0.0;
+    let alpha = 1.0 - transmittance;
+    if alpha < 0.004 {
+        return vec4<f32>(0.0);
     }
-    if detailed {
-        // Cauliflower: eats the shell, not the core
-        let b = noise3(p / 820.0) * 0.6 + noise3(p / 340.0 + vec3<f32>(3.0, 9.0, 1.0)) * 0.4;
-        d -= (1.0 - saturate(d * 1.6)) * b * 0.85;
-    }
-    return saturate(d * 3.2);
+    // The air between: its foot is lost in the haze of the sea, its heads stand clear above it. (What
+    // the air puts in front of it is what it puts in front of the sky there: so much less of it is
+    // drawn, and it goes into whatever sky is behind)
+    let seen = through_haze(t, height / max(weight, 1e-4));
+    return vec4<f32>(light / alpha, alpha * seen * kind.y);
 }
 
 /// What the high island wears on a fair day, seen from near (`targets/target_midday_ridge.jpg`):
@@ -235,14 +304,27 @@ fn cap_density(p: vec3<f32>, detailed: bool) -> f32 {
     return saturate(d / 130.0) * smoothstep(0.0, 90.0, above + 60.0 * bulges.g);
 }
 
+/// The cloud over the high island: the tall tower from afar, the cap on its summits from near, the
+/// one fading into the other as the canoe comes closer (by night: between chapters).
 fn tower(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32> {
-    // (a cap is no wider than its dome and turrets: marching the tall tower's box for it spent
-    // the steps on clear air and left its edges grainy)
-    let reach = extent.x * mix(2.6, 1.95, extent.w);
+    let cap = extent.w;
+    if cap <= 0.0 {
+        return tall_tower(eye, ray, t_scene, jitter);
+    }
+    let near = cap_of_cloud(eye, ray, t_scene, jitter) * vec4<f32>(1.0, 1.0, 1.0, cap);
+    if cap >= 1.0 {
+        return near;
+    }
+    let far = tall_tower(eye, ray, t_scene, jitter) * vec4<f32>(1.0, 1.0, 1.0, 1.0 - cap);
+    let alpha = near.a + far.a * (1.0 - near.a);
+    return vec4<f32>((near.rgb * near.a + far.rgb * far.a * (1.0 - near.a)) / max(alpha, 1e-4), alpha);
+}
+
+fn cap_of_cloud(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32> {
+    let reach = extent.x * 1.95;
     let centre = place.xy + extent.yz * 0.5;
-    let low = vec3<f32>(centre.x - reach, mix(place.z, CAP_LOW - 80.0, extent.w), centre.y - reach);
-    let high_top = mix(place.w, CAP_LOW + CAP_TALL, extent.w);
-    let high = vec3<f32>(centre.x + reach, high_top, centre.y + reach);
+    let low = vec3<f32>(centre.x - reach, CAP_LOW - 80.0, centre.y - reach);
+    let high = vec3<f32>(centre.x + reach, CAP_LOW + CAP_TALL, centre.y + reach);
     let span = box_span(eye, ray, low, high);
     let t0 = span.x;
     let t1 = min(span.y, t_scene);
@@ -268,7 +350,7 @@ fn tower(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32>
     for (var i = 0; i < steps; i++) {
         let p = eye + ray * t;
         t += dt;
-        let d = tower_density(p, true);
+        let d = cap_density(p, true);
         if d <= 0.0 {
             continue;
         }
@@ -277,18 +359,18 @@ fn tower(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32>
         }
         var optical = 0.0;
         for (var j = 1; j <= 3; j++) {
-            optical += tower_density(p + towards_sun * (light_step * f32(j)), false);
+            optical += cap_density(p + towards_sun * (light_step * f32(j)), false);
         }
         let tau = optical * light_step * sigma;
         // (what is scattered on and on inside: less of it in a cap, whose shaded side and base
         // are grey-blue on a photograph, half as bright as its tops)
-        let sun_through = exp(-tau) + mix(0.55, 0.3, extent.w) * exp(-tau * 0.22);
+        let sun_through = exp(-tau) + 0.3 * exp(-tau * 0.22);
         let h = saturate((p.y - place.z) / (place.w - place.z));
         let powder = 1.0 - exp(-d * 5.0);
         // (the base in the shade of all that stands on it)
         let ambient = mix(sea_below, sky_above, smoothstep(0.0, 0.35, h));
         var scattered = (sunlight * sun_through * phase * 12.566 * mix(0.55, 1.0, powder) * 0.8 + ambient)
-            * mix(1.0, 0.62, extent.w);
+            * 0.62;
         // Lightning in its heart
         scattered += vec3<f32>(0.7, 0.8, 1.0) * kind.z * 2.5 * exp(-length(p.xz - place.xy) / (extent.x * 0.6)) * (1.0 - h);
         let through = exp(-d * sigma * dt);

@@ -7,7 +7,8 @@
 //! All positions are map coordinates; each system writes the render transform from them.
 
 use super::journey_air::Thermal;
-use super::{Bird, Controls, GameSettings, Perch, PerchSpot, PerchSpots, Sounds, TrailAssets, TrailBit};
+use super::afloat::{SeaLevel, Spray};
+use super::{Bird, Controls, GameSettings, Perch, PerchSpot, PerchSpots, Sounds};
 use crate::origin::MapOrigin;
 use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
@@ -23,6 +24,9 @@ pub const PERCH_SPAR_L: u32 = 2;
 pub const PERCH_SPAR_R: u32 = 3;
 pub const PERCH_PROW: u32 = 4;
 pub const PERCH_LOG: u32 = 20;
+
+/// The tag of a splash that is a whale's breath.
+const BREATH: u32 = 901;
 
 /// The bird's body above a perch's surface when it rests there.
 const PERCH_REST: f32 = 0.08;
@@ -448,9 +452,11 @@ pub struct CanoeParts {
     steer: Option<(Entity, Quat)>,
     /// Each of the crew, whole: they keep their balance as the hull rolls.
     people: Vec<(Entity, Quat, u32)>,
-    /// Seconds towards the next patch of foam in the wake.
+    /// Metres towards the next patch of foam in the wake, and drops towards the next off the bows.
     wake: f32,
-    seed: u32,
+    bows: f32,
+    /// How the hull lies now: its height, how far its bows and its right side are up (slopes).
+    ride: Vec3,
 }
 
 /// A camp fire's flames and sparks (`trade_wind_fire.wesl`): quads turned to the eye, the
@@ -617,7 +623,7 @@ pub fn canoe(
     names: Query<&Name>,
     mut parts: Query<(&mut Transform, &GlobalTransform), (Without<Bird>, Without<CanoeParts>)>,
     mut shown: Query<&mut Visibility, (Without<CanoeParts>, Without<Bird>)>,
-    trail: Option<Res<TrailAssets>>,
+    (level, mut spray): (Res<SeaLevel>, Spray),
 ) {
     let real = time.delta_secs().min(0.05);
     let dt = real * (1.0 + life.hurry);
@@ -688,16 +694,20 @@ pub fn canoe(
     };
     *visible = Visibility::Inherited;
     let swell = if c.beached.is_some() { 0.0 } else { 1.0 };
-    // (the swell lifts it and tips it, as it runs under from astern or abeam)
+    // (the water under it lifts it and tips it: the waves longer than itself; and it has weight,
+    // it comes to each a little late)
     let dem = island.as_ref().map(|i| &*i.dem);
-    let ride = seas.height_at(dem, c.at) * swell;
-    let tip = seas.slope(c.at) * dem.map_or(1.0, |d| super::journey_air::calm(d, c.at)) * swell;
-    let heave = ride + 0.1 * (now * 0.9 + c.at.x * 0.02).sin() * swell;
-    let pitch = 0.02 * (now * 0.9 + 1.3 + c.at.x * 0.02).sin() * swell + (tip * c.heading.dot(seas.to)).atan();
-    let roll = (0.03 * (now * 0.7).sin() + 0.04 * (c.speed / 10.0).min(1.0)) * swell - (tip * c.heading.perp_dot(seas.to)).atan();
-    // (riding high: the sea's own waves are drawn on the GPU and cannot be asked their
-    // height, and a hull at the still waterline had them washing over its deck)
-    let at = Vec3::new(c.at.x, c.beached.unwrap_or(0.55) + heave, c.at.y);
+    let bed = if c.beached.is_some() { Vec3::ZERO } else { level.bed(&seas, dem, c.at, c.heading, 7.5, 2.0) };
+    if found.ride.distance(bed) > 4.0 {
+        found.ride = bed;
+    }
+    let was = found.ride;
+    found.ride += (bed - was) * (1.0 - (-5.0 * real).exp());
+    let pitch = found.ride.y.atan() * 0.85 + 0.008 * (now * 0.9 + 1.3).sin() * swell;
+    let roll = (0.012 * (now * 0.7).sin() + 0.04 * (c.speed / 10.0).min(1.0)) * swell + found.ride.z.atan() * 0.8;
+    // (how fast the bows are going down: what throws the spray)
+    let plunge = if real > 0.0 { ((was.y - found.ride.y) / real * 2.2).clamp(0.0, 1.0) } else { 0.0 };
+    let at = Vec3::new(c.at.x, c.beached.unwrap_or(0.22) + found.ride.x, c.at.y);
     hull.translation = origin.render(at);
     hull.rotation = facing(Vec3::new(c.heading.x, 0.0, c.heading.y)) * Quat::from_rotation_x(pitch) * Quat::from_rotation_z(roll);
     // Its parts, once the scene is in
@@ -797,55 +807,39 @@ pub fn canoe(
     {
         t.rotation = rest * Quat::from_rotation_y(0.12 * (now * 0.6).sin() + 0.05 * (now * 1.7).sin() * (c.speed / 8.0).min(1.0));
     }
-    // Under way: foam along both hulls, spreading astern, and spray off the bows as they
-    // come down on a swell
-    if let Some(trail) = trail.as_ref()
-        && c.beached.is_none()
-        && c.speed > 1.2
-    {
-        let strength = ((c.speed - 1.2) / 6.0).clamp(0.0, 1.0);
-        found.wake += real;
+    // Under way: the stems part the water and throw it up, more as they come down on a wave; foam
+    // slides down the hulls' flanks and lies astern
+    if c.beached.is_none() && c.speed > 1.0 && real > 0.0 {
+        let strength = ((c.speed - 1.0) / 7.0).clamp(0.0, 1.0);
         let heading3 = Vec3::new(c.heading.x, 0.0, c.heading.y);
         let side = heading3.cross(Vec3::Y);
-        let rand = |seed: &mut u32| {
-            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (*seed >> 8) as f32 / (1u32 << 24) as f32
-        };
-        let mut seed = found.seed;
-        while found.wake > 0.09 {
-            found.wake -= 0.09;
+        let middle = origin.render(at);
+        // (the story's own clock may run faster in a test; the wake does not)
+        let gone = c.speed * real;
+        found.bows += strength * (70.0 + 1500.0 * plunge * plunge) * real;
+        let drops = found.bows.floor();
+        found.bows -= drops;
+        for k in 0..drops as usize {
+            let hull_side = if k % 2 == 0 { -1.0 } else { 1.0 };
+            let (across, out, up, size, life) = (spray.random() * 2.0 - 1.0, spray.random(), spray.random(), spray.random(), spray.random());
+            let stem = hull.transform_point(Vec3::new(hull_side * 1.62, -0.1, -8.6 + 1.4 * spray.random()));
+            let velocity = heading3 * c.speed * (0.35 + 0.35 * out) + side * across.signum() * (0.5 + 2.4 * out) * (0.5 + plunge) + Vec3::Y * (0.6 + 3.6 * up * up * (0.35 + plunge));
+            spray.drop(stem + side * across * 0.25, velocity, 0.012 + 0.035 * size * size, 0.6 + 0.7 * life);
+        }
+        found.wake += gone;
+        while found.wake > 0.35 {
+            found.wake -= 0.35;
+            let back = spray.random() * gone;
             for hull_side in [-1.0f32, 1.0] {
-                // (the stems part the water; the foam slides down each hull's flanks)
                 for flank in [-1.0f32, 1.0] {
-                    // (ragged: patches of different sizes, some further out, none lasting long)
-                    let from = at.with_y(0.07) + heading3 * (6.0 + 3.0 * rand(&mut seed)) + side * (hull_side * 1.62 + flank * (0.35 + 0.5 * rand(&mut seed)));
-                    let size = (0.25 + 0.35 * strength) * (0.5 + 1.2 * rand(&mut seed));
-                    commands.spawn((
-                        TrailBit { age: 0.0, life: (1.6 + 2.2 * strength) * (0.6 + 0.8 * rand(&mut seed)), velocity: Vec3::ZERO, spray: false, size },
-                        Mesh3d(trail.foam.clone()),
-                        MeshMaterial3d(trail.foam_fade[3].clone()),
-                        Transform::from_translation(origin.render(from)).looking_to(Quat::from_rotation_y(flank * -0.35 + (rand(&mut seed) - 0.5) * 0.5) * heading3, Vec3::Y).with_scale(super::foam_scale(size, 0.0)),
-                        bevy::light::NotShadowCaster,
-                    ));
+                    let (along, off) = (7.0 * spray.random() - 1.0, 0.36 + 0.3 * spray.random());
+                    spray.foam(middle + heading3 * (along - back) + side * (hull_side * 1.62 + flank * off), 0.12 + 0.14 * strength, 0.35 * strength);
                 }
-                // Spray: more as the bows drop
-                let plunge = (-(now * 0.9 + 1.3 + c.at.x * 0.02).cos()).max(0.0);
-                let drops = (strength * (1.0 + 5.0 * plunge)) as usize;
-                for _ in 0..drops {
-                    let lateral = (rand(&mut seed) - 0.5) * 2.0;
-                    let velocity = heading3 * c.speed * (0.3 + 0.5 * rand(&mut seed)) + side * lateral * 2.2 + Vec3::Y * (1.2 + 2.6 * rand(&mut seed));
-                    let size = 0.025 + 0.04 * rand(&mut seed);
-                    commands.spawn((
-                        TrailBit { age: 0.0, life: 0.6 + 0.6 * rand(&mut seed), velocity, spray: true, size },
-                        Mesh3d(trail.drop.clone()),
-                        MeshMaterial3d(trail.drop_fade[0].clone()),
-                        Transform::from_translation(origin.render(at.with_y(0.25) + heading3 * 8.9 + side * (hull_side * 1.62 + lateral * 0.3))).with_scale(Vec3::splat(size)),
-                        bevy::light::NotShadowCaster,
-                    ));
-                }
+                // (churned where the hull has passed and the two sides of the water close)
+                let (astern, off) = (8.8 + back + spray.random(), hull_side * 1.62 + 0.5 * (spray.random() - 0.5));
+                spray.foam(middle - heading3 * astern + side * off, 0.3 + 0.25 * strength, 0.5 * strength);
             }
         }
-        found.seed = seed;
     }
     // The perches: from the model's own markers, or where a canoe of its size has them
     let fallback = [Vec3::new(0.0, 9.79, -2.6), Vec3::new(-2.2, 10.27, -3.33), Vec3::new(2.2, 10.27, -3.33), Vec3::new(-1.6, 1.26, -9.55)];
@@ -880,10 +874,11 @@ pub fn spawner(
     mut life: ResMut<Life>,
     mut spots: ResMut<PerchSpots>,
     creatures: Query<(Entity, &Creature)>,
-    trail: Option<Res<TrailAssets>>,
+    (level, mut spray, seas, island): (Res<SeaLevel>, Spray, Res<super::journey_air::Swell>, Option<Res<crate::tahiti::Island>>),
     origin: Res<MapOrigin>,
     mut fires: ResMut<Assets<FireMaterial>>,
 ) {
+    let dem = island.as_ref().map(|i| &*i.dem);
     if life.clear {
         life.clear = false;
         for (e, _) in &creatures {
@@ -1016,35 +1011,22 @@ pub fn spawner(
                         ));
                     }
                 }
-                Kind::Splash => {
-                    // Spray thrown up and a patch of foam left on the water: the same drops
-                    // and foam as the bird's own wake, which age and fade by themselves
-                    let Some(trail) = trail.as_ref() else { continue };
-                    let power = s.scale;
+                Kind::Splash if s.tag == BREATH => {
+                    // A whale's breath: a bushy column of mist, gone on the wind in a few seconds
                     let at = origin.render(creature.at);
-                    for d in 0..(5.0 * power.sqrt()) as u32 {
-                        let hh = |k: u32| hash(serial * 53 + d * 19 + k);
-                        let a = hh(1) * TAU;
-                        let out = (0.4 + 1.6 * hh(2)) * power.sqrt();
-                        let velocity = s.vel * (0.6 + 0.6 * hh(5)) + Vec3::new(a.cos() * out, (1.5 + 3.0 * hh(3)) * power.sqrt(), a.sin() * out);
-                        let size = (0.02 + 0.045 * hh(4)) * power.sqrt().min(2.0);
-                        commands.spawn((
-                            TrailBit { age: 0.0, life: (0.5 + 0.7 * hh(6)) * power.sqrt().min(2.5), velocity, spray: true, size },
-                            Mesh3d(trail.drop.clone()),
-                            MeshMaterial3d(trail.drop_fade[0].clone()),
-                            Transform::from_translation(at + Vec3::new(a.cos(), 0.2, a.sin()) * 0.15 * power).with_scale(Vec3::splat(size)),
-                            bevy::light::NotShadowCaster,
-                        ));
+                    for k in 0..26 {
+                        let up = 0.4 + 0.6 * spray.random();
+                        let lean = Vec3::new(spray.random() - 0.5, 0.0, spray.random() - 0.5) * 1.6;
+                        spray.mist(at, 0.15, 2, (Vec3::Y * 11.0 * up + lean * up) * s.scale.sqrt(), 0.6, (0.5 + 0.05 * k as f32) * s.scale, 2.2);
                     }
-                    if creature.at.y < 0.6 && i % 2 == 0 {
-                        let size = (0.5 + 0.5 * h(8)) * power;
-                        commands.spawn((
-                            TrailBit { age: 0.0, life: 2.5 + 1.5 * power.min(3.0), velocity: Vec3::ZERO, spray: false, size },
-                            Mesh3d(trail.foam.clone()),
-                            MeshMaterial3d(trail.foam_fade[0].clone()),
-                            Transform::from_translation(at.with_y(0.07)).with_rotation(Quat::from_rotation_y(h(9) * TAU)).with_scale(super::foam_scale(size, 0.0)),
-                            bevy::light::NotShadowCaster,
-                        ));
+                    spray.burst(at, 0.15, (160.0 * s.scale) as usize, Vec3::Y * 7.0 * s.scale.sqrt(), 1.6, 0.02, 0.9);
+                }
+                Kind::Splash => {
+                    // Water thrown up by something gone into it, or come out: `scale` metres across
+                    let at = creature.at.with_y(level.height(&seas, dem, creature.at.xz()));
+                    spray.splash(origin.render(at), s.scale, s.vel);
+                    if s.scale > 2.0 {
+                        spray.mist(origin.render(at) + Vec3::Y * 0.6, s.scale * 0.5, 14, Vec3::Y * 4.0 + s.vel * 0.5, 2.5, s.scale * 0.5, 1.8);
                     }
                 }
                 Kind::Prop => {
@@ -1315,12 +1297,31 @@ pub fn verbs(
             life.carrying = true;
             life.events.push(LifeEvent::Caught);
             air.stamina = (air.stamina + 40.0).min(100.0);
-            life.spawn.push(Spawn::new(Kind::Splash, here.with_y(0.1)).many(5, 0.4));
+            life.spawn.push(Spawn { scale: 0.3, ..Spawn::new(Kind::Splash, here.with_y(0.0)) });
             life.hear(ShotKind::Splash, 0.12, here);
             life.hear(ShotKind::Chime, 1.0, here);
         }
     }
 }
+
+/// Where each of the flock flies about its leader: metres to the right, ahead and above. Beside
+/// and ahead of her, where the eye behind her sees them, the nearest just inside the picture's
+/// sides, the rest strung out before them (they kept station behind her, which is behind the
+/// camera: twelve birds, and the sky looked empty).
+const STATIONS: [(f32, f32, f32); 12] = [
+    (2.7, 1.6, 0.15),
+    (-3.1, 2.3, -0.05),
+    (4.4, 4.3, 0.5),
+    (-5.0, 5.1, 0.4),
+    (1.9, 8.2, 1.0),
+    (-7.2, 8.1, 0.2),
+    (7.2, 7.4, 0.25),
+    (-2.6, 10.6, 1.3),
+    (9.8, 11.6, 0.9),
+    (-10.2, 12.0, 1.1),
+    (5.0, 13.0, 0.5),
+    (-6.0, 15.0, 0.9),
+];
 
 /// Every creature's life, one frame of it.
 pub fn creatures(
@@ -1336,9 +1337,13 @@ pub fn creatures(
     names: Query<&Name>,
     mut shown: Query<&mut Visibility, Without<Creature>>,
     seas: Res<super::journey_air::Swell>,
+    island: Option<Res<crate::tahiti::Island>>,
+    mut pile_was: Local<Option<Vec3>>,
+    mut water: ResMut<SeaLevel>,
 ) {
     let dt = time.delta_secs().min(0.05);
     let now = time.elapsed_secs();
+    let dem = island.as_ref().map(|i| &*i.dem);
     let Ok((bird, bird_t)) = birds.single() else {
         return;
     };
@@ -1351,6 +1356,11 @@ pub fn creatures(
     let life = &mut *life;
     life.boils.clear();
     life.schools.clear();
+    // How fast the pile is under way, when it leaves for land (its birds fly with it: each could
+    // do 17 metres a second about a middle that did 30, and they were soon a kilometre behind)
+    let pile_way = pile_was.map_or(Vec3::ZERO, |was| (life.pile_at - was) / dt.max(1e-3)).clamp_length_max(90.0);
+    *pile_was = Some(life.pile_at);
+    let streaming = ((pile_way.length() - 3.0) / 5.0).clamp(0.0, 1.0);
     let mut flock_seen = 0;
     let mut joined = 0;
     for (entity, mut c, mut t, mut wings, mut visible) in &mut all {
@@ -1367,7 +1377,19 @@ pub fn creatures(
                 }
                 let rank = (c.index / 2 + 1) as f32;
                 let side = if c.index % 2 == 0 { 1.0 } else { -1.0 };
-                let mut wanted = here + right.with_y(0.0) * (side * rank * 1.7) - level * (rank * 2.1) + Vec3::Y * (0.35 * ((c.index % 3) as f32 - 1.0));
+                // (each drifts about its place in its own time, now gaining on her, now dropping
+                // back beside her: a flock, not a formation)
+                let (across, along, up) = STATIONS[c.index % STATIONS.len()];
+                let across = across + 0.7 * (now * 0.47 + c.phase).sin();
+                let along = along + 1.5 * (now * 0.21 + c.phase * 1.7).sin();
+                let up = up + 0.35 * (now * 0.61 + c.phase * 2.3).sin();
+                let mut wanted = here + right.with_y(0.0).normalize_or(level.cross(Vec3::Y)) * across + ahead * along + Vec3::Y * up;
+                // (over the swell under it, and over the trees)
+                let floor = match dem.map(|d| (d, d.ground(wanted.x, wanted.z))) {
+                    Some((d, g)) if g > 0.0 => g + d.canopy_height(wanted.x, wanted.z) * 0.85 + 1.2,
+                    _ => water.height(&seas, dem, wanted.xz()) + 0.5,
+                };
+                wanted.y = wanted.y.max(floor);
                 let mut speed_cap = bird.speed * 1.35 + 8.0;
                 // Circling in the lift the player has not found yet, or over fish
                 let marked = life.marked.filter(|m| (m.at - here.xz()).length() > m.radius * 0.7 && c.index % 2 == 0);
@@ -1479,13 +1501,26 @@ pub fn creatures(
                         if c.at.y < 1.2 || c.timer < 0.0 {
                             c.state = 0;
                             c.timer = 7.0 + 9.0 * hash(c.index as u32 + (now as u32));
-                            life.spawn.push(Spawn::new(Kind::Splash, c.at.with_y(0.1)).many(3, 0.3));
+                            life.spawn.push(Spawn { scale: 0.8, ..Spawn::new(Kind::Splash, c.at.with_y(0.0)) });
                             life.hear(ShotKind::Splash, 0.16, c.at);
                         }
                     }
                 }
+                // (under way the column comes apart into a stream: every bird for land, each at its
+                // own height, strung out before and behind)
+                if streaming > 0.0 {
+                    let own = |k: u32| hash(c.index as u32 * 31 + k + v as u32 * 977);
+                    let towards = pile_way.with_y(0.0).normalize_or(Vec3::X);
+                    let place = life.pile_at
+                        + towards * ((own(1) - 0.45) * 190.0 + 6.0 * (now * 0.23 + c.phase).sin())
+                        + towards.cross(Vec3::Y) * ((own(2) - 0.5) * 110.0 * (0.4 + 0.6 * own(4)) + 4.0 * (now * 0.31 + c.phase).sin())
+                        + Vec3::Y * (2.5 + 38.0 * own(3).powi(2) + 1.2 * (now * 0.7 + c.phase).sin());
+                    wanted = wanted.lerp(place, streaming);
+                    tuck = 0.0;
+                    c.state = 0;
+                }
                 let v_max = if c.state == 1 { 38.0 } else { 17.0 };
-                let v = ((wanted - c.at) * 2.5).clamp_length_max(v_max);
+                let v = pile_way + ((wanted - c.at) * 2.5).clamp_length_max(v_max);
                 c.vel = c.vel.lerp(v, 1.0 - (-4.0 * dt).exp());
                 let step = c.vel * dt;
                 c.at += step;
@@ -1493,6 +1528,10 @@ pub fn creatures(
                 if let Some(w) = wings.as_mut() {
                     w.tuck = tuck;
                 }
+                // (larger than life far off, so that the pile can be read from a kilometre; the
+                // birds about her their own size)
+                let far = ((c.at.distance(here) - 25.0) / 150.0).clamp(0.0, 1.0);
+                t.scale = Vec3::splat(1.0 + (c.scale - 1.0) * far);
             }
             Kind::Frigate => {
                 // High over the pile, until a bird carries a fish: then after it. A dive or
@@ -1556,7 +1595,7 @@ pub fn creatures(
                     life.schools.push(c.home);
                 }
                 if c.index == 0 && (now * 2.0 + c.phase).fract() < dt * 2.0 && flying {
-                    life.spawn.push(Spawn::new(Kind::Splash, c.at.with_y(0.05)));
+                    life.spawn.push(Spawn { scale: 0.12, vel: c.vel * 0.3, ..Spawn::new(Kind::Splash, c.at.with_y(0.0)) });
                     life.hear(ShotKind::Splash, 0.02, c.at);
                 }
                 if c.age > 240.0 {
@@ -1586,7 +1625,7 @@ pub fn creatures(
                 let dir = flat.normalize_or(Vec3::X);
                 look = Some(dir + Vec3::Y * c.phase.cos() * 0.7);
                 if arc > 0.0 && (c.phase - dt * 2.3).sin() <= 0.0 {
-                    life.spawn.push(Spawn::new(Kind::Splash, c.at.with_y(0.05)).many(2, 0.3));
+                    life.spawn.push(Spawn { scale: 0.7, vel: c.vel * 0.5, ..Spawn::new(Kind::Splash, c.at.with_y(0.0)) });
                     life.hear(ShotKind::Splash, 0.24, c.at);
                 }
             }
@@ -1610,7 +1649,7 @@ pub fn creatures(
                 if c.state == 0 && c.timer < 0.0 {
                     c.timer = if calf { 12.0 } else { 17.0 };
                     let blow = c.at + Vec3::Y * 1.8;
-                    life.spawn.push(Spawn { vel: Vec3::Y * 6.5, scale: 1.6, ..Spawn::new(Kind::Splash, blow).many(if calf { 5 } else { 14 }, 0.4) });
+                    life.spawn.push(Spawn { tag: BREATH, scale: if calf { 0.45 } else { 1.0 }, ..Spawn::new(Kind::Splash, blow) });
                     life.hear(ShotKind::Blow, if calf { 0.5 } else { 1.0 }, blow);
                 }
                 if !calf && life.breach && c.state == 0 {
@@ -1624,7 +1663,7 @@ pub fn creatures(
                     wanted.y = -5.0 + 9.3 * (k * PI).sin();
                     // (white water where she leaves the sea)
                     if (c.age - dt) < 0.9 && c.age >= 0.9 {
-                        life.spawn.push(Spawn { vel: Vec3::Y * 5.0, scale: 3.0, ..Spawn::new(Kind::Splash, c.at.with_y(0.3)).many(18, 4.0) });
+                        life.spawn.push(Spawn { scale: 2.6, ..Spawn::new(Kind::Splash, c.at.with_y(0.0)).many(4, 2.2) });
                         life.hear(ShotKind::Splash, 0.6, c.at);
                     }
                     pitch = 1.15 * (1.0 - k * 1.5).max(-0.2);
@@ -1633,7 +1672,7 @@ pub fn creatures(
                         c.state = 2;
                         c.timer = 40.0;
                         life.events.push(LifeEvent::Breached);
-                        life.spawn.push(Spawn { vel: Vec3::Y * 10.0, scale: 5.0, ..Spawn::new(Kind::Splash, c.at.with_y(0.3)).many(50, 8.0) });
+                        life.spawn.push(Spawn { scale: 4.4, ..Spawn::new(Kind::Splash, c.at.with_y(0.0)).many(5, 3.2) });
                         life.hear(ShotKind::Splash, 1.0, c.at);
                     }
                     c.at.y = wanted.y;
@@ -1668,7 +1707,7 @@ pub fn creatures(
                 c.at.y = 0.22 + 0.12 * (now * 0.7 + c.phase).sin();
                 t.rotation = Quat::from_rotation_y(c.yaw + 0.05 * (now * 0.2).sin()) * Quat::from_rotation_z(0.05 * (now * 0.9).sin());
                 let dir = t.rotation * Vec3::NEG_Z;
-                set_spot(&mut spots, PerchSpot { id: PERCH_LOG, at: c.at + Vec3::Y * (0.45 + PERCH_REST + seas.height(c.at.xz())), heading: dir });
+                set_spot(&mut spots, PerchSpot { id: PERCH_LOG, at: c.at + Vec3::Y * (0.45 + PERCH_REST + water.height(&seas, dem, c.at.xz())), heading: dir });
             }
             Kind::Boil => {
                 c.at = life.pile_at.with_y(0.0);
@@ -1704,7 +1743,11 @@ pub fn creatures(
         }
         // (what floats or swims rides the swell; `c.at` stays its place on a still sea)
         let afloat = matches!(c.kind, Kind::Coconut | Kind::Log | Kind::Whale | Kind::Calf | Kind::Dolphin(_) | Kind::Ray | Kind::FlyingFish);
-        let ride = if afloat { seas.height(c.at.xz()) } else { 0.0 };
+        // (on the sea as it is drawn, within sight: the waves are read there for the next frame)
+        if afloat && c.at.distance(here) < 700.0 {
+            water.ask(c.at.xz());
+        }
+        let ride = if afloat { water.height(&seas, dem, c.at.xz()) } else { 0.0 };
         t.translation = origin.render(c.at) + Vec3::Y * ride;
         if let Some(dir) = look
             && dir.length_squared() > 1e-4

@@ -529,6 +529,26 @@ fn read(name: &str) -> Option<Vec<u8>> {
     std::fs::read(format!("{root}/assets/trade_wind/grown/{name}")).ok()
 }
 
+/// The tower of cloud the canoe steers by (`docs/trade_wind/grow_tower.py`), for the journey's
+/// weather: the distance to its surface over its width. Without its file, air.
+pub fn tower_volume() -> Image {
+    let (size, texels) = match read("tower.bin").filter(|b| b.starts_with(b"TWTO")) {
+        Some(bytes) => {
+            let word = |i: usize| u32::from_le_bytes(bytes[4 + i * 4..8 + i * 4].try_into().unwrap());
+            (Extent3d { width: word(0), height: word(1), depth_or_array_layers: word(2) }, bytes[16..].to_vec())
+        }
+        None => {
+            warn!("No grown tower of cloud (run docs/trade_wind/grow_tower.py): the journey has none to steer by.");
+            (Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, half(1.0).to_le_bytes().to_vec())
+        }
+    };
+    let mut out = image(size, TextureDimension::D3, texels, TextureFormat::R16Float, true);
+    if let ImageSampler::Descriptor(sampler) = &mut out.sampler {
+        (sampler.address_mode_u, sampler.address_mode_v, sampler.address_mode_w) = (ImageAddressMode::ClampToEdge, ImageAddressMode::ClampToEdge, ImageAddressMode::ClampToEdge);
+    }
+    out
+}
+
 /// The noise with its mipmaps.
 fn noise_image(bytes: Vec<u8>) -> Image {
     let side = 128usize;

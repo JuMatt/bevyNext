@@ -31,6 +31,8 @@ use std::f32::consts::TAU;
 pub mod journey;
 #[path = "journey_air.rs"]
 mod journey_air;
+#[path = "afloat.rs"]
+mod afloat;
 #[path = "journey_life.rs"]
 mod journey_life;
 /// The interface (design section 16): menus, options, bindings, the pause's arc, photo mode.
@@ -118,11 +120,14 @@ struct Air {
     carry: Vec3,
     /// The wind asked, 0 to 1 (the journey's): it is louder then.
     asked: f32,
+    /// The height of the sea she skims over: the tops of the waves under and just ahead of her, so
+    /// that she is up in time for each and comes down gently behind it.
+    sea: f32,
 }
 
 impl Default for Air {
     fn default() -> Self {
-        Self { lift: 0.0, wind: Vec3::ZERO, sink: 1.0, stamina: 100.0, cruise: 19.4, chain: 0, since_crest: 0.0, crest_side: 0.0, crests: 0, pop: 0.0, above: 100.0, at_sea: false, wingtip: 0.0, hit: false, carry: Vec3::ZERO, asked: 0.0 }
+        Self { lift: 0.0, wind: Vec3::ZERO, sink: 1.0, stamina: 100.0, cruise: 19.4, chain: 0, since_crest: 0.0, crest_side: 0.0, crests: 0, pop: 0.0, above: 100.0, at_sea: false, wingtip: 0.0, hit: false, carry: Vec3::ZERO, asked: 0.0, sea: 0.0 }
     }
 }
 
@@ -472,27 +477,7 @@ struct Streamer {
 struct TailJoint;
 
 /// How low the bird may skim over the sea (its centre above the mean water level).
-const SKIM_FLOOR: f32 = 0.6;
-
-/// A bit of the bird's trail on the sea: a streak of foam spreading on the water, or a drop of
-/// spray thrown up behind it, glinting in the sun.
-#[derive(Component)]
-struct TrailBit {
-    age: f32,
-    life: f32,
-    velocity: Vec3,
-    spray: bool,
-    size: f32,
-}
-
-#[derive(Resource)]
-struct TrailAssets {
-    foam: Handle<Mesh>,
-    drop: Handle<Mesh>,
-    /// Fading steps, from opaque to gone.
-    foam_fade: Vec<Handle<StandardMaterial>>,
-    drop_fade: Vec<Handle<StandardMaterial>>,
-}
+const SKIM_FLOOR: f32 = 0.45;
 
 /// The rigged model's file, under the assets folder.
 const RIGGED_BIRD: &str = "trade_wind/bird/tropicbird_rigged.glb";
@@ -612,7 +597,8 @@ impl Plugin for GamePlugin {
                 PostUpdate,
                 shift_game.after(super::origin::rebase).before(bevy::transform::TransformSystems::Propagate),
             )
-            .add_systems(Startup, (setup, trail_assets))
+            .add_systems(Startup, setup)
+            .add_plugins(afloat::AfloatPlugin)
             .add_systems(Last, log_pose.run_if(|| std::env::var("GAME_LOG").is_ok()))
             .add_systems(Update, (read_controls, build_course).chain())
             .add_systems(OnEnter(Screen::Loading), spawn_loading)
@@ -1781,8 +1767,7 @@ fn fly(
     mut marks: ResMut<tahiti::SandMarks>,
     flight: Res<Flight>,
     mut air: ResMut<Air>,
-    spots: Res<PerchSpots>,
-    swell: Res<journey_air::Swell>,
+    (spots, swell, level): (Res<PerchSpots>, Res<journey_air::Swell>, Res<afloat::SeaLevel>),
 ) {
     let dem = island.as_ref().map(|i| i.dem.clone());
     let island = island.as_ref().map(|i| Land::new(i, &origin));
@@ -2166,12 +2151,22 @@ fn fly(
     t.translation.y = t.translation.y.min(ceiling);
     if let Some(island) = island {
         let (x, z) = (t.translation.x, t.translation.z);
-        // Over land, clear of the canopy; over the sea, the bird may skim to 60 cm off the water (the swell)
+        // Over land, clear of the canopy; over the sea, she may skim to 45 cm off the water
         let ground = island.ground(x, z);
         let margin = if ground < 0.0 { SKIM_FLOOR } else { 1.5 };
-        // (over the sea, the swell under the bird is the surface)
+        // (the water as it is: the waves, the swell, and what is coming at her)
         let here = origin.map(t.translation).xz();
-        let sea = if ground < 0.0 { swell.height_at(dem.as_deref(), here) } else { 0.0 };
+        let sea = if ground < 0.0 {
+            let way = t.forward().xz() * bird.speed;
+            let now = level.height(&swell, dem.as_deref(), here);
+            let tops = (1..=3).map(|k| level.height(&swell, dem.as_deref(), here + way * 0.11 * k as f32)).fold(now, f32::max);
+            let rate = if tops > air.sea { 7.0 } else { 2.2 };
+            air.sea = (air.sea + (tops - air.sea) * (1.0 - (-rate * dt).exp())).max(now);
+            air.sea
+        } else {
+            air.sea = 0.0;
+            0.0
+        };
         let surface = ground.max(0.0) + sea + island.canopy_height(x, z) * 0.85 + margin;
         air.above = t.translation.y - (surface - margin);
         air.at_sea = ground < -1.0;
@@ -2229,189 +2224,75 @@ fn surf(air: &mut Air, bird: &mut Bird, swell: &journey_air::Swell, here: Vec2, 
     }
 }
 
-/// Once the rigged model's scene is in, the bones the game moves get their parts: the
-/// shoulders (humerus) and hands of both wings, the tail's base and its streamer.
-/// A foam patch's size at age fraction `k`: a streak along the flight, spreading sideways.
-fn foam_scale(size: f32, k: f32) -> Vec3 {
-    Vec3::new(size * (1.0 + 4.0 * k), 1.0, size * 3.0 * (1.0 + 0.6 * k))
-}
-
-fn trail_assets(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-) {
-    // A patch of foam: soft-edged, mottled with bubbles and gaps
-    let n = 128usize;
-    let hash = |x: i32, y: i32| (((x * 374761393 + y * 668265263) as u32 ^ 0x5bd1e995).wrapping_mul(1274126177) >> 8) as f32 / (1u32 << 24) as f32;
-    let noise = |x: f32, y: f32| {
-        let (xi, yi) = (x.floor() as i32, y.floor() as i32);
-        let (fx, fy) = (x - x.floor(), y - y.floor());
-        let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
-        let a = hash(xi, yi) + (hash(xi + 1, yi) - hash(xi, yi)) * sx;
-        let b = hash(xi, yi + 1) + (hash(xi + 1, yi + 1) - hash(xi, yi + 1)) * sx;
-        a + (b - a) * sy
-    };
-    let mut data = vec![0u8; n * n * 4];
-    for y in 0..n {
-        for x in 0..n {
-            let (u, v) = (x as f32 / n as f32 * 2.0 - 1.0, y as f32 / n as f32 * 2.0 - 1.0);
-            let r = (u * u + v * v).sqrt();
-            let edge = (1.0 - r).clamp(0.0, 1.0).powf(0.8);
-            let mottle = 0.55 * noise(x as f32 / 9.0, y as f32 / 9.0) + 0.3 * noise(x as f32 / 4.0, y as f32 / 4.0) + 0.15 * noise(x as f32 / 2.0, y as f32 / 2.0);
-            let a = (edge * (mottle * 1.6 - 0.35)).clamp(0.0, 1.0);
-            data[(y * n + x) * 4..(y * n + x) * 4 + 4].copy_from_slice(&[255, 255, 255, (a * 255.0) as u8]);
-        }
-    }
-    let foam_texture = images.add(Image::new(
-        bevy::render::render_resource::Extent3d { width: n as u32, height: n as u32, depth_or_array_layers: 1 },
-        bevy::render::render_resource::TextureDimension::D2,
-        data,
-        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    ));
-    let steps = 8;
-    let foam_fade = (0..steps)
-        .map(|i| {
-            let a = 0.6 * (1.0 - i as f32 / steps as f32);
-            materials.add(StandardMaterial {
-                base_color: Color::srgba(0.95, 0.97, 1.0, a),
-                base_color_texture: Some(foam_texture.clone()),
-                perceptual_roughness: 0.85,
-                alpha_mode: AlphaMode::Blend,
-                // (a touch of its own light: churned water is brighter than the sea around it)
-                emissive: LinearRgba::rgb(0.15, 0.16, 0.18) * a,
-                ..default()
-            })
-        })
-        .collect();
-    let drop_fade = (0..steps)
-        .map(|i| {
-            let a = 1.0 - i as f32 / steps as f32;
-            materials.add(StandardMaterial {
-                base_color: Color::srgba(1.0, 1.0, 1.0, a),
-                alpha_mode: AlphaMode::Blend,
-                // Drops catch the low sun and sparkle (bloom picks them up)
-                emissive: LinearRgba::rgb(2.0, 1.6, 1.2) * a,
-                ..default()
-            })
-        })
-        .collect();
-    commands.insert_resource(TrailAssets {
-        foam: meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(0.5)).mesh()),
-        drop: meshes.add(Sphere::new(0.5).mesh().ico(1).unwrap()),
-        foam_fade,
-        drop_fade,
-    });
-}
-
-/// Skimming the sea (within about a metre of it), the bird leaves a wake of foam that spreads
-/// and fades over a few seconds and throws up spray behind it, more the lower and faster.
+/// Skimming the sea (within about a metre of it), she leaves a wake: drops thrown up and back, more
+/// the lower and faster, and the foam where they fall; a wingtip cutting the water throws its own
+/// sheet; striking it, a splash.
 fn water_trail(
-    mut commands: Commands,
     time: Res<Time>,
-    assets: Option<Res<TrailAssets>>,
     island: Option<Res<tahiti::Island>>,
     birds: Query<(&Bird, &Transform)>,
-    mut bits: Query<(Entity, &mut TrailBit, &mut Transform, &mut MeshMaterial3d<StandardMaterial>), Without<Bird>>,
-    mut carry: Local<f32>,
-    mut seed: Local<u32>,
+    mut spray: afloat::Spray,
+    mut carry: Local<(f32, f32)>,
     origin: Res<MapOrigin>,
     air: Res<Air>,
-    swell: Res<journey_air::Swell>,
+    (swell, level): (Res<journey_air::Swell>, Res<afloat::SeaLevel>),
 ) {
-    let dem = island.as_ref().map(|i| i.dem.clone());
-    let island = island.as_ref().map(|i| Land::new(i, &origin));
-    let Some(assets) = assets else {
-        return;
-    };
     let dt = time.delta_secs().min(0.05);
-    // Age, move and fade what is out there
-    for (e, mut bit, mut t, mut mat) in &mut bits {
-        bit.age += dt;
-        if bit.age >= bit.life {
-            commands.entity(e).despawn();
-            continue;
-        }
-        let k = bit.age / bit.life;
-        if bit.spray {
-            bit.velocity.y -= 9.81 * dt;
-            t.translation += bit.velocity * dt;
-            if t.translation.y < swell.height_at(dem.as_deref(), origin.map(t.translation).xz()) - 0.1 {
-                bit.age = bit.life;
-            }
-            t.scale = Vec3::splat(bit.size * (1.0 - 0.5 * k));
-        } else {
-            // The wake spreads sideways as it fades, and rides the swell that passes under it
-            t.scale = foam_scale(bit.size, k);
-            if origin.map(t.translation).y < 3.0 {
-                t.translation.y = swell.height_at(dem.as_deref(), origin.map(t.translation).xz()) + 0.06;
-            }
-        }
-        let fade = if bit.spray { &assets.drop_fade } else { &assets.foam_fade };
-        let step = ((k * fade.len() as f32) as usize).min(fade.len() - 1);
-        if mat.0 != fade[step] {
-            mat.0 = fade[step].clone();
-        }
-    }
-    let (Ok((bird, b)), Some(island)) = (birds.single(), island) else {
+    let dem = island.as_ref().map(|i| i.dem.clone());
+    let (Ok((bird, b)), Some(island)) = (birds.single(), island.as_ref().map(|i| Land::new(i, &origin))) else {
         return;
     };
     let p = b.translation;
-    if island.ground(p.x, p.z) >= 0.0 {
+    if island.ground(p.x, p.z) >= 0.0 || !matches!(bird.perch, Perch::Flying) {
         return;
     }
-    let height = air.above - SKIM_FLOOR;
-    let sea = p.y - air.above;
-    let mut strength = (1.0 - height / 1.0).clamp(0.0, 1.0).powf(0.7) * ((bird.speed - 8.0) / 25.0).clamp(0.3, 1.0);
-    // (a wingtip cutting the water throws its own spray; striking the water, a burst of it)
-    strength = strength.max(0.8 * air.wingtip).max(if air.hit { 1.0 } else { 0.0 });
-    if air.hit {
-        *carry += 0.2;
-    }
-    if strength <= 0.0 {
-        *carry = 0.0;
-        return;
-    }
-    let mut rand = || {
-        *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (*seed >> 8) as f32 / (1u32 << 24) as f32
-    };
+    let sea = level.height(&swell, dem.as_deref(), origin.map(p).xz());
+    let height = p.y - sea - SKIM_FLOOR;
     let forward = b.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
     let side = forward.cross(Vec3::Y);
-    *carry += dt;
-    while *carry > 0.025 {
-        *carry -= 0.025;
-        let at = Vec3::new(p.x, sea + 0.06, p.z) - forward * 0.2 - b.right().with_y(0.0) * (-b.right().y).signum() * 0.9 * air.wingtip;
-        // (each patch a little turned and shifted, so they merge into one wake)
-        let size = 0.25 + 0.25 * strength;
-        let twist = (rand() - 0.5) * 0.6;
-        commands.spawn((
-            TrailBit { age: 0.0, life: 1.5 + 1.5 * strength, velocity: Vec3::ZERO, spray: false, size },
-            Mesh3d(assets.foam.clone()),
-            MeshMaterial3d(assets.foam_fade[0].clone()),
-            Transform::from_translation(at + side * (rand() - 0.5) * 0.15)
-                .looking_to(Quat::from_rotation_y(twist) * forward, Vec3::Y)
-                .with_scale(foam_scale(size, 0.0)),
-            bevy::light::NotShadowCaster,
-        ));
-        let drops = (2.0 + 8.0 * strength) as usize;
-        for _ in 0..drops {
-            let lateral = (rand() - 0.5) * 2.0;
-            let velocity = -forward * bird.speed * (0.05 + 0.1 * rand()) + side * lateral * 1.5 + Vec3::Y * (1.0 + 3.0 * strength * rand());
-            let size = 0.01 + 0.02 * rand();
-            commands.spawn((
-                TrailBit { age: 0.0, life: 0.5 + 0.6 * rand(), velocity, spray: true, size },
-                Mesh3d(assets.drop.clone()),
-                MeshMaterial3d(assets.drop_fade[0].clone()),
-                Transform::from_translation(at + side * lateral * 0.25 + Vec3::Y * 0.05).with_scale(Vec3::splat(size)),
-                bevy::light::NotShadowCaster,
-            ));
+    let at = p.with_y(sea);
+    if air.hit {
+        spray.splash(at, 0.9, forward * bird.speed * 0.5);
+    }
+    // The air she presses down and her wingbeats ruffle the water: a light spray in her wake
+    let strength = (1.0 - height / 0.9).clamp(0.0, 1.0).powf(0.7) * ((bird.speed - 8.0) / 25.0).clamp(0.0, 1.0);
+    if strength > 0.0 {
+        carry.0 += strength * (60.0 + 9.0 * bird.speed) * dt;
+        let n = carry.0.floor();
+        carry.0 -= n;
+        for _ in 0..n as usize {
+            let (back, across, up, size, life) = (spray.random(), spray.random() * 2.0 - 1.0, spray.random(), spray.random(), spray.random());
+            // (two lines of it, from under her wingtips' wash, and some between)
+            let off = across.signum() * (0.12 + 0.2 * across.abs());
+            let from = at - forward * (0.1 + bird.speed * dt * back) + side * off + Vec3::Y * 0.02;
+            let velocity = -forward * bird.speed * 0.04 + side * across * (0.5 + 0.9 * strength) + Vec3::Y * (0.5 + 2.2 * strength * up * up);
+            spray.drop(from, velocity, 0.008 + 0.02 * size * size, 0.35 + 0.5 * life);
         }
+        carry.1 += strength * bird.speed * dt;
+        while carry.1 > 0.5 {
+            carry.1 -= 0.5;
+            let back = spray.random();
+            spray.foam(at - forward * (0.3 + bird.speed * dt * back), 0.16 + 0.1 * strength, 0.5);
+        }
+    } else {
+        *carry = (0.0, 0.0);
+    }
+    if air.wingtip > 0.05 {
+        // The wingtip on the inside of the turn, in the water: a sheet thrown up and out behind it
+        let inside = -b.right().with_y(0.0).normalize_or(side) * (-b.right().y).signum();
+        let tip = at + inside * 0.42;
+        let n = (bird.speed * 22.0 * air.wingtip * dt).ceil() as usize;
+        for _ in 0..n {
+            let (back, out, up, size, life) = (spray.random(), spray.random(), spray.random(), spray.random(), spray.random());
+            let velocity = forward * bird.speed * 0.25 + inside * (0.6 + 1.8 * out) + Vec3::Y * (1.2 + 3.4 * up * up);
+            spray.drop(tip - forward * bird.speed * dt * back + Vec3::Y * 0.02, velocity, 0.01 + 0.025 * size * size, 0.5 + 0.6 * life);
+        }
+        spray.foam(tip, 0.18, 0.8);
     }
 }
 
+/// Once the rigged model's scene is in, the bones the game moves get their parts: the
+/// shoulders (humerus) and hands of both wings, the tail's base and its streamer.
 fn rig_bird(
     mut commands: Commands,
     mut done: Local<bool>,
@@ -2690,7 +2571,7 @@ fn chase_camera(
     mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
     origin: Res<MapOrigin>,
     air: Res<Air>,
-    swell: Res<journey_air::Swell>,
+    (swell, water): (Res<journey_air::Swell>, Res<afloat::SeaLevel>),
     mut framing: Local<(f32, f32, f32)>,
     view: interface::ViewOptions,
 ) {
@@ -2786,7 +2667,12 @@ fn chase_camera(
     if let Some(island) = island {
         // (over land it may come down near a resting bird; over the sea it stays clear of the swell)
         let g = island.ground(c.translation.x, c.translation.z);
-        let ground = if g > 0.0 { g + if resting { 1.5 } else { 0.35 } } else { 0.45 + swell.height_at(dem.as_deref(), origin.map(c.translation).xz()).max(0.0) };
+        let ground = if g > 0.0 { g + if resting { 1.5 } else { 0.35 } } else { {
+            // (over the waves: the sea she skims, or the one right under the eye)
+            let under = water.height(&swell, dem.as_deref(), origin.map(c.translation).xz());
+            let skimmed = if air.at_sea && air.above < 20.0 { air.sea + 0.42 } else { f32::MIN };
+            (under + 0.3).max(skimmed)
+        } };
         c.translation.y = c.translation.y.max(ground);
     }
     // The view leans a little with the bird's bank, but not with a barrel roll: during one (and
