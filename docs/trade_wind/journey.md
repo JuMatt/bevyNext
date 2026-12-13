@@ -29,7 +29,7 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
 | Part | State | Judged from |
 |---|---|---|
 | Free flight, midday and sunset | Done: grown forest and palms, clouds, lagoons, the light of both hours | The user's own flights ("it look better for sure already") |
-| Trees from 5 to 170 m | Remade on 13 December after the user's "bit blocky in their shape": leaves have their own outlines near by, and a crown is separate leaves out to 170 m (it was a smooth lump from 35 m on) | Stills and recorded flights. The user has not seen this version yet |
+| Trees from 5 to 170 m | Remade on 13 December after the user's "bit blocky in their shape": leaves have their own outlines near by, and a crown is separate leaves out to 170 m (it was a smooth lump from 35 m on) | The user, the same day: under 50 m "still look bit blocky" (task 1) |
 | Near camera in free flight | Built: D-pad down or C, a row in the options, remembered | Its view, in a still. Not the button, its hint or its row |
 | Dolphins | New model and motion. The water answers them: ripples, splashes, foam, breath; seen from above they waver with the surface. Seven pods in free flight | Films |
 | The atoll (Tetiaroa) | Quality pass done: one ring of reef and motus, its lagoon floor, its birds | Stills and recorded flights |
@@ -42,7 +42,16 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
 
 ### What remains, in this order
 
-1. **Chapter 6, the pass.**
+1. **The crowns' shape.** The user, after flying with the new leaves on 13 December: under 50 m the
+   trees "still look bit blocky". The likely cause, from their capture and `grow_balls` in
+   `grow_trees.py`: a crown is a heap of round lobes (1 to 2.5 m in radius on the large trees) with
+   round heads on them (0.2 to 1 m), and the leaves are set on those surfaces. The day's work
+   changed the leaves and not that form, so the knobs are there at every distance. To do: grow the
+   crown from its branches instead, with sprays of leaves at the ends of the twigs, clumps of
+   unequal size, gaps that show sky and branches, shoots that stand out of the outline. Compare
+   the same views at 20, 35 and 50 m, before and after. Not confirmed yet by a capture of the new
+   version.
+2. **Chapter 6, the pass.**
    - *Her look back at the canoe beside the breaking wave comes too late.* It is the one image this
      chapter is for. On the autopilot the wave breaks best 30 to 45 seconds into beat 4; the view
      turns back at 83 to 90 seconds, when the canoe is a speck on the horizon. In `the_pass`
@@ -53,32 +62,32 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
    - Seats on the nest tree's bare branch for the flock (last beat) and for the epilogue's second
      bird. Its tops, in the model's own frame (x about 0): z -4.0, y 5.06; z -2.5, y 5.09; z -1.9,
      y 5.08. The nest is at (0.037, 5.049, -3.27). Place them with `nest_tree` and `nest_yaw`.
-2. **Chapter 2.** Its one image is the pile from a kilometre away: a column of white birds over a
+3. **Chapter 2.** Its one image is the pile from a kilometre away: a column of white birds over a
    silver patch of sea. Then look again at the company on the way, the frigatebird's chase, the
    dolphins (beat 5) and the pile streaming towards the land.
-3. **Chapter 3.** The reveal from the high ridge (a 42 degree lens) with the new trees, clouds and
+4. **Chapter 3.** The reveal from the high ridge (a 42 degree lens) with the new trees, clouds and
    water; and its new start from the player's own camera (the canoe now gets under way as she
    leaves the mast, with dolphins at its bows).
-4. **Chapter 4.** Its one image is the sail in a lightning flash, far away. The flashes stand at 260,
+5. **Chapter 4.** Its one image is the sail in a lightning flash, far away. The flashes stand at 260,
    620 and 1,150 m, and one sees 420 m in the storm.
-5. **The epilogue**, with the new trees, clouds and water: the nest tree from near, the second bird,
+6. **The epilogue**, with the new trees, clouds and water: the nest tree from near, the second bird,
    the village's things.
-6. **The whole journey again on the autopilot**, from the prologue to the credits. The last complete
+7. **The whole journey again on the autopilot**, from the prologue to the credits. The last complete
    run was on 10 December, before all of the changes since.
-7. **The water and what swims in it, to finish.** Never looked at: rings of ripples in calm water from
+8. **The water and what swims in it, to finish.** Never looked at: rings of ripples in calm water from
    near, the bird's skim, the dolphins at the bows from near. Not measured: what the ripples cost
    the GPU. The whale still meets the water the old way; `dolphins.rs` has what it needs. Only
    the dolphins are drawn through the water as swimmers (they write an alpha under 0.75 below the
    surface, `trade_wind_dolphin.wesl`); the whale, the fish and the canoe's hulls could do the same.
-8. **Smaller things.** The far sea's grid seen from the ridge; the bird flat in foggy light; how the
+9. **Smaller things.** The far sea's grid seen from the ridge; the bird flat in foggy light; how the
    flare, the brake and the hover feel; the captions and aids, checked against what is heard; the
    credits' wording. If there is time: the sounds of a bird colony, rays and turtles in the
    atoll's lagoon, beach rocks and driftwood.
-9. **Speed, last** (the user: "final optimization can happen at the end"). The aim is 33 ms a frame on
+10. **Speed, last** (the user: "final optimization can happen at the end"). The aim is 33 ms a frame on
    an M2 Pro at 720p to 900p, upscaled to 1440p. At 900p most views take 20 to 37 ms. Over it: fast
    flight along the lagoon and the coast (about 50 ms), the summit and the dive through the cloud
    (46 to 61 ms). The new leaves cost a forest view about 3 ms (30 to 33).
-10. **`TRADE_WIND.md`.** Its list of what the fork changes in Bevy stops before this week. To add: loose
+11. **`TRADE_WIND.md`.** Its list of what the fork changes in Bevy stops before this week. To add: loose
     leaves (`loose_foliage_share`, `LOOSE_LEAF_GROWTH`), a crown's core levels (`core_coarser`),
     `no_voxels`, leaves in shadow maps, the crowns' depth offset (`MESHLET_CROWN_DEPTH`), the shadow
     maps' depth kept in a buffer, `shadow_caster_height`, the far plane of the shadow maps, the
@@ -96,7 +105,6 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
   them out (`free_pods` in `dolphins.rs`; `DOLPHINS=0` hides them).
 - Where the water library's changes go. Its remote belongs to its author, so publishing them takes a
   fork of it under the user's account. Until then nobody else can build the pushed branch.
-- Whether the trees still look blocky.
 
 ### The rules the user has set
 
