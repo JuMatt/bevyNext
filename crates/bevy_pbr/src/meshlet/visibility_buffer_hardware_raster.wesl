@@ -24,6 +24,9 @@ import package::{
         raster_fade,
         raster_share,
         meshlet_piece_scale,
+        share_has_pixel,
+        share_anchor,
+        SHARE_FIXED,
     },
     render::{
         mesh_functions::mesh_position_local_to_world,
@@ -42,7 +45,6 @@ struct VertexOutput {
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     @location(1) @interpolate(flat) two_sided: u32,
     /// The share of its pixels the cluster is drawn with.
-    @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     @location(2) @interpolate(flat) pixel_share: f32,
 }
 
@@ -94,6 +96,7 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
     @else
     return VertexOutput(
         clip_position,
+        select(1.0, share, fade == MESHLET_FADE_PIXELS),
     );
 }
 
@@ -107,8 +110,12 @@ fn fragment(
     // showed theirs, lit the wrong way round, until their cluster was small enough for software
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     if !is_front && vertex_output.two_sided == 0u { return; }
-    @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
-    if vertex_output.pixel_share < 1.0 && fract(52.9829189 * fract(0.06711056 * floor(vertex_output.position.x) + 0.00583715 * floor(vertex_output.position.y)) + f32(view.frame_count & 255u) * 0.618034) >= vertex_output.pixel_share { return; }
+    if vertex_output.pixel_share < 1.0 {
+        let fixed = view.clip_from_view[3][3] == 1.0;
+        var anchor = vec2<f32>(0.0);
+        if fixed { anchor = share_anchor(view.clip_from_world, view.viewport.zw); }
+        if !share_has_pixel(floor(vertex_output.position.xy), vertex_output.pixel_share, anchor, select(view.frame_count, SHARE_FIXED, fixed)) { return; }
+    }
 
     // (not below 0, past the far end of a shadow map: see the software rasterizer)
     let depth = bitcast<u32>(max(vertex_output.position.z, 0.0));
@@ -133,6 +140,7 @@ fn dummy_vertex() -> VertexOutput {
     @else
     return VertexOutput(
         vec4(divide(0.0, 0.0)),
+        1.0,
     );
 }
 

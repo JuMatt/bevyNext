@@ -1822,13 +1822,13 @@ fn day_grade(
     lights: Query<(&GlobalTransform, &DirectionalLight)>,
     mut commands: Commands,
     suns: Query<(Entity, Has<VolumetricLight>), With<DirectionalLight>>,
-    mut cameras: Query<(&mut bevy::render::view::ColorGrading, &Exposure, Option<&mut bevy::post_process::bloom::Bloom>)>,
+    mut cameras: Query<(&mut bevy::render::view::ColorGrading, &Exposure, Option<&mut bevy::post_process::bloom::Bloom>, &GlobalTransform)>,
     mut base: Local<Option<(bevy::render::view::ColorGrading, f32)>>,
     mut glow: Local<Option<f32>>,
     mut day: Local<Option<f32>>,
     #[cfg(target_os = "macos")] mut print: Option<ResMut<metalfx::Print>>,
 ) {
-    let (Some((sun, light)), Ok((mut grading, exposure, bloom))) = (lights.iter().next(), cameras.single_mut()) else {
+    let (Some((sun, light)), Ok((mut grading, exposure, bloom, eye))) = (lights.iter().next(), cameras.single_mut()) else {
         return;
     };
     let (base, base_ev) = &*base.get_or_insert_with(|| (grading.clone(), exposure.ev100));
@@ -1856,11 +1856,18 @@ fn day_grade(
         section.gamma = 1.0 / contrast;
         section.gain = 0.18_f32.powf((1.0 - contrast) / contrast);
     }
+    // (an eye in a valley's shade under a bright evening sky opens for the valley and keeps the sky: the
+    // dark half of the picture is lifted, the rest stays. `LOW_SUN_SHADE`)
+    new.shadows.gamma *= mix(env_or("LOW_SUN_SHADE", 1.16), 1.0);
     *grading = new;
     // The glow is the low sun's: by day it lay over the whole picture as a veil, and the dark
     // between the leaves was grey (`DAY_BLOOM`)
     if let Some(mut bloom) = bloom {
+        // (and it is the sun's: with the back to it there is nothing to glow, and a fifth of the bright
+        // sky lay over the land's shade as a grey veil. `LOW_SUN_VEIL`)
+        let facing = ((eye.forward().dot(*sun.back()) - 0.1) / 0.75).clamp(0.0, 1.0);
         let low = *glow.get_or_insert(bloom.intensity);
+        let low = env_or("LOW_SUN_VEIL", 0.06) + (low - env_or("LOW_SUN_VEIL", 0.06)) * facing * facing * (3.0 - 2.0 * facing);
         bloom.intensity = mix(low, env_or("DAY_BLOOM", 0.045));
     }
     // (so are the shafts between the trees: by day the air they need was a brown veil)

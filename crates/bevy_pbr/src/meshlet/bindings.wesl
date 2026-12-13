@@ -118,6 +118,25 @@ fn raster_share(cluster: InstancedOffset) -> f32 {
     return f32(cluster.instance_id >> 24u) / scale;
 }
 
+/// Whether pixel `at` of a view is drawn of a cluster drawn with `share` of its pixels
+/// (`MESHLET_FADE_PIXELS`): another pattern every frame, which the temporal filter averages to the
+/// share. In a shadow map, whose frames nothing averages, always the same, and fixed to the world:
+/// `anchor` is the pixel the world's origin falls on (`share_anchor`).
+fn share_has_pixel(at: vec2<f32>, share: f32, anchor: vec2<f32>, frame: u32) -> bool {
+    let p = at - anchor;
+    let turn = select(f32(frame & 255u) * 0.618034, 0.0, frame == SHARE_FIXED);
+    return fract(52.9829189 * fract(0.06711056 * floor(p.x) + 0.00583715 * floor(p.y)) + turn) < share;
+}
+
+const SHARE_FIXED: u32 = 0xffffffffu;
+
+/// The pixel of a view the world's origin falls on, on whole pixels and wrapped (shadow maps move by
+/// whole pixels, so that what they show stays put on them), for a view `size` pixels large.
+fn share_anchor(clip_from_world: mat4x4<f32>, size: vec2<f32>) -> vec2<f32> {
+    let at = round((clip_from_world[3].xy * vec2<f32>(0.5, -0.5) + 0.5) * size);
+    return at - 2048.0 * ceil(at / 2048.0);
+}
+
 /// How large piece `piece` of the `pieces` of a cluster of foliage is drawn: the pieces go one
 /// after the other from the last, each shrinking into its first point while the next ones start
 /// to, and those left grow once the hidden ones are gone, so that a leaf stays as large on the

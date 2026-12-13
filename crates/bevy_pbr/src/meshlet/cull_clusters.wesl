@@ -95,16 +95,11 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
         fade = max(fade, MESHLET_FADE_PIXELS);
     }
     if share < 0.003 { return; }
-    if fade == MESHLET_FADE_PIXELS {
-        // (a shadow map has no frames to average a pattern over: there whole clusters come in, one
-        // after the other)
-        if orthographic_view {
-            if share < 1.0 && fract(sin(f32(instanced_offset.offset % 4093u) * 12.9898 + f32(instance_id % 4093u) * 78.233) * 43758.5453) >= share { return; }
-            share = 1.0;
-        }
-        if share > 0.997 {
-            fade = MESHLET_FADE_NONE;
-        }
+    // (in a shadow map as well, by a grain fixed to the world, which its filter averages: whole
+    // clusters one after the other were patches of shade that blinked over the forest whenever the
+    // map was drawn again)
+    if fade == MESHLET_FADE_PIXELS && share > 0.997 {
+        fade = MESHLET_FADE_NONE;
     }
     // A caster drawn with some error is that much further from the light in a shadow map: its
     // surface, as far over the true one as that, would lie in its own shade, another part of it

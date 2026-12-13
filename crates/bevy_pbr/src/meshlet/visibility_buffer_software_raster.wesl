@@ -26,6 +26,9 @@ import package::{
         raster_fade,
         raster_share,
         meshlet_piece_scale,
+        share_has_pixel,
+        share_anchor,
+        SHARE_FIXED,
     },
     render::{
         mesh_functions::mesh_position_local_to_world,
@@ -44,6 +47,9 @@ var<workgroup> viewport_vertices: array<vec3f, 256>;
 
 /// The share of its pixels the cluster is drawn with (`MESHLET_FADE_PIXELS`).
 var<private> pixel_share: f32 = 1.0;
+/// Where the grain of that share begins, and the frame it is of (`share_has_pixel`).
+var<private> grain_anchor: vec2<f32>;
+var<private> grain_frame: u32;
 
 @compute
 @workgroup_size(128, 1, 1) // 128 threads per workgroup, 1-2 vertices per thread, 1 triangle per thread, 1 cluster per workgroup
@@ -106,7 +112,14 @@ fn rasterize_cluster(
     let triangle_id = local_invocation_index;
     if triangle_id >= get_meshlet_triangle_count(&meshlet) { return; }
     if fade >= MESHLET_FADE_PIECES && meshlet_piece_scale(fade, share, triangle_id >> 1u, pieces) <= 0.0 { return; }
-    if fade == MESHLET_FADE_PIXELS { pixel_share = share; }
+    if fade == MESHLET_FADE_PIXELS {
+        pixel_share = share;
+        grain_frame = view.frame_count;
+        if view.clip_from_view[3][3] == 1.0 {
+            grain_frame = SHARE_FIXED;
+            grain_anchor = share_anchor(view.clip_from_world, view.viewport.zw);
+        }
+    }
     let index_ids = meshlet.start_index_id + (triangle_id * 3u) + vec3(0u, 1u, 2u);
     let vertex_ids = vec3(get_meshlet_vertex_id(index_ids[0]), get_meshlet_vertex_id(index_ids[1]), get_meshlet_vertex_id(index_ids[2]));
     let vertex_0 = viewport_vertices[vertex_ids[2]];
@@ -211,8 +224,7 @@ fn rasterize_cluster(
 }
 
 fn write_visibility_buffer_pixel(x: f32, y: f32, z: f32, packed_ids: u32) {
-    // (interleaved gradient noise, another value every frame: the temporal filter sees the share)
-    if pixel_share < 1.0 && fract(52.9829189 * fract(0.06711056 * x + 0.00583715 * y) + f32(view.frame_count & 255u) * 0.618034) >= pixel_share { return; }
+    if pixel_share < 1.0 && !share_has_pixel(vec2<f32>(x, y), pixel_share, grain_anchor, grain_frame) { return; }
     // (what lies past the far end of a shadow map is no caster in it. Its depth is below 0, and the
     // sign's bit made that the greatest of all to the atomic below: wherever a tree crossed the
     // far plane, everything between it and the sun lost its shadow, along a line that moved with the
