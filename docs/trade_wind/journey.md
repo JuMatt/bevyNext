@@ -282,6 +282,8 @@ Done since (seen in stills, `STILL_IMAGE=2`; nothing played by hand):
   to every heightfield of `assets/trade_wind/islands`, `lat0` and `z0` moved with them, so
   the world's coordinates do not change; the originals kept in
   `assets/trade_wind/islands_before_north_sea`).
+- **Another 3 km to the north** (13 December, `pad_map.py ... 3000`: 98 rows), and on the menu's map,
+  which is cut round the land and had stayed as it was.
 - **Tetiaroa an atoll** (`Atoll`, `atoll_depth`, `Dem::reef_offset`): it was its motus, each
   in its own belt of shallows, round deep ocean. Its reef is now a ring (the outline round
   its motus, rounded, wandering), a reef flat under a metre of water between the motus, the

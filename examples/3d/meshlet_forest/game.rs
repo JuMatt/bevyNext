@@ -1246,8 +1246,9 @@ fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Imag
         let spot = Transform::from_xyz(at.x, 33.0, at.y).looking_to(Vec3::new(yaw.sin(), 0.02, -yaw.cos()), Vec3::Y);
         spots.push(("Tetiaroa, the atoll".to_string(), spot));
     }
-    // The map: the land's extent and 2 km round it, 520 pixels wide
-    let lo = lo - Vec2::splat(2000.0);
+    // The map: the land's extent and 2 km round it, 520 pixels wide; 3 km more to the north, where the
+    // atoll lay against the picture's upper edge
+    let lo = lo - Vec2::new(2000.0, 5000.0);
     let size = (hi + Vec2::splat(2000.0)) - lo;
     let w = 520usize;
     let h = ((w as f32) * size.y / size.x).round() as usize;
