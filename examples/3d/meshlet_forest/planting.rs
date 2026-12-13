@@ -229,6 +229,10 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
                     continue;
                 }
                 let Place { cover, stature, slope, ridge, wild, palm, height } = place;
+                // (an atoll's motus have what the sea and the birds bring: coconuts in groves, a low wood
+                // of a few kinds between them, pale shrubs; no albizia, no ferns)
+                let motu = if dem.on_atoll(p.x, p.y) { 1.0 } else { 0.0 };
+                let grove = if motu > 0.0 { Dem::grove(p.x, p.y) } else { 0.0 };
                 // Where a tree has come down: light gets in, and low growth with it
                 let gap = smooth(0.2, 0.3, fbm(p.x / 38.0 - 21.0, p.y / 38.0 + 8.0, 2));
                 let cover = cover * (1.0 - [0.9, 0.7, 0.3, 0.0][size] * gap);
@@ -245,7 +249,8 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
                     0 => {
                         let chance = smooth(0.2, 0.6, cover) * smooth(1.25, 0.75, slope) * (1.0 - crest) * smooth(0.3, 0.65, stature);
                         // Albizia stands in drifts on the open lower slopes
-                        let drift = smooth(0.12, 0.24, patch) * smooth(750.0, 450.0, height) * smooth(1.0, 0.6, slope);
+                        let drift = (1.0 - motu) * smooth(0.12, 0.24, patch) * smooth(750.0, 450.0, height) * smooth(1.0, 0.6, slope);
+                        let chance = chance * (1.0 - grove);
                         // (one in a dozen stands over the rest)
                         let giant = if h(8) < 0.08 { 0.45 } else { 0.0 };
                         (if h(3) < 0.75 * drift { &albizia } else { &mape }, chance * 0.9, (0.7 + 0.5 * h(6) + 0.1 * hollow) * age + giant)
@@ -257,16 +262,18 @@ pub fn plant_block(dem: &Dem, kinds: &[TreeKind], key: (i32, i32), fine: bool) -
                             let chance = smooth(0.1, 0.4, cover) * smooth(1.9, 1.2, slope) * (1.0 - 0.65 * crest) * smooth(0.12, 0.35, stature);
                             let pale = 0.55 + 1.6 * fbm(p.x / 170.0 - 7.0, p.y / 170.0 + 3.0, 2);
                             let (group, grow) = if h(3) < pale { (&purau, 0.8 + 0.5 * h(6)) } else { (&mape, 0.56 + 0.22 * h(6)) };
-                            (group, chance, grow * (0.5 + 0.5 * age))
+                            (group, chance * (1.0 - 0.85 * grove), grow * (0.5 + 0.5 * age))
                         }
                     }
-                    2 => (&small, smooth(0.04, 0.3, cover) * smooth(2.9, 2.0, slope) * (1.0 - 0.4 * crest), 0.75 + 0.6 * h(6)),
+                    2 => (&small, smooth(0.04, 0.3, cover) * smooth(2.9, 2.0, slope) * (1.0 - 0.4 * crest) * (1.0 - 0.75 * grove), 0.75 + 0.6 * h(6)),
                     _ => {
                         // Whatever is left: ferns on the crests and the sunny steeps, shrubs
                         // else; nothing on bare walls
                         let holds = smooth(4.4, 3.0, slope);
                         let ferny = 0.3 + 0.45 * crest + 1.5 * fbm(p.x / 60.0 + 3.0, p.y / 60.0 - 1.0, 3) + 0.2 * smooth(0.7, 1.4, slope);
-                        (if h(3) < ferny { &fern } else { &scrub }, wild * holds * (0.55 + 0.45 * smooth(0.35, 0.0, cover)), 0.7 + 0.6 * h(6))
+                        // (under a grove light gets to the ground: a low growth with sand between)
+                        let under = 1.0 - 0.5 * motu * grove;
+                        (if h(3) + motu < ferny { &fern } else { &scrub }, wild * holds * under * (0.55 + 0.45 * smooth(0.35, 0.0, cover)), (0.7 + 0.6 * h(6)) * (1.0 - 0.25 * motu))
                     }
                 };
                 if group.is_empty() || h(5) >= chance {

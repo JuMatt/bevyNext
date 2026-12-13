@@ -222,8 +222,55 @@ impl Dem {
         eprintln!("Tahiti: the moss's height map for the crests' thickets: {} texels.", moss.len());
         let mut dem = Self { width, height, east, south, data, coast, inland, authored, moss, atolls: Vec::new(), rivers, geo, corner, main };
         dem.atolls = KNOWN_ATOLLS.iter().filter_map(|&(_, lat, lon)| Atoll::find(&dem, dem.world_at(lat, lon))).collect();
+        dem.flatten_motus();
         dem.report_rivers();
         dem
+    }
+
+    /// The motus of the atolls as they are: sand and coral rubble two to four metres over the sea,
+    /// highest along the ocean, where storms throw it up, and lowest by the lagoon. The elevation
+    /// model saw the tops of their trees and made each a wooded hill, up to twenty metres high.
+    fn flatten_motus(&mut self) {
+        let half = self.half_extent();
+        let mut flat = Vec::new();
+        for j in 0..self.height {
+            for i in 0..self.width {
+                let k = j * self.width + i;
+                if self.data[k] <= 0.5 {
+                    continue;
+                }
+                let (x, z) = ((i as f32 + 0.5) * self.east - half.x, (j as f32 + 0.5) * self.south - half.y);
+                let Some(rim) = self.atoll_rim(x, z) else { continue };
+                let smooth = |a: f32, b: f32, v: f32| {
+                    let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                };
+                let inland = self.inland[k];
+                let height = 1.1 + 1.1 * smooth(10.0, 90.0, inland) + 1.3 * smooth(-260.0, -20.0, rim) * smooth(20.0, 70.0, inland) + 0.6 * fbm(x / 90.0 + 5.0, z / 90.0 - 8.0, 2);
+                flat.push((k, height.max(0.9)));
+            }
+        }
+        for (k, height) in flat {
+            self.data[k] = height;
+        }
+    }
+
+    /// The middles of the atolls on the map.
+    pub fn atolls(&self) -> Vec<Vec2> {
+        self.atolls.iter().map(|atoll| atoll.centre).collect()
+    }
+
+    /// Whether `x`, `z` belongs to an atoll.
+    pub fn on_atoll(&self, x: f32, z: f32) -> bool {
+        self.atoll_rim(x, z).is_some()
+    }
+
+    /// Where the coconuts stand on a motu, 0 to 1: old plantations gone wild and what the sea has
+    /// sown, in groves, the native wood between them.
+    pub fn grove(x: f32, z: f32) -> f32 {
+        let n = fbm(x / 230.0 - 14.0, z / 230.0 + 6.0, 2) + 0.45 * fbm(x / 70.0 + 2.0, z / 70.0 - 9.0, 2);
+        let t = ((n + 0.1) / 0.3).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     }
 
     /// How far `x`, `z` lies outside an atoll's ring, in metres (negative in its lagoon), if it
@@ -781,7 +828,7 @@ impl Dem {
     /// river mouths, then the outer slope down to deep ocean.
     pub fn sea_depth(&self, x: f32, z: f32) -> f32 {
         if let Some(rim) = self.atoll_rim(x, z) {
-            return atoll_depth(rim, x, z);
+            return atoll_depth(rim, self.coast_distance(x, z), x, z);
         }
         let d = self.coast_distance(x, z);
         let reef = self.reef_distance(x, z);
@@ -903,7 +950,8 @@ impl Dem {
         // the beach: a 400 m ramp left it open grass, which the low sun lit tan, a pale glow
         // along every distant coast)
         let model = self.model(x, z);
-        let inland = smooth(30.0, 160.0, self.inland_distance(x, z));
+        // (a motu is a few hundred metres across, wooded to the edge of its beach)
+        let inland = if self.on_atoll(x, z) { smooth(20.0, 62.0, self.inland_distance(x, z)) } else { smooth(30.0, 160.0, self.inland_distance(x, z)) };
         let slope = self.slope(x, z);
         // Trees hold on steep ground, Tahiti's valley walls are forest to the crest, but not
         // on the sheerest faces, and less the higher they stand (thin soil, wind, cloud): from
@@ -955,7 +1003,8 @@ impl Dem {
     pub fn stature(&self, x: f32, z: f32) -> f32 {
         let model = self.model(x, z);
         if model < STATURE_FROM {
-            return 1.0;
+            // (on a motu's sand, in the salt wind, the wood is half as tall)
+            return if self.on_atoll(x, z) { 0.56 } else { 1.0 };
         }
         stature_at(self.zone_height(x, z))
     }
@@ -1084,7 +1133,10 @@ impl Dem {
         let atoll = self.atoll_rim(x, z).is_some();
         let fringe = if atoll { 0.0 } else { (1.0 - (t / 0.1).clamp(0.0, 1.0)) * ((fbm(x / 30.0, z / 30.0 + 7.0, 3) + 0.25) / 0.3).clamp(0.0, 1.0) * 0.7 };
         // (in an atoll's lagoon, its coral heads where its floor comes up near the surface)
-        let heads_up = if atoll && reef < -ATOLL_CREST - 150.0 { ((1.8 - depth) / 0.8).clamp(0.0, 1.0) } else { 0.0 };
+        // (and not its shallows else: those are sand the swell has carried in, clean and white but for
+        // a head here and there)
+        let heads_up = if atoll && reef < -ATOLL_CREST - 150.0 { ((1.8 - depth) / 0.8).clamp(0.0, 1.0) * (patch_reefs(x, z) * 3.0).min(1.0) } else { 0.0 };
+        let scattered = if atoll { scattered * ((reef + 330.0) / 160.0).clamp(0.12, 1.0) } else { scattered };
         let living = scattered.max(pavement).max(fringe).max(heads_up);
         let bare = ((reef - 60.0) / 140.0).clamp(0.0, 1.0).max(((depth - 28.0) / 30.0).clamp(0.0, 1.0));
         let c = sand.lerp(coral, living).lerp(rock, bare);
@@ -1240,24 +1292,33 @@ impl Atoll {
     }
 }
 
-/// Water depth by an atoll's ring, `rim` metres outside it (negative in its lagoon): as on
-/// Tetiaroa, a reef flat under half a metre to a metre of water all along the ring and between
-/// its motus; inside, the back reef shelving over some hundreds of metres to a lagoon floor of
-/// pale sand 4 to 8 m down, studded with coral heads that come up near the surface; outside,
-/// the crest, then the fore reef falling to the ocean as off Tahiti's reef.
-fn atoll_depth(rim: f32, x: f32, z: f32) -> f32 {
+/// Water depth by an atoll's ring, `rim` metres outside it (negative in its lagoon) and `coast`
+/// metres from the nearest motu: as on Tetiaroa, a reef flat under half a metre to a metre of water
+/// all along the ring and between its motus. Inside it lies what the swell has carried over it: an
+/// apron of white sand some hundreds of metres wide and knee to waist deep, its edge in lobes, with
+/// bars on it that are nearly dry, and tongues of it trailing off the motus' ends. From its edge the
+/// floor goes down to a basin, pale sand 4 to 10 m deep, studded with coral heads that come up near
+/// the surface. Outside, the crest, then the fore reef falling to the ocean as off Tahiti's reef.
+fn atoll_depth(rim: f32, coast: f32, x: f32, z: f32) -> f32 {
     let smooth = |a: f32, b: f32, v: f32| {
         let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
     if rim < 0.0 {
         let inside = -rim;
-        let floor = 4.5 + 2.5 * fbm(x / 900.0 + 7.0, z / 900.0 - 2.0, 2) * 2.0;
-        let shelf = 0.6 + (floor - 0.6) * smooth(60.0, 650.0, inside);
-        // (patch reefs: heads of coral rising to a metre under the surface, in clusters)
-        let heads = ((fbm(x / 45.0 + 3.0, z / 45.0 - 9.0, 3) - 0.18) / 0.14).clamp(0.0, 1.0)
-            * ((fbm(x / 400.0 - 4.0, z / 400.0 + 1.0, 2) + 0.15) / 0.3).clamp(0.0, 1.0);
-        (shelf - (shelf - 0.9) * heads * smooth(150.0, 500.0, inside)).max(0.3)
+        // (the apron's edge: lobes a few hundred metres across, scallops on them)
+        let edge = 430.0 + 420.0 * fbm(x / 520.0 + 3.0, z / 520.0 - 4.0, 2) + 130.0 * fbm(x / 120.0 - 8.0, z / 120.0 + 1.0, 2);
+        let edge = edge.max(130.0);
+        let floor = 4.6 + 3.4 * fbm(x / 900.0 + 7.0, z / 900.0 - 2.0, 2) + 3.6 * smooth(1000.0, 2400.0, inside);
+        // On the apron: ripples of sand, bars nearly dry, the lanes between them waist deep
+        let bars = fbm(x / 150.0 + 2.0, z / 95.0 - 6.0, 3);
+        let apron = 0.55 + 0.75 * smooth(0.0, 1.0, inside / edge) - 0.95 * smooth(0.08, 0.34, bars) + 0.5 * smooth(0.0, -0.3, bars);
+        let down = smooth(edge, edge + 260.0, inside);
+        let open = apron.max(0.12) + (floor - apron.max(0.12)) * down;
+        // (the sand along a motu's own beach, and the tongue off its end)
+        let shore = 0.12 + coast * 0.012 + 0.00006 * coast * coast;
+        let open = open.min(shore.max(0.12));
+        (open - (open - 0.9).max(0.0) * patch_reefs(x, z) * smooth(edge + 60.0, edge + 320.0, inside)).max(0.12)
     } else if rim < ATOLL_CREST {
         0.5 + 0.3 * smooth(0.0, ATOLL_CREST, rim)
     } else {
@@ -1267,6 +1328,12 @@ fn atoll_depth(rim: f32, x: f32, z: f32) -> f32 {
         ramp + 0.05 * o.min(120.0) + (o.min(120.0) / 120.0).powi(2) * 20.0 + (o - 120.0).max(0.0) * 0.25
             + ((o - 200.0).max(0.0) / 400.0).powi(2) * 60.0
     }
+}
+
+/// The patch reefs of an atoll's lagoon, 0 to 1: heads of coral rising to a metre under the surface,
+/// in clusters.
+fn patch_reefs(x: f32, z: f32) -> f32 {
+    ((fbm(x / 45.0 + 3.0, z / 45.0 - 9.0, 3) - 0.18) / 0.14).clamp(0.0, 1.0) * ((fbm(x / 400.0 - 4.0, z / 400.0 + 1.0, 2) + 0.15) / 0.3).clamp(0.0, 1.0)
 }
 
 /// Real passes through the reef: name, latitude, longitude (degrees), radius (m). The
@@ -4431,6 +4498,14 @@ fn understory_share() -> f32 {
 /// Coconut palms per planting point: along the shore and over the coastal plain.
 pub fn palm_density(dem: &Dem, x: f32, z: f32) -> f32 {
     let inland = dem.inland_distance(x, z);
+    if dem.on_atoll(x, z) {
+        // (right down to the sand: nothing on a motu stands more than a few metres over the sea)
+        if dem.model(x, z) <= 0.5 || inland < 9.0 || !dry_foot(dem, x, z, 0.9) {
+            return 0.0;
+        }
+        let edge = 1.0 - ((inland - 30.0) / 60.0).clamp(0.0, 1.0);
+        return (0.5 * Dem::grove(x, z)).max(0.2 * edge) + 0.03;
+    }
     if dem.model(x, z) <= 0.5 || inland < 12.0 || !dry_foot(dem, x, z, 1.2) {
         return 0.0;
     }

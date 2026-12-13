@@ -282,7 +282,7 @@ struct Sounds {
 }
 
 #[derive(Component)]
-struct Bird {
+pub struct Bird {
     speed: f32,
     /// Angle still to turn in a barrel roll, and its direction.
     roll_left: f32,
@@ -1238,26 +1238,13 @@ fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Imag
             spots.push((name.to_string(), spot));
         }
     }
-    // On the atoll itself: low over Tetiaroa's lagoon, amid its ring of motus (their middle,
-    // found from the land round it), looking south over them to Tahiti on the horizon
-    {
-        let near = dem.world_at(-17.012, -149.565);
-        let (mut sum, mut count) = (Vec2::ZERO, 0.0f32);
-        for j in -100..=100 {
-            for i in -100..=100 {
-                let p = near + Vec2::new(i as f32, j as f32) * 50.0;
-                if dem.model(p.x, p.y) > 0.5 {
-                    sum += p;
-                    count += 1.0;
-                }
-            }
-        }
-        if count > 0.0 {
-            let lagoon = sum / count;
-            let at = Vec3::new(lagoon.x, 35.0, lagoon.y);
-            let spot = Transform::from_translation(at).looking_at(Vec3::new(middle.x, 35.0, middle.y), Vec3::Y);
-            spots.push(("Tetiaroa, the atoll".to_string(), spot));
-        }
+    // On the atoll itself: over the palms of Tahuna Rahi, one of Tetiaroa's islands of birds, along
+    // its beach, with Tahiti and Moorea on the horizon
+    let at = dem.world_at(-17.02685, -149.54800);
+    if dem.atolls().iter().any(|atoll| atoll.distance(at) < 6000.0) {
+        let yaw = 199.0f32.to_radians();
+        let spot = Transform::from_xyz(at.x, 33.0, at.y).looking_to(Vec3::new(yaw.sin(), 0.02, -yaw.cos()), Vec3::Y);
+        spots.push(("Tetiaroa, the atoll".to_string(), spot));
     }
     // The map: the land's extent and 2 km round it, 520 pixels wide
     let lo = lo - Vec2::splat(2000.0);

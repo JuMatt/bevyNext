@@ -106,6 +106,8 @@ mod canopy_shade;
 // The clouds' shade on the sea, the wind's marks, the foam's pattern.
 #[path = "meshlet_forest/sea.rs"]
 mod sea;
+#[path = "meshlet_forest/seabirds.rs"]
+mod seabirds;
 #[cfg(target_os = "macos")]
 #[path = "meshlet_forest/metalfx.rs"]
 mod metalfx;
@@ -1010,7 +1012,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             metalfx::MetalFxPlugin,
             MaterialPlugin::<CloudMaterial>::default(),
-            (cumulus::CumulusPlugin, canopy_shade::CanopyShadePlugin, sea::SeaPlugin, film::FilmPlugin),
+            (cumulus::CumulusPlugin, canopy_shade::CanopyShadePlugin, sea::SeaPlugin, film::FilmPlugin, seabirds::SeabirdsPlugin),
             MaterialPlugin::<tahiti::OceanMaterial>::default(),
             MaterialPlugin::<tahiti::TerrainMaterial>::default(),
             MaterialPlugin::<tahiti::TreeMaterial>::default(),
@@ -1433,7 +1435,7 @@ fn setup(
 
     // Sun shafts: Bevy's volumetric fog, a short march through the shadow maps per pixel
     let sun_shafts = (config.look && env_or("SHAFTS", if config.tahiti.is_some() { 1u8 } else { 0 }) != 0)
-        .then(|| env_or("SHAFT_DENSITY", 0.001_f32));
+        .then(|| env_or("SHAFT_DENSITY", 0.0004_f32));
     let sun_entity = commands.spawn((
         DirectionalLight {
             illuminance: if config.look {
@@ -4727,7 +4729,7 @@ fn follow_clouds(
         // (the atmosphere's own haze is enough there)
         let at = map_origin.map(camera.translation());
         let above = at.y - config.ground_height(at.x, at.z).max(0.0);
-        let full = env_or("SHAFT_DENSITY", 0.001_f32);
+        let full = env_or("SHAFT_DENSITY", 0.0004_f32);
         fog.density_factor = full * (1.0 - ((above - 25.0) / 80.0).clamp(0.0, 1.0));
     }
 }
