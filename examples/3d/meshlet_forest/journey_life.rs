@@ -16,7 +16,7 @@ use std::f32::consts::{PI, TAU};
 /// The asset folder of the journey's models (built by script in Blender).
 use crate::sounds::ShotKind;
 
-const MODELS: &str = "trade_wind/journey";
+pub const MODELS: &str = "trade_wind/journey";
 
 /// Ids of the perches this file keeps current in [`PerchSpots`].
 pub const PERCH_MAST: u32 = 1;
@@ -47,7 +47,7 @@ pub enum Kind {
     /// Dark seabirds passing low and fast, all one way.
     Passing,
     FlyingFish,
-    /// 0: about its home; 1: at the canoe's bows.
+    /// 0: about its home; 1: at the canoe's bows; 2: resting in a bay. (`dolphins.rs`)
     Dolphin(u8),
     Whale,
     Calf,
@@ -309,6 +309,12 @@ pub struct Creature {
     /// How hard it is working, 0 (gliding) to 1 (beating to climb or catch up): what its
     /// wings show.
     pub effort: f32,
+}
+
+impl Creature {
+    pub fn new(kind: Kind, at: Vec3, home: Vec3, index: usize) -> Self {
+        Self { kind, at, vel: Vec3::ZERO, home, phase: 0.0, age: 0.0, state: 0, timer: 0.0, index, tag: 0, scale: 1.0, yaw: 0.0, effort: 0.0 }
+    }
 }
 
 /// A bird drawn with the player's own model (the flock is her kind): its bones, found once
@@ -609,7 +615,7 @@ pub fn canoe(
     names: Query<&Name>,
     mut parts: Query<(&mut Transform, &GlobalTransform), (Without<Bird>, Without<CanoeParts>)>,
     mut shown: Query<&mut Visibility, (Without<CanoeParts>, Without<Bird>)>,
-    (level, mut spray): (Res<SeaLevel>, Spray),
+    (level, mut spray, mut ripples): (Res<SeaLevel>, Spray, ResMut<bevy_fft::ripples::Ripples>),
 ) {
     let real = time.delta_secs().min(0.05);
     let dt = real * (1.0 + life.hurry);
@@ -812,6 +818,14 @@ pub fn canoe(
             let velocity = heading3 * c.speed * (0.35 + 0.35 * out) + side * across.signum() * (0.5 + 2.4 * out) * (0.5 + plunge) + Vec3::Y * (0.6 + 3.6 * up * up * (0.35 + plunge));
             spray.drop(stem + side * across * 0.25, velocity, 0.012 + 0.035 * size * size, 0.6 + 0.7 * life);
         }
+        // The water itself gives way to the two hulls, and closes behind them in a wake
+        for hull_side in [-1.0f32, 1.0] {
+            for k in 0..6 {
+                let along = -7.8 + 3.1 * k as f32;
+                let at = (middle - heading3 * along + side * hull_side * 1.62).xz();
+                ripples.pushes.push(bevy_fft::ripples::RipplePush { at, from: at - c.heading * gone, radius: 0.85, head: 0.26 * if k == 0 || k == 5 { 0.7 } else { 1.0 } });
+            }
+        }
         found.wake += gone;
         while found.wake > 0.35 {
             found.wake -= 0.35;
@@ -959,7 +973,8 @@ pub fn spawner(
                     commands.spawn((creature, model(&server, "flying_fish"), base));
                 }
                 Kind::Dolphin(_) => {
-                    commands.spawn((creature, model(&server, "dolphin"), base, Limbs::default()));
+                    // (her body, and all she does: `dolphins.rs`)
+                    commands.spawn((creature, base));
                 }
                 Kind::Whale | Kind::Calf => {
                     commands.spawn((creature, model(&server, "whale"), base, Limbs::default()));
@@ -1199,8 +1214,6 @@ pub fn limbs(
             }
         }
         let (tail, fins) = match c.kind {
-            // (two beats to each leap: down as it leaves the water, down again as it goes in)
-            Kind::Dolphin(_) => (0.38 * (c.phase * 2.0).sin(), 0.0),
             // The breach: the flukes drive her out, the long fins flung wide as she turns
             _ if c.state == 1 => (0.45 * (c.age * 5.0).sin() * (1.0 - c.age / 3.6).max(0.0), 1.1 * (c.age / 1.2).min(1.0)),
             _ => (0.17 * (now * 1.1 + c.phase).sin(), 0.13 * (now * 0.7 + c.phase).sin()),
@@ -1610,32 +1623,8 @@ pub fn creatures(
                     continue;
                 }
             }
-            Kind::Dolphin(mode) => {
-                // Porpoising: out in an arc, in, out again
-                let centre = if mode == 1 {
-                    let canoe = &life.canoe;
-                    let h3 = Vec3::new(canoe.heading.x, 0.0, canoe.heading.y);
-                    let s = h3.cross(Vec3::Y);
-                    canoe.position() + h3 * (13.0 + (c.index % 3) as f32 * 4.0) + s * ((c.index as f32 - 2.0) * 3.5)
-                } else {
-                    let a = now * 0.16 + c.phase;
-                    c.home + Vec3::new(a.cos() * 45.0, 0.0, a.sin() * 45.0)
-                };
-                let to = (centre - c.at).with_y(0.0);
-                let v = (to * 1.2).clamp_length_max(if mode == 1 { life.canoe.speed + 5.0 } else { 7.0 });
-                c.vel = c.vel.lerp(v, 1.0 - (-2.0 * dt).exp());
-                let flat = c.vel.with_y(0.0);
-                c.at += flat * dt;
-                c.phase += dt * 2.3;
-                let arc = c.phase.sin();
-                c.at.y = -0.45 + 1.1 * arc.max(-0.2);
-                let dir = flat.normalize_or(Vec3::X);
-                look = Some(dir + Vec3::Y * c.phase.cos() * 0.7);
-                if arc > 0.0 && (c.phase - dt * 2.3).sin() <= 0.0 {
-                    life.spawn.push(Spawn { scale: 0.7, vel: c.vel * 0.5, ..Spawn::new(Kind::Splash, c.at.with_y(0.0)) });
-                    life.hear(ShotKind::Splash, 0.24, c.at);
-                }
-            }
+            // (`dolphins.rs`)
+            Kind::Dolphin(_) => continue,
             Kind::Whale | Kind::Calf => {
                 let calf = c.kind == Kind::Calf;
                 if !calf {
@@ -1749,7 +1738,7 @@ pub fn creatures(
             }
         }
         // (what floats or swims rides the swell; `c.at` stays its place on a still sea)
-        let afloat = matches!(c.kind, Kind::Coconut | Kind::Log | Kind::Whale | Kind::Calf | Kind::Dolphin(_) | Kind::Ray | Kind::FlyingFish);
+        let afloat = matches!(c.kind, Kind::Coconut | Kind::Log | Kind::Whale | Kind::Calf | Kind::Ray | Kind::FlyingFish);
         // (on the sea as it is drawn, within sight: the waves are read there for the next frame)
         if afloat && c.at.distance(here) < 700.0 {
             water.ask(c.at.xz());

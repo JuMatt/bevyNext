@@ -35,6 +35,7 @@ mod journey_air;
 mod afloat;
 mod boil;
 mod wave;
+mod dolphins;
 #[path = "perched.rs"]
 mod perched;
 #[path = "journey_life.rs"]
@@ -629,7 +630,7 @@ impl Plugin for GamePlugin {
                 shift_game.after(super::origin::rebase).before(bevy::transform::TransformSystems::Propagate),
             )
             .add_systems(Startup, setup)
-            .add_plugins((afloat::AfloatPlugin, perched::PerchedPlugin, boil::BoilPlugin, wave::WavePlugin))
+            .add_plugins((afloat::AfloatPlugin, perched::PerchedPlugin, boil::BoilPlugin, wave::WavePlugin, dolphins::DolphinsPlugin))
             .add_systems(Last, log_pose.run_if(|| std::env::var("GAME_LOG").is_ok()))
             .add_systems(Update, (read_controls, build_course).chain())
             .add_systems(OnEnter(Screen::Loading), spawn_loading)
@@ -2268,6 +2269,7 @@ fn water_trail(
     origin: Res<MapOrigin>,
     air: Res<Air>,
     (swell, level): (Res<journey_air::Swell>, Res<afloat::SeaLevel>),
+    mut ripples: ResMut<bevy_fft::ripples::Ripples>,
 ) {
     let dt = time.delta_secs().min(0.05);
     let dem = island.as_ref().map(|i| i.dem.clone());
@@ -2285,10 +2287,14 @@ fn water_trail(
     let at = p.with_y(sea);
     if air.hit {
         spray.splash(at, 0.9, forward * bird.speed * 0.5);
+        ripples.splashes.push(bevy_fft::ripples::RippleSplash { at: at.xz(), radius: 0.5, height: -0.16 });
     }
     // The air she presses down and her wingbeats ruffle the water: a light spray in her wake
     let strength = (1.0 - height / 0.9).clamp(0.0, 1.0).powf(0.7) * ((bird.speed - 8.0) / 25.0).clamp(0.0, 1.0);
     if strength > 0.0 {
+        // (and the water under her gives a little, and shows where she has passed)
+        let from = at - forward * bird.speed * dt;
+        ripples.pushes.push(bevy_fft::ripples::RipplePush { at: at.xz(), from: from.xz(), radius: 0.3, head: 0.07 * strength });
         carry.0 += strength * (60.0 + 9.0 * bird.speed) * dt;
         let n = carry.0.floor();
         carry.0 -= n;
@@ -2320,6 +2326,7 @@ fn water_trail(
             spray.drop(tip - forward * bird.speed * dt * back + Vec3::Y * 0.02, velocity, 0.01 + 0.025 * size * size, 0.5 + 0.6 * life);
         }
         spray.foam(tip, 0.18, 0.8);
+        ripples.pushes.push(bevy_fft::ripples::RipplePush { at: tip.xz(), from: (tip - forward * bird.speed * dt).xz(), radius: 0.24, head: 0.12 * air.wingtip });
     }
 }
 

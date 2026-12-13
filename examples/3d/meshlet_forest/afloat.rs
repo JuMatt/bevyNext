@@ -82,6 +82,11 @@ impl SeaLevel {
         }
     }
 
+    /// How old what is held is, in seconds (it comes back from the GPU two or three frames late).
+    pub fn age(&self) -> f32 {
+        self.age
+    }
+
     /// The wind's waves at `p`, as they are on the open sea, if they are read there.
     fn waves(&self, p: Vec2) -> Option<f32> {
         let now = |v: Vec2| v.x + v.y * self.age.min(0.2);

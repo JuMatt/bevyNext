@@ -886,6 +886,37 @@ fn hold_window(windows: Query<&bevy::window::RawHandleWrapper, Added<bevy::windo
     }
 }
 
+/// Keeps the game no more than two frames ahead of the GPU (`FRAMES_AHEAD`). The screen does that as a
+/// rule, by the pictures it gives out to be drawn on; behind other windows it gives none, nothing
+/// held the game back, and it ran twenty frames ahead: what is read back from the GPU, the height of
+/// the sea, came half a second late, and the canoe and the dolphins hung over the water or under it.
+#[cfg(target_os = "macos")]
+fn few_frames_ahead(
+    device: Res<bevy::render::renderer::RenderDevice>,
+    queue: Res<bevy::render::renderer::RenderQueue>,
+    mut sent: Local<std::collections::VecDeque<wgpu::SubmissionIndex>>,
+    mut most: Local<usize>,
+) {
+    if *most == 0 {
+        *most = env_or("FRAMES_AHEAD", 2usize).max(1);
+    }
+    sent.push_back(queue.submit(std::iter::empty::<wgpu::CommandBuffer>()));
+    while sent.len() > *most {
+        let _ = device.poll(wgpu::PollType::Wait { submission_index: sent.pop_front(), timeout: Some(std::time::Duration::from_millis(500)) });
+    }
+}
+
+struct FewFramesAhead;
+
+impl Plugin for FewFramesAhead {
+    fn build(&self, app: &mut App) {
+        #[cfg(target_os = "macos")]
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render_app.add_systems(bevy::render::Render, few_frames_ahead.in_set(bevy::render::RenderSystems::Cleanup));
+        }
+    }
+}
+
 fn main() {
     if let Ok(dir) = std::env::var("SCORE_DUMP") {
         sounds::dump_score(&dir);
@@ -1064,6 +1095,7 @@ fn main() {
                 .before(bevy::transform::TransformSystems::Propagate),
         )
         .add_systems(Startup, (setup, cpu_light_clustering, props::load_kit))
+        .add_plugins(FewFramesAhead)
         .add_systems(Update, hold_window)
         .add_systems(
             Update,

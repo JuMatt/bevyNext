@@ -2266,7 +2266,9 @@ fn green_island(c: &mut Ctx) {
             // Dawn approach from the north-west; the flock lifts off the mast
             if c.first() {
                 c.flock(c.j.flock_goal);
-                c.life.spawn.push(Spawn::new(Kind::Dolphin(1), c.life.canoe.position()).many(5, 8.0));
+                c.life.spawn.push(Spawn::new(Kind::Dolphin(1), c.life.canoe.position()).many(6, 12.0));
+                // (and the canoe gets under way with her, the dolphins at its bows)
+                c.life.canoe.sail(&[p.pass_out, p.pass_mid, p.pass_in, p.bay]);
             }
             c.go(Ctx::sea(p.pass_out, 30.0), 300.0);
             if c.flying && c.over(p.pass_out, 600.0) {
@@ -2293,7 +2295,7 @@ fn green_island(c: &mut Ctx) {
             // above the water
             if c.first() {
                 c.life.spawn.push(Spawn::new(Kind::Ray, Ctx::sea(p.bay, -0.7)).many(7, 120.0));
-                c.life.spawn.push(Spawn::new(Kind::Dolphin(0), Ctx::sea(p.pass_in, 0.0)).many(8, 30.0));
+                c.life.spawn.push(Spawn::new(Kind::Dolphin(2), Ctx::sea(p.pass_in, 0.0)).many(10, 20.0));
                 c.roost(PERCH_BRANCH, 1);
             }
             c.go(p.bay_branch, 80.0).act = true;
