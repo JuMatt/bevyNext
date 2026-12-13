@@ -83,7 +83,27 @@ const GRAIN_METRES: f32 = 1.5;
 const BASALT: i32 = 0;
 const MOSS: i32 = 1;
 
-fn grain(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, distance: f32) -> Grain {
+/// Where a side of the tiles is laid: its place on them (metres), and its two ways in the world.
+fn grain_side(k: i32, p: vec3<f32>) -> mat3x3<f32> {
+    // (each side's own place on the tile, or the three would meet in a mirror)
+    if k == 0 {
+        return mat3x3<f32>(vec3<f32>(p.zy, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0));
+    }
+    if k == 1 {
+        return mat3x3<f32>(vec3<f32>(p.xz + 0.37, 0.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+    }
+    return mat3x3<f32>(vec3<f32>(p.xy + 0.71, 0.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0));
+}
+
+/// Out in the wind and the sun the moss holds on in cushions, where the rock is hollow or turned from
+/// the light: 1 in one, 0 on bare rock, its edge following the stone's own grain. (All over, a rock's
+/// top passed for a lawn)
+fn moss_held(p: vec3<f32>, up: f32, stone: f32) -> f32 {
+    let cushion = solid_noise(p * 1.9) * 0.55 + solid_noise(p * 5.3 + 7.1) * 0.3 + solid_noise(p * 17.0 + 2.3) * 0.15;
+    return smoothstep(0.49, 0.55, cushion + 0.10 * (1.0 - up) - 0.14 * (stone - 0.5));
+}
+
+fn grain(at: vec3<f32>, n: vec3<f32>, face: vec3<f32>, albedo: vec3<f32>, distance: f32, to_eye: vec3<f32>, weathered: bool) -> Grain {
     var out = Grain(vec3<f32>(1.0), n, 0.5);
     let near = 1.0 - smoothstep(14.0, 40.0, distance);
     if near <= 0.0 {
@@ -91,10 +111,47 @@ fn grain(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, distance: f32) -> Grain 
     }
     let pixels = 0.5 * view.viewport.w * view.clip_from_view[1][1] / max(distance, 0.05);
     let lod = max(log2(2048.0 / GRAIN_METRES / pixels) + view.mip_bias, 0.0);
-    var w = abs(n) * abs(n);
+    var w = abs(face) * abs(face);
     w = w * w;
     w /= w.x + w.y + w.z;
-    let green = smoothstep(0.02, 0.14, (albedo.g - max(albedo.r, albedo.b)) / max(albedo.g, 0.01));
+    let mossy = smoothstep(0.02, 0.14, (albedo.g - max(albedo.r, albedo.b)) / max(albedo.g, 0.01));
+    let main = select(select(2, 1, w.y > w.z), select(2, 0, w.x > w.z), w.x > w.y);
+    // Close to, deep enough to see into: the eye's ray followed down into the stone's own relief, on
+    // the side it is met
+    var p = at;
+    let deep = select(0.028, 0.04, weathered) * (1.0 - smoothstep(4.0, 11.0, distance));
+    if deep > 0.001 {
+        const STEPS: i32 = 12;
+        let into = to_eye / max(dot(to_eye, face), 0.22) * deep;
+        var last = 0.0;
+        for (var s = 1; s <= STEPS; s++) {
+            let down = f32(s) / f32(STEPS);
+            let q = at - into * down;
+            let uv = grain_side(main, q)[0].xy / GRAIN_METRES;
+            let stone = textureSampleLevel(tile_albedo, tile_sampler, uv, BASALT, lod + 0.5).a;
+            var held = mossy;
+            if weathered {
+                held *= moss_held(at, face.y, stone);
+            }
+            // (the cushions stand over the stone)
+            let h = mix(stone * select(1.0, 0.7, weathered), 0.3 + 0.7 * textureSampleLevel(tile_albedo, tile_sampler, uv * 1.7, MOSS, lod + 1.26).a, held);
+            let above = (1.0 - down) - h;
+            if above <= 0.0 || s == STEPS {
+                let share = saturate(last / max(last - above, 1e-4));
+                p = at - into * (down - (1.0 - share) / f32(STEPS));
+                break;
+            }
+            last = above;
+        }
+    }
+    var green = mossy;
+    var bare = 0.0;
+    if weathered {
+        let uv = grain_side(main, p)[0].xy / GRAIN_METRES;
+        let held = moss_held(at, face.y, textureSampleLevel(tile_albedo, tile_sampler, uv, BASALT, lod + 0.5).a);
+        bare = green * (1.0 - held);
+        green *= held;
+    }
     var colour = vec4<f32>(0.0);
     var tilt = vec3<f32>(0.0);
     for (var k = 0; k < 3; k++) {
@@ -102,32 +159,51 @@ fn grain(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, distance: f32) -> Grain 
         if share < 0.02 {
             continue;
         }
-        // (each side's own place on the tile, or the three would meet in a mirror)
-        var uv = p.zy;
-        var u = vec3<f32>(0.0, 0.0, 1.0);
-        var v = vec3<f32>(0.0, 1.0, 0.0);
-        if k == 1 {
-            uv = p.xz + 0.37;
-            u = vec3<f32>(1.0, 0.0, 0.0);
-            v = vec3<f32>(0.0, 0.0, 1.0);
-        } else if k == 2 {
-            uv = p.xy + 0.71;
-            u = vec3<f32>(1.0, 0.0, 0.0);
-        }
-        uv /= GRAIN_METRES;
+        let side = grain_side(k, p);
+        let uv = side[0].xy / GRAIN_METRES;
         let stone = textureSampleLevel(tile_albedo, tile_sampler, uv, BASALT, lod) / max(textureSampleLevel(tile_albedo, tile_sampler, uv, BASALT, 9.0), vec4<f32>(0.004));
         let moss = textureSampleLevel(tile_albedo, tile_sampler, uv * 1.7, MOSS, lod + 0.76) / max(textureSampleLevel(tile_albedo, tile_sampler, uv * 1.7, MOSS, 9.0), vec4<f32>(0.004));
         colour += share * mix(stone, moss, green);
         let a = textureSampleLevel(tile_normal, tile_sampler, uv, BASALT, lod).xy * 2.0 - 1.0;
         let b = textureSampleLevel(tile_normal, tile_sampler, uv * 1.7, MOSS, lod + 0.76).xy * 2.0 - 1.0;
         let t = mix(a, b, green);
-        tilt += share * (u * t.x - v * t.y);
+        tilt += share * (side[1] * t.x - side[2] * t.y);
     }
     let grey = dot(colour.rgb, vec3<f32>(0.3, 0.5, 0.2));
     out.tint = mix(vec3<f32>(1.0), clamp(mix(vec3<f32>(grey), colour.rgb, 0.5), vec3<f32>(0.3), vec3<f32>(2.2)), near * 0.85);
+    if bare > 0.0 {
+        // Basalt where the moss has let go, and the lichens that live on it: pale grey crusts and a few
+        // of the orange ones, ragged at their edges
+        let rag = solid_noise(p * 61.0) * 0.5 + solid_noise(p * 140.0) * 0.5 - 0.5;
+        let crust = solid_noise(p * 8.0 + 3.7) * 0.6 + solid_noise(p * 21.0) * 0.4 + rag * 0.16;
+        let where_crust = solid_noise(p * 1.3 + 11.0);
+        var stone = mix(vec3<f32>(0.085, 0.082, 0.078), vec3<f32>(0.135, 0.122, 0.102), solid_noise(p * 3.1 + 19.0));
+        stone = mix(stone, vec3<f32>(0.27, 0.285, 0.25), smoothstep(0.545, 0.575, crust) * smoothstep(0.35, 0.6, where_crust) * 0.85);
+        stone = mix(stone, vec3<f32>(0.30, 0.165, 0.05), smoothstep(0.70, 0.725, solid_noise(p * 9.0 + 31.0) + rag * 0.12) * 0.7);
+        out.tint = mix(out.tint, out.tint * stone / max(albedo, vec3<f32>(0.01)), bare * mix(0.6, 1.0, near));
+    }
     out.normal = normalize(n + (tilt - n * dot(tilt, n)) * near * 0.9);
     out.height = mix(0.5, saturate(colour.a * 0.5), near);
     return out;
+}
+
+/// Smooth noise in space, 0 to 1.
+fn solid_noise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let o = vec2<f32>(0.0, 1.0);
+    let a = mix(hash3(i), hash3(i + o.yxx), u.x);
+    let b = mix(hash3(i + o.xyx), hash3(i + o.yyx), u.x);
+    let c = mix(hash3(i + o.xxy), hash3(i + o.yxy), u.x);
+    let d = mix(hash3(i + o.xyy), hash3(i + o.yyy), u.x);
+    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
+}
+
+fn hash3(p: vec3<f32>) -> f32 {
+    let q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let r = q + dot(q, q.yxz + 33.33);
+    return fract((r.x + r.y) * r.z);
 }
 
 fn hash2(p: vec2<f32>) -> f32 {
@@ -366,12 +442,12 @@ fn fragment(
             pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), tone * CROWN_LIGHT, far), pbr_input.material.base_color.a);
         } else if tree_flags.y > 0.5 {
             let on_rock = vertex_output.world_position.xyz + vec3<f32>(globals.origin.x, 0.0, globals.origin.y);
-            let g = grain(on_rock, pbr_input.N, pbr_input.material.base_color.rgb, distance);
+            let g = grain(on_rock, pbr_input.N, normalize(vertex_output.world_normal), pbr_input.material.base_color.rgb, distance, normalize(view.world_position - vertex_output.world_position.xyz), tree_flags.y > 2.5);
             pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * g.tint, pbr_input.material.base_color.a);
             pbr_input.N = g.normal;
             pbr_input.diffuse_occlusion *= mix(0.55, 1.0, smoothstep(0.15, 0.5, g.height));
             // (wet: a film of water lies in the hollows and on what faces up)
-            if tree_flags.y > 1.5 {
+            if tree_flags.y > 1.5 && tree_flags.y < 2.5 {
                 let pooled = saturate(smoothstep(0.6, 0.25, g.height) * 0.8 + smoothstep(0.75, 0.97, g.normal.y) * 0.5);
                 pbr_input.material.perceptual_roughness = mix(0.62, 0.16, pooled);
             }

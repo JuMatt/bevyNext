@@ -10,7 +10,7 @@ use super::journey_air::{self as airs, AirEnv, GustFront, Thermal};
 use super::journey_life::{self as life, CanoeMode, Kind, Life, LifeEvent, Sails, Spawn};
 use super::{Air, Bird, CameraCue, Controls, Flight, Hud, Mode, Perch, PerchSpot, PerchSpots, Screen};
 use crate::origin::MapOrigin;
-use crate::{env_or, tahiti};
+use crate::{env_or, props::Coat, tahiti};
 use bevy::audio::AddAudioSource;
 use bevy::prelude::*;
 use std::sync::Mutex;
@@ -518,12 +518,13 @@ impl Places {
         // The rocks: the ledge's at the water's edge, the summit's on its top; and where she stands on each
         let seaward = seaward_of(dem, ledge.1.xz());
         let edge = (0..120).map(|k| ledge.1.xz() + seaward * k as f32).find(|q| dem.ground(q.x, q.y) < 0.5).unwrap_or(ledge.1.xz());
-        let mut rocks = heap(dem, edge, seaward, true, &LEDGE_ROCKS);
+        let mut rocks = heap(dem, edge, seaward, Coat::Wet, &LEDGE_ROCKS);
         let stand = crate::props::stand_on(&rocks, edge - seaward * 0.6, 3.4, seaward).unwrap_or(ledge.1);
         ledge.1 = stand;
         let out = (at(-17.8930, -149.1800) - summit.xz()).normalize_or(Vec2::X);
-        let top = heap(dem, summit.xz(), out, false, &SUMMIT_ROCKS);
+        let mut top = heap(dem, summit.xz(), out, Coat::Weathered, &SUMMIT_ROCKS);
         let highest = crate::props::stand_on(&top, summit.xz() + out * 0.4, 2.6, out).unwrap_or(summit);
+        top.extend(ferns_about(dem, summit.xz(), highest, &SUMMIT_ROCKS, out));
         rocks.extend(top);
         let taravao = at(-17.735, -149.300);
         let iti = peak_near(dem, at(-17.810, -149.225), 2500.0);
@@ -601,7 +602,7 @@ impl Places {
 
 /// A heap of rocks about `at`, their front towards `front` (map x, z): for each the piece, its size over
 /// the scan's own, how far forward and to the right, how deep in the ground, its turn.
-fn heap(dem: &tahiti::Dem, at: Vec2, front: Vec2, wet: bool, rocks: &[(&'static str, f32, f32, f32, f32, f32)]) -> Vec<crate::props::Placed> {
+fn heap(dem: &tahiti::Dem, at: Vec2, front: Vec2, coat: Coat, rocks: &[(&'static str, f32, f32, f32, f32, f32)]) -> Vec<crate::props::Placed> {
     let right = Vec2::new(-front.y, front.x);
     let turn = (-front.x).atan2(-front.y);
     rocks
@@ -616,7 +617,31 @@ fn heap(dem: &tahiti::Dem, at: Vec2, front: Vec2, wet: bool, rocks: &[(&'static 
                 .fold(f32::MAX, f32::min)
                 .lerp(dem.ground(p.x, p.y), 0.5)
                 .max(-1.6);
-            crate::props::Placed { piece, wet, at: Transform::from_xyz(p.x, ground - sunk, p.y).with_rotation(Quat::from_rotation_y(turn + yaw)).with_scale(Vec3::splat(size)) }
+            crate::props::Placed { piece, coat, at: Transform::from_xyz(p.x, ground - sunk, p.y).with_rotation(Quat::from_rotation_y(turn + yaw)).with_scale(Vec3::splat(size)) }
+        })
+        .collect()
+}
+
+/// Ferns in the lee of a summit's rocks and down its sides: knee-high, so what stands on the rocks (a
+/// bird of forty centimetres) sees over them. Thickest at the rocks' feet.
+fn ferns_about(dem: &tahiti::Dem, at: Vec2, stand: Vec3, rocks: &[(&'static str, f32, f32, f32, f32, f32)], front: Vec2) -> Vec<crate::props::Placed> {
+    let right = Vec2::new(-front.y, front.x);
+    let stones: Vec<(Vec2, f32)> = rocks.iter().map(|r| (at + front * r.2 + right * r.3, r.1)).collect();
+    let pick = |k: usize, n: f32| ((k as f32 * 12.9898 + n * 78.233).sin() * 43758.547).rem_euclid(1.0);
+    (0..900)
+        .filter_map(|k| {
+            let p = at + Vec2::from_angle(pick(k, 1.0) * std::f32::consts::TAU) * (1.2 + 19.0 * pick(k, 2.0));
+            let near = stones.iter().map(|(q, size)| p.distance(*q) / size).fold(f32::MAX, f32::min);
+            // (in clumps, none on a rock, none where she stands)
+            let clump = 0.5 + 0.5 * (p.x * 0.9 + (p.y * 0.7).sin() * 2.0).sin() * (p.y * 1.1 + (p.x * 0.6).sin() * 2.0).cos();
+            if near < 0.75 || p.distance(stand.xz()) < 2.0 || pick(k, 3.0) > (1.7 - 0.5 * near).clamp(0.12, 0.8) * clump.max(0.2) * 1.3 {
+                return None;
+            }
+            let ground = dem.ground(p.x, p.y);
+            let lean = Vec3::new(dem.ground(p.x - 0.5, p.y) - dem.ground(p.x + 0.5, p.y), 1.6, dem.ground(p.x, p.y - 0.5) - dem.ground(p.x, p.y + 0.5)).normalize();
+            let piece = ["fern_a", "fern_b", "fern_c", "fern_d"][(pick(k, 4.0) * 3.99) as usize];
+            let turn = Quat::from_rotation_arc(Vec3::Y, lean) * Quat::from_rotation_y(pick(k, 5.0) * std::f32::consts::TAU);
+            Some(crate::props::Placed { piece, coat: Coat::Scanned, at: Transform::from_xyz(p.x, ground - 0.05, p.y).with_rotation(turn).with_scale(Vec3::splat(0.5 + 0.6 * pick(k, 6.0))) })
         })
         .collect()
 }

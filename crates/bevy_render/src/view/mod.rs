@@ -1224,7 +1224,11 @@ pub fn prepare_view_uniforms(
 
         let view_from_clip = clip_from_view.inverse();
         let world_from_view = extracted_view.world_from_view.to_matrix();
-        let view_from_world = world_from_view.inverse();
+        // (the affine inverse, the one the previous frame's matrices are made with: the general
+        // inverse rounds differently, and a kilometre or two from the origin a camera at rest had
+        // motion vectors of a good part of a pixel on what stood near it, always the same way.
+        // What a temporal upscaler built up was smeared along them)
+        let view_from_world = Mat4::from(extracted_view.world_from_view.affine().inverse());
 
         let clip_from_world = if temporal_jitter.is_some() {
             clip_from_view * view_from_world

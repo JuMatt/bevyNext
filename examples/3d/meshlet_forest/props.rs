@@ -350,13 +350,21 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 pub static KEEP_CLEAR: std::sync::Mutex<Vec<Vec3>> = std::sync::Mutex::new(Vec::new());
 pub static KEEP_CLEAR_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A rock put somewhere on purpose: which piece, where (map coordinates), and whether it is wet and
-/// black, as the shore's are.
+/// How a placed piece looks: as scanned; wet and black, as the shore's rocks are; or out in the wind,
+/// its moss in cushions with bare rock and lichen between.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Coat {
+    Scanned,
+    Wet,
+    Weathered,
+}
+
+/// A rock or a plant put somewhere on purpose: which piece, where (map coordinates), and its coat.
 #[derive(Clone, Copy)]
 pub struct Placed {
     pub piece: &'static str,
     pub at: Transform,
-    pub wet: bool,
+    pub coat: Coat,
 }
 
 /// The rocks the story has placed (the ledge she lands on out of the storm, the mountain's top).
@@ -676,27 +684,43 @@ pub fn stream_props(
         for entity in kit.placed.drain(..) {
             commands.entity(entity).despawn();
         }
-        kit.wet.resize(kit.sets.len(), None);
-        let rocks = PLACED.lock().map(|p| p.clone()).unwrap_or_default();
-        for rock in rocks {
-            let Some(k) = PIECES.iter().position(|p| p.0 == rock.piece) else { continue };
+        kit.wet.resize(kit.sets.len() * 2, None);
+        let placed = PLACED.lock().map(|p| p.clone()).unwrap_or_default();
+        // (one entity for all of a piece in one coat)
+        let mut groups: Vec<(&'static str, Coat, Vec<Transform>)> = Vec::new();
+        for p in placed {
+            match groups.iter_mut().find(|g| g.0 == p.piece && g.1 == p.coat) {
+                Some(g) => g.2.push(p.at),
+                None => groups.push((p.piece, p.coat, vec![p.at])),
+            }
+        }
+        for (piece, coat, at) in groups {
+            let Some(k) = PIECES.iter().position(|p| p.0 == piece) else { continue };
             let set = kit.pieces[k].set;
-            let dry = kit.baked[set].clone();
-            let material = if rock.wet {
-                kit.wet[set]
-                    .get_or_insert_with(|| {
-                        let mut wet = tree_materials.get(&dry).cloned().unwrap();
-                        wet.base.base_color = Color::srgb(0.30, 0.31, 0.33);
-                        wet.base.perceptual_roughness = 0.6;
-                        wet.base.reflectance = 0.5;
-                        wet.extension.flags.y = 2.0;
-                        tree_materials.add(wet)
-                    })
-                    .clone()
-            } else {
-                dry
+            let plain = kit.baked[set].clone();
+            let slot = match coat {
+                Coat::Scanned => None,
+                Coat::Wet => Some(set * 2),
+                Coat::Weathered => Some(set * 2 + 1),
             };
-            let cell = (ChildOf(origin.root), MeshletMesh3d(kit.pieces[k].mesh.clone()), MeshMaterial3d(material), MeshletCell::new(vec![rock.at]));
+            let material = match slot {
+                None => plain,
+                Some(slot) => kit.wet[slot]
+                    .get_or_insert_with(|| {
+                        let mut own = tree_materials.get(&plain).cloned().unwrap();
+                        if coat == Coat::Wet {
+                            own.base.base_color = Color::srgb(0.30, 0.31, 0.33);
+                            own.base.perceptual_roughness = 0.6;
+                            own.base.reflectance = 0.5;
+                            own.extension.flags.y = 2.0;
+                        } else {
+                            own.extension.flags.y = 3.0;
+                        }
+                        tree_materials.add(own)
+                    })
+                    .clone(),
+            };
+            let cell = (ChildOf(origin.root), MeshletMesh3d(kit.pieces[k].mesh.clone()), MeshMaterial3d(material), MeshletCell::new(at));
             kit.placed.push(commands.spawn(cell).id());
         }
     }
