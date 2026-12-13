@@ -33,6 +33,7 @@ pub mod journey;
 mod journey_air;
 #[path = "afloat.rs"]
 mod afloat;
+mod boil;
 #[path = "perched.rs"]
 mod perched;
 #[path = "journey_life.rs"]
@@ -154,6 +155,10 @@ struct CameraCue {
     /// A reveal: the camera leaves the bird to hold this point (render coordinates), by this
     /// share (0 to 1).
     reveal: Option<(Vec3, f32)>,
+    /// How far the lens closes in on what is revealed, slowly: the field of view in degrees it goes
+    /// to (0: it does not). The eye draws back as it does, so that she keeps her size and her place
+    /// and what is behind her grows.
+    close: f32,
     /// The camera held at a place of its own (the epilogue): position and what it looks at.
     fixed: Option<(Vec3, Vec3)>,
     /// The fixed camera is there at once and does not ease to its place (a test camera on
@@ -600,7 +605,7 @@ impl Plugin for GamePlugin {
                 shift_game.after(super::origin::rebase).before(bevy::transform::TransformSystems::Propagate),
             )
             .add_systems(Startup, setup)
-            .add_plugins((afloat::AfloatPlugin, perched::PerchedPlugin))
+            .add_plugins((afloat::AfloatPlugin, perched::PerchedPlugin, boil::BoilPlugin))
             .add_systems(Last, log_pose.run_if(|| std::env::var("GAME_LOG").is_ok()))
             .add_systems(Update, (read_controls, build_course).chain())
             .add_systems(OnEnter(Screen::Loading), spawn_loading)
@@ -2574,7 +2579,7 @@ fn chase_camera(
     origin: Res<MapOrigin>,
     air: Res<Air>,
     (swell, water): (Res<journey_air::Swell>, Res<afloat::SeaLevel>),
-    (mut framing, mut settled): (Local<(f32, f32, f32)>, Local<f32>),
+    (mut framing, mut settled, mut closing): (Local<(f32, f32, f32)>, Local<f32>, Local<(f32, f32)>),
     view: interface::ViewOptions,
 ) {
     // (the photo mode has the camera)
@@ -2677,7 +2682,9 @@ fn chase_camera(
         let g = island.ground(c.translation.x, c.translation.z);
         let ground = if g > 0.0 { g + if resting { 1.5 } else { 0.35 } } else { {
             // (over the waves: the sea she skims, or the one right under the eye)
-            let under = water.height(&swell, dem.as_deref(), origin.map(c.translation).xz());
+            // (where it is not read yet, clear of the highest there may be)
+            let place = origin.map(c.translation).xz();
+            let under = water.height(&swell, dem.as_deref(), place) + if water.read(place) { 0.0 } else { 1.3 };
             let skimmed = if air.at_sea && air.above < 20.0 { air.sea + 0.42 } else { f32::MIN };
             (under + 0.3).max(skimmed)
         } };
@@ -2706,10 +2713,20 @@ fn chase_camera(
         cue.goal.filter(|_| controls.goal).map(|g| (g, 1.0))
     };
     *cued += (wanted.map_or(0.0, |w| w.1) - *cued) * (1.0 - (-2.5 * dt).exp());
+    // (the lens: closing over the whole of a reveal, opening again in a second or so)
+    let close = journey && cue.close > 0.0 && cue.reveal.is_some_and(|(_, share)| share > 0.99);
+    if close {
+        closing.1 = cue.close;
+    }
+    closing.0 += (if close { 1.0 } else { 0.0 } - closing.0) * (1.0 - (-if close { 0.42 } else { 1.8 } * dt).exp());
+    const LENS: f32 = 62.0;
+    let lens = LENS + (closing.1 - LENS) * closing.0 * closing.0.min(1.0);
+    let lens = if closing.1 > 0.0 && closing.0 > 0.004 { lens } else { LENS };
+    let back = (LENS * 0.5).to_radians().tan() / (lens * 0.5).to_radians().tan();
     if let Some((point, _)) = wanted.or(cue.goal.map(|g| (g, 0.0)).filter(|_| *cued > 0.01)) {
         let towards = (point - b.translation).normalize_or(forward);
         let flat = towards.with_y(0.0).normalize_or(forward);
-        let lifted = b.translation - flat * (6.0 * k_cam) + Vec3::Y * (2.6 * k_cam);
+        let lifted = b.translation - flat * (6.0 * back * k_cam) + Vec3::Y * (2.6 * k_cam / back.sqrt());
         c.translation = c.translation.lerp(lifted, *cued * k);
         target = target.lerp(b.translation + towards * 200.0, *cued);
     }
@@ -2718,8 +2735,9 @@ fn chase_camera(
     if let Projection::Perspective(p) = projection.as_mut() {
         // (the journey's: 62 degrees in a level glide, opening to 90 at top speed)
         let wide = ((bird.speed - 20.0) / 40.0).clamp(0.0, 1.0);
-        let wanted = if journey { 62.0 + 28.0 * fast * fast.sqrt() * if view.settings.calm_camera { 0.5 } else { 1.0 } } else { 50.0 + 18.0 * wide };
-        p.fov += (wanted.to_radians() - p.fov) * (1.0 - (-3.0 * dt).exp());
+        let wanted = if journey { LENS + 28.0 * fast * fast.sqrt() * if view.settings.calm_camera { 0.5 } else { 1.0 } } else { 50.0 + 18.0 * wide };
+        let wanted = wanted + (lens - wanted) * (closing.0 * 3.0).min(1.0);
+        p.fov += (wanted.to_radians() - p.fov) * (1.0 - (-if closing.0 > 0.01 { 8.0 } else { 3.0 } * dt).exp());
     }
 }
 

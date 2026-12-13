@@ -179,6 +179,9 @@ pub struct Sky {
     /// 0 to 1: the storm's gloom, on top of the hour's own light.
     pub dark: f32,
     pub rain: f32,
+    /// The share of the sun's light that gets through the murk (0: a grey day, no shadows and no
+    /// road of light on the sea).
+    pub sun: f32,
     /// The tower of cloud over Tahiti.
     pub tower: bool,
     /// A floor of cloud seen from above it, if any: the altitude of its crests over the high
@@ -196,7 +199,7 @@ pub struct Sky {
 
 impl Sky {
     fn fair() -> Self {
-        Self { visibility: 110_000.0, fog: Vec3::new(0.62, 0.74, 0.86), cover: 1.0, cloud_base: 1300.0, dark: 0.0, rain: 0.0, tower: false, floor: None, cut: None, wall: None, row: None, foam: None }
+        Self { visibility: 110_000.0, fog: Vec3::new(0.62, 0.74, 0.86), cover: 1.0, cloud_base: 1300.0, dark: 0.0, rain: 0.0, sun: 1.0, tower: false, floor: None, cut: None, wall: None, row: None, foam: None }
     }
 }
 
@@ -230,9 +233,15 @@ pub struct Journey {
     pub sky: Sky,
     sky_now: Sky,
     reveal: Option<(Vec3, f32)>,
+    /// The lens it closes to, degrees (0: none).
+    close: f32,
+    /// Nothing is seen (1) but black, and all is heard: between the prologue's flashes.
+    black: f32,
     lightning: f32,
     /// How many times the lightning has struck.
     strikes: u32,
+    /// Where it strikes (map) and the way towards its light, if the story has a place for it.
+    strike: Option<(Vec3, Vec3)>,
     /// The colour of the murk as drawn (the rain is seen against it).
     veil: Vec3,
     places: Option<Places>,
@@ -301,8 +310,11 @@ impl Default for Journey {
             sky: Sky::fair(),
             sky_now: Sky::fair(),
             reveal: None,
+            close: 0.0,
+            black: 0.0,
             lightning: 0.0,
             strikes: 0,
+            strike: None,
             veil: Vec3::ZERO,
             places: None,
             speed: env_or("JOURNEY_SPEED", 1.0_f32).max(0.1),
@@ -792,7 +804,7 @@ impl Plugin for JourneyPlugin {
             )
             .add_systems(
                 Update,
-                (auto_steer, life::verbs, life::creatures, life::rigs, life::limbs, story, life::spawner, life::wings, life::glints, cues)
+                (auto_steer, life::verbs, life::creatures, life::rigs, life::limbs, story, life::spawner, life::wings, cues)
                     .chain()
                     .after(super::fly)
                     .before(super::chase_camera)
@@ -1196,6 +1208,7 @@ fn cues(
         }
     }
     cue.reveal = None;
+    cue.close = j.close;
     if let Some((point, left)) = j.reveal {
         let share = (left.min(1.5) / 1.5).min(1.0);
         cue.reveal = Some((origin.render(point), share));
@@ -1233,6 +1246,8 @@ struct Ctx<'a> {
 enum Place {
     Air(Vec3, Vec3),
     Perch(u32),
+    /// Thrown about by the storm: where, how she is turned, and how far her wings are shut.
+    Tumbled(Vec3, Quat, f32),
 }
 
 impl Ctx<'_> {
@@ -1309,6 +1324,7 @@ impl Ctx<'_> {
         }
     }
     fn reveal(&mut self, at: Vec3, seconds: f32) {
+        self.j.close = 0.0;
         self.j.reveal = Some((at, seconds));
         // (the strings rise with every reveal)
         if seconds > 5.0 {
@@ -1316,6 +1332,11 @@ impl Ctx<'_> {
         }
     }
     /// The theme is heard: 1 its opening phrase, 2 complete, 3 in full.
+    /// The same, the lens closing in on it to `degrees`: something far, and large.
+    fn reveal_close(&mut self, at: Vec3, seconds: f32, degrees: f32) {
+        self.reveal(at, seconds);
+        self.j.close = degrees;
+    }
     fn theme(&mut self, form: u32) {
         self.j.theme = self.j.theme.floor() + 1.0 + 0.1 * form as f32;
     }
@@ -1410,6 +1431,10 @@ fn story(
             c.j.reveal = None;
             c.j.credits = -1.0;
             c.cue.fixed = None;
+            c.cue.snap = false;
+            c.cue.fov = 0.0;
+            c.j.black = 0.0;
+            c.j.strike = None;
             if (1..=6).contains(&chapter) {
                 save(chapter);
             }
@@ -1541,6 +1566,12 @@ fn story(
             t.look_to(heading.normalize_or(Vec3::NEG_Z), Vec3::Y);
             *bird = Bird::new(22.0, 0.0);
         }
+        Some(Place::Tumbled(at, turned, shut)) => {
+            *bird = Bird::new(14.0, 0.0);
+            bird.fold = shut;
+            t.translation = origin.render(at);
+            t.rotation = turned;
+        }
         Some(Place::Perch(id)) => {
             *bird = Bird::new(0.0, 0.0);
             bird.hold = Some(id);
@@ -1579,13 +1610,13 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.j.clock_to = 4.6;
             c.j.sky = Sky { visibility: 700.0, fog: Vec3::new(0.16, 0.19, 0.24), cover: 0.3, dark: 1.0, rain: 1.0, ..Sky::fair() };
             c.j.env = AirEnv { rain: 1.0, gusts: 5.0, ..airs::toward(Vec2::X, 14.0) };
-            c.life.canoe.place(p.sea_start + east * 2400.0, east);
+            c.life.canoe.place(p.sea_start + east * 1800.0, east);
             c.life.canoe.shown = false;
             c.place = Some(Place::Air(Ctx::sea(p.sea_start, 30.0), Vec3::X));
         }
         1 => {
             c.j.clock_to = 7.5;
-            c.j.sky = Sky { visibility: 9000.0, fog: Vec3::new(0.5, 0.54, 0.58), cover: 0.35, ..Sky::fair() };
+            c.j.sky = Sky { visibility: 9000.0, fog: Vec3::new(0.5, 0.54, 0.58), cover: 0.35, sun: 0.035, ..Sky::fair() };
             c.j.env = airs::toward(Vec2::X, 9.0);
             if !c.life.canoe.shown || c.life.canoe.at.distance(p.sea_start) > 20_000.0 {
                 c.life.canoe.place(p.sea_start + east * 2400.0, east);
@@ -1600,9 +1631,18 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.j.clock_to = 8.3;
             c.j.sky = Sky { cover: 0.62, cloud_base: 900.0, tower: true, ..Sky::fair() };
             c.j.env = airs::toward(p.maiao_beach.xz() - p.pile, 9.5);
-            c.life.canoe.place(p.pile + Vec2::new(-7000.0, 600.0), east);
+            // (two minutes' flying: from seven kilometres off it was five, over nothing but sea)
+            c.life.canoe.place(p.pile + Vec2::new(-3300.0, 420.0), east);
             c.life.canoe.mode = CanoeMode::Hold;
             c.life.pile_at = Ctx::sea(p.pile, 0.0);
+            // The pile: terns, boobies and noddies over a boil of fish
+            c.life.spawn.push(Spawn::new(Kind::Boil, c.life.pile_at).many(1, 42.0));
+            // (drawn twice life size: a bird a metre across is a speck at the distance
+            // the pile has to be read from)
+            c.life.spawn.push(Spawn { scale: 2.0, ..Spawn::new(Kind::Pile(0), c.life.pile_at + Vec3::Y * 30.0).many(120, 60.0) });
+            c.life.spawn.push(Spawn { scale: 1.6, ..Spawn::new(Kind::Pile(1), c.life.pile_at + Vec3::Y * 30.0).many(60, 60.0) });
+            c.life.spawn.push(Spawn { scale: 2.0, ..Spawn::new(Kind::Pile(2), c.life.pile_at + Vec3::Y * 20.0).many(80, 60.0) });
+            c.life.spawn.push(Spawn::new(Kind::Frigate, c.life.pile_at + Vec3::Y * 190.0));
             c.life.spawn.push(p.snags[0].prop());
             c.place = Some(Place::Perch(life::PERCH_MAST));
         }
@@ -1689,17 +1729,67 @@ fn prologue(c: &mut Ctx) {
     let p = c.p;
     match c.j.beat {
         0 => {
+            // Black, the wind and the rain and nothing else. Then lightning shows her, tumbling over
+            // black water: three times, each flash closer (design section 7). She is the storm's for
+            // now, and the camera stands where each flash will find her
             c.air.stamina = c.air.stamina.min(35.0);
             c.go(Ctx::sea(p.sea_start + Vec2::X * 2400.0, 12.0), 100.0);
-            // Three flashes, each nearer
-            for (k, at) in [4.0f32, 9.0, 13.5].into_iter().enumerate() {
-                if c.j.t >= at && c.j.acc[0] < k as f32 + 0.5 {
-                    c.j.acc[0] = k as f32 + 1.0;
-                    c.j.lightning = 1.0;
-                    c.j.strikes += 1;
+            let t = c.j.t;
+            let blown = |t: f32| {
+                let sway = Vec3::new(14.0 * t + 2.5 * (1.3 * t).sin(), 11.0 + 3.0 * (0.9 * t + 0.6).sin() + 1.2 * (2.3 * t).sin(), 7.0 * (0.45 * t).sin());
+                Vec3::new(p.sea_start.x, 0.0, p.sea_start.y) + sway
+            };
+            let turned = |t: f32| {
+                Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2 + 0.8 * (0.7 * t).sin())
+                    * Quat::from_rotation_x(0.55 * (1.7 * t + 0.4).sin())
+                    * Quat::from_rotation_z(1.9 * t + 0.7 * (2.9 * t).sin())
+            };
+            c.place = Some(Place::Tumbled(blown(t), turned(t), 0.22 + 0.2 * (3.7 * t).sin()));
+            // (when; how far off the eye stands, and how high over her, to have her against the black of
+            // the water; which way; its lens)
+            const FLASHES: [(f32, f32, f32, f32, f32); 3] = [(4.0, 12.0, 2.2, 2.6, 42.0), (9.0, 4.6, 3.0, 0.6, 44.0), (13.6, 1.15, 1.2, 3.9, 50.0)];
+            // (where the bolt stands beside the way the eye looks, and where the light on her comes
+            // from: over the eye's shoulder, so that she is white and the water under her black)
+            const LIGHT: [(f32, f32, f32); 3] = [(-0.30, 2.5, 0.75), (0.35, -2.4, 0.9), (-0.5, 2.3, 0.7)];
+            // (each is three strokes in three quarters of a second)
+            const STROKES: [(f32, f32); 3] = [(0.0, 1.0), (0.24, 0.8), (0.46, 0.95)];
+            let hold = env_or("JOURNEY_FLASH_HOLD", 0usize);
+            let near = FLASHES.iter().position(|f| t < f.0 + 1.6).unwrap_or(2);
+            let (at, off, high, way, lens) = FLASHES[near];
+            let found = blown(at + 0.3);
+            let eye = Vec3::new(found.x + way.cos() * off, found.y + high, found.z + way.sin() * off);
+            c.cue.fixed = Some((eye + c.drawn, found.lerp(blown(t), 0.8) + c.drawn));
+            c.cue.snap = true;
+            c.cue.fov = lens;
+            let looking = (found - eye).with_y(0.0).normalize_or(Vec3::X);
+            let (bolt, side, steep) = LIGHT[near];
+            c.j.strike = Some((
+                eye.with_y(0.0) + Quat::from_rotation_y(bolt) * looking * 470.0,
+                (Quat::from_rotation_y(side) * looking + Vec3::Y * steep).normalize(),
+            ));
+            for (n, (after, strength)) in FLASHES.iter().flat_map(|f| STROKES.map(|s| (f.0 + s.0, s.1))).enumerate() {
+                if t >= after && c.j.acc[0] < n as f32 + 0.5 {
+                    c.j.acc[0] = n as f32 + 1.0;
+                    c.j.lightning = strength;
+                    if n % 3 == 0 {
+                        c.j.strikes += 1;
+                    }
                 }
             }
-            if c.j.t > 18.0 {
+            let since = t - at;
+            c.j.black = if since < 0.0 { 1.0 } else { super::smoothstep(0.75, 1.3, since) };
+            // (`JOURNEY_FLASH_HOLD=1..3`: a flash's moment held, to look at)
+            if hold > 0 {
+                c.j.t = FLASHES[hold.min(3) - 1].0 + 0.12;
+                c.j.lightning = 0.9;
+                c.j.black = 0.0;
+            }
+            if t > 17.5 {
+                c.cue.fixed = None;
+                c.cue.snap = false;
+                c.cue.fov = 0.0;
+                c.j.strike = None;
+                c.place = Some(Place::Air(blown(t).with_y(16.0), Vec3::X));
                 c.next();
             }
         }
@@ -1708,7 +1798,9 @@ fn prologue(c: &mut Ctx) {
             if c.first() {
                 c.j.clock = 6.2;
                 c.j.clock_to = 7.0;
-                c.j.sky = Sky { visibility: 8000.0, fog: Vec3::new(0.45, 0.48, 0.52), cover: 0.3, ..Sky::fair() };
+                c.j.sky = Sky { visibility: 8000.0, fog: Vec3::new(0.45, 0.48, 0.52), cover: 0.3, sun: 0.0, ..Sky::fair() };
+                // (the storm gone while all was black)
+                c.j.sky_now = c.j.sky;
                 c.j.env = airs::toward(Vec2::X, 9.0);
                 c.life.canoe.shown = true;
                 let from = c.life.canoe.at;
@@ -1716,6 +1808,8 @@ fn prologue(c: &mut Ctx) {
                 c.life.canoe.mode = CanoeMode::Hold;
                 c.air.stamina = 14.0;
             }
+            // (the grey comes up out of the black)
+            c.j.black = 1.0 - super::smoothstep(0.4, 5.0, c.j.t);
             let mast = c.canoe_mast();
             c.go(mast, 70.0).act = true;
             if c.j.t > 6.0 {
@@ -1926,7 +2020,7 @@ fn empty_sea(c: &mut Ctx) {
             // Ask the wind: the spray thickens and streaks away down the swell. A line of foam
             // leads the same way, to the end of which the haze lifts (design section 7)
             if c.first() {
-                c.j.sky = Sky { visibility: 30_000.0, fog: Vec3::new(0.55, 0.62, 0.7), cover: 0.7, ..Sky::fair() };
+                c.j.sky = Sky { visibility: 30_000.0, fog: Vec3::new(0.55, 0.62, 0.7), cover: 0.7, sun: 0.6, ..Sky::fair() };
                 c.j.clock_to = 10.5;
                 let from = c.here.xz() + c.forward.xz().normalize_or(east.xz()) * 60.0;
                 c.j.sky.foam = Some((from, c.life.canoe.position().xz() + east.xz() * 5200.0));
@@ -1954,7 +2048,7 @@ fn empty_sea(c: &mut Ctx) {
             if c.j.t > 16.0 && c.j.acc[0] == 0.0 {
                 c.j.acc[0] = 1.0;
                 let tower = c.p.tahiti_top + Vec3::Y * 3500.0;
-                c.reveal(tower, 9.0);
+                c.reveal_close(tower, 12.0, 25.0);
                 c.theme(1);
                 c.j.signs[2] = true;
             }
@@ -2001,14 +2095,6 @@ fn bird_pile(c: &mut Ctx) {
                 let at = c.life.canoe.position() + Vec3::new(900.0, 45.0, 60.0);
                 c.life.spawn.push(Spawn::new(Kind::Passing, at).going(Vec3::new(-17.0, 0.0, -1.0)));
                 c.life.canoe.mode = CanoeMode::Follow;
-                // The pile: terns, boobies and noddies over a boil of fish
-                c.life.spawn.push(Spawn::new(Kind::Boil, pile).many(1, 70.0));
-                // (drawn twice life size: a bird a metre across is a speck at the distance
-                // the pile has to be read from)
-                c.life.spawn.push(Spawn { scale: 2.0, ..Spawn::new(Kind::Pile(0), pile + Vec3::Y * 30.0).many(120, 60.0) });
-                c.life.spawn.push(Spawn { scale: 1.6, ..Spawn::new(Kind::Pile(1), pile + Vec3::Y * 30.0).many(60, 60.0) });
-                c.life.spawn.push(Spawn { scale: 2.0, ..Spawn::new(Kind::Pile(2), pile + Vec3::Y * 20.0).many(80, 60.0) });
-                c.life.spawn.push(Spawn::new(Kind::Frigate, pile + Vec3::Y * 190.0));
             }
             c.go(pile + Vec3::Y * 60.0, 400.0);
             if c.over(pile.xz(), 2500.0) {
@@ -2193,7 +2279,7 @@ fn green_island(c: &mut Ctx) {
                 c.j.acc[0] += c.dt;
                 if c.j.acc[1] == 0.0 {
                     c.j.acc[1] = 1.0;
-                    c.reveal(c.p.tahiti_top + Vec3::Y * 800.0, 9.0);
+                    c.reveal_close(c.p.tahiti_top + Vec3::Y * 800.0, 10.0, 42.0);
                 }
             }
             if c.j.acc[0] > 10.0 {
@@ -3082,7 +3168,7 @@ fn weather(
     (mut meshes, mut materials, mut weathers): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>, ResMut<Assets<WeatherMaterial>>),
     mut skies: Query<(&Weather, &mut Transform, &mut Visibility, &MeshMaterial3d<WeatherMaterial>), (Without<Camera3d>, Without<DirectionalLight>)>,
     mut bolts: Query<(&mut Transform, &mut Visibility), (With<Bolt>, Without<Camera3d>, Without<DirectionalLight>, Without<Weather>)>,
-    (mut lit_for, mut made, mut shown, mut struck, mut base_ev, mut ground): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>, Local<Option<f32>>, Local<Option<(Handle<Image>, Vec4)>>),
+    (mut lit_for, mut made, mut shown, mut struck, mut base_ev, mut ground, mut day_light): (Local<Option<Vec3>>, Local<bool>, Local<[f32; 3]>, Local<(Vec3, u32)>, Local<Option<f32>>, Local<Option<(Handle<Image>, Vec4)>>, Local<Option<Color>>),
     (island, mut images, mut hidden_under, mut fill, mut seeing): (
         Option<Res<tahiti::Island>>,
         ResMut<Assets<Image>>,
@@ -3107,6 +3193,7 @@ fn weather(
     now.cloud_base += (want.cloud_base - now.cloud_base) * k;
     now.dark += (want.dark - now.dark) * k;
     now.rain += (want.rain - now.rain) * k;
+    now.sun += (want.sun - now.sun) * k;
     now.tower = want.tower;
     now.floor = want.floor;
     now.cut = want.cut;
@@ -3129,17 +3216,25 @@ fn weather(
     let (towards, light) = sun_at(j.clock);
     for (mut t, mut sun) in &mut lights {
         if flash > 0.01 {
-            // (lightning: for a blink the whole sea is lit from above)
-            *t = Transform::default().looking_to(-Vec3::new(0.3, 0.9, 0.2).normalize(), Vec3::Y);
-            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * 0.5 * flash;
+            // (lightning: a hard cold light from the side where the bolt stands. From overhead and at
+            // half the sun's strength, as it was, a flash was a moment of day)
+            let from = j.strike.map_or((struck.0 + Vec3::Y * 900.0 - eye.translation).normalize_or(Vec3::Y), |s| s.1);
+            *t = Transform::default().looking_to(-from, Vec3::Y);
+            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * 0.28 * flash;
+            // (colder than the sun, whose own colour comes back with the dark)
+            day_light.get_or_insert(sun.color);
+            sun.color = Color::srgb(0.66, 0.80, 1.0);
         } else {
+            if let Some(colour) = day_light.take() {
+                sun.color = colour;
+            }
             // (by night the light is the sky's own, from overhead: a sun under the horizon
             // laid a red road on the sea)
             let from = if light > 0.0 { towards.with_y(towards.y.max(0.012)).normalize() } else { Vec3::new(0.25, 0.9, -0.3).normalize() };
             *t = Transform::default().looking_to(-from, Vec3::Y);
             // (never quite none: a night at sea has the sky's own glow, enough to tell the
             // bird from the water)
-            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * (light * (1.0 - 0.88 * sky.dark)).max(0.006);
+            sun.illuminance = light_consts::lux::RAW_SUNLIGHT * (light * (1.0 - 0.88 * sky.dark) * sky.sun).max(0.006);
         }
     }
     // The bakes and the sky's light follow it, a few degrees at a time
@@ -3149,7 +3244,7 @@ fn weather(
     if light > 0.0 {
         bake.wanted = Some(towards.with_y(towards.y.max(0.03)).normalize());
     }
-    let moved = lit_for.is_none_or(|l| l.dot(towards) < 0.994) || flash > 0.5;
+    let moved = lit_for.is_none_or(|l| l.dot(towards) < 0.994);
     if moved {
         *lit_for = Some(towards);
         refresh.0 = true;
@@ -3231,46 +3326,86 @@ fn weather(
             });
             commands.spawn((what, Mesh3d(cube.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
         }
-        // A bolt of lightning: a jagged ribbon of light, shown for a blink where it strikes
-        let mut positions = Vec::new();
+        // A bolt of lightning, shown for a blink where it strikes: the stroke, and the branches that
+        // did not reach the sea; each a thread of light with a soft glow about it
+        let mut positions: Vec<[f32; 3]> = Vec::new();
+        let mut colours: Vec<[f32; 4]> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
-        let mut walk = |from: Vec3, to: Vec3, width: f32, seed: u32| {
-            // (a leader's path: long sways with short kinks on them, never straight for long)
-            let n = 56;
-            let span = (to - from).length();
-            let mut last = from;
-            let mut drift = Vec3::ZERO;
-            for i in 1..=n {
-                let h = |q: u32| { let mut v = ((seed * 131 + i as u32) * 97 + q).wrapping_mul(0x9E37_79B9); v ^= v >> 15; v = v.wrapping_mul(0x2C1B_3C6D); (v >> 8) as f32 / (1u32 << 24) as f32 };
-                let f = i as f32 / n as f32;
-                drift = drift * 0.82 + Vec3::new(h(1) - 0.5, 0.0, h(2) - 0.5) * span * 0.035;
-                let kink = Vec3::new(h(3) - 0.5, 0.0, h(4) - 0.5) * span * 0.012;
-                // (the sway dies away at both ends, which are where they are)
-                let next = if i == n { to } else { from.lerp(to, f) + (drift + kink) * (f * (1.0 - f) * 4.0).min(1.0) };
-                let w = width * (1.0 - 0.45 * f);
-                let base = positions.len() as u32;
-                positions.extend([[last.x - w, last.y, last.z], [last.x + w, last.y, last.z], [next.x - w, next.y, next.z], [next.x + w, next.y, next.z], [last.x, last.y, last.z - w], [last.x, last.y, last.z + w], [next.x, next.y, next.z - w], [next.x, next.y, next.z + w]]);
-                indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 4, base + 5, base + 6, base + 5, base + 7, base + 6]);
-                last = next;
+        let mut seed = 77u32;
+        let mut chance = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        // (the way it takes: halved over and over, each half's middle pushed aside by a share of its
+        // length, so that it is as crooked in the small as in the large)
+        let mut path = |from: Vec3, to: Vec3, levels: u32| {
+            let mut way = vec![from, to];
+            for level in 0..levels {
+                let push = if level < 2 { 0.11 } else { 0.17 };
+                way = way
+                    .windows(2)
+                    .flat_map(|w| {
+                        let span = w[0].distance(w[1]) * push * 2.0;
+                        [w[0], (w[0] + w[1]) * 0.5 + Vec3::new(chance() - 0.5, (chance() - 0.5) * 0.4, chance() - 0.5) * span]
+                    })
+                    .chain([to])
+                    .collect();
+            }
+            way
+        };
+        let mut draw = |way: &[Vec3], width: f32, light: f32, dies: bool| {
+            let n = way.len() - 1;
+            for (i, w) in way.windows(2).enumerate() {
+                let fade = |k: usize| if dies { light * (1.0 - k as f32 / n as f32).powf(0.8) } else { light };
+                let (f0, f1) = (fade(i), fade(i + 1));
+                // (two ribbons crossed, so that there is one to see from any side; the thread and its glow)
+                for (across, (wide, strength)) in [Vec3::X, Vec3::Z].into_iter().flat_map(|a| [(width, 1.0), (width * 16.0, 0.045)].map(|g| (a, g))) {
+                    let base = positions.len() as u32;
+                    // (the thread is full to its edges; the glow dies away from it)
+                    const ACROSS: [(f32, f32); 7] = [(-1.0, 0.0), (-0.55, 0.10), (-0.22, 0.42), (0.0, 1.0), (0.22, 0.42), (0.55, 0.10), (1.0, 0.0)];
+                    for (p, f) in [(w[0], f0), (w[1], f1)] {
+                        for (side, a) in ACROSS {
+                            positions.push((p + across * (side * wide)).to_array());
+                            let a = if strength == 1.0 { 1.0 } else { a };
+                            colours.push([1.0, 1.0, 1.0, a * strength * f]);
+                        }
+                    }
+                    for s in 0..6 {
+                        indices.extend([base + s, base + s + 1, base + s + 7, base + s + 1, base + s + 8, base + s + 7]);
+                    }
+                }
             }
         };
-        // (in a unit box: a kilometre or three tall when shown; the stroke and its forks)
-        walk(Vec3::new(0.09, 1.0, 0.02), Vec3::ZERO, 0.0022, 1);
-        walk(Vec3::new(0.06, 0.66, 0.015), Vec3::new(0.22, 0.34, 0.09), 0.0012, 2);
-        walk(Vec3::new(0.03, 0.4, 0.01), Vec3::new(-0.13, 0.17, -0.06), 0.0011, 3);
-        walk(Vec3::new(0.14, 0.5, 0.05), Vec3::new(0.3, 0.41, 0.02), 0.0009, 4);
+        // (in a unit box: a kilometre or three tall when shown)
+        let stroke = path(Vec3::new(0.07, 1.0, 0.03), Vec3::ZERO, 7);
+        draw(&stroke, 0.00055, 1.0, false);
+        for k in 0..11usize {
+            let from = stroke[14 + k * 9];
+            let turn = k as f32 * 2.4 + 0.7;
+            let long = [0.30, 0.16, 0.24, 0.11, 0.27, 0.13, 0.20, 0.10, 0.15, 0.08, 0.10][k] * from.y.max(0.3);
+            let to = from + Vec3::new(turn.cos() * 0.62, -0.78, turn.sin() * 0.62) * long;
+            let branch = path(from, to.with_y(to.y.max(0.02)), 5);
+            draw(&branch, 0.00042, 0.6, true);
+            if k % 2 == 0 {
+                let from = branch[14];
+                let twig = path(from, from + Vec3::new((turn + 1.1).cos() * 0.7, -0.6, (turn + 1.1).sin() * 0.7) * long * 0.45, 4);
+                draw(&twig, 0.0003, 0.35, true);
+            }
+        }
         let count = positions.len();
         let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; count]);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
         mesh.insert_indices(bevy::mesh::Indices::U32(indices));
         commands.spawn((
             Bolt,
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: Color::WHITE,
-                emissive: LinearRgba::rgb(60.0, 70.0, 110.0),
+                // (far brighter than white: an unlit material shows its colour alone, and the bolt was
+                // a grey line)
+                base_color: Color::linear_rgb(14.0, 17.0, 26.0),
                 unlit: true,
                 cull_mode: None,
                 double_sided: true,
@@ -3303,8 +3438,16 @@ fn weather(
     // A sunlit sea of cloud lights what stands above it from below, as snow does: the summits'
     // shaded sides, which see nothing else, were black
     let bright = if under.is_some() { 11_000.0 * towards.y.max(0.0).sqrt() * (1.0 - 0.8 * sky.dark) } else { 0.0 };
-    if (fill.brightness - bright).abs() > 20.0 {
-        fill.color = Color::srgb(1.0, 0.97, 0.95);
+    // And murk that takes the sun's light gives its own, the same from every side: the grey of it is
+    // what a grey day's sea mirrors and what lights a white bird (with the sun's light gone the sky's,
+    // which is made from it, went too, and she was black over black water under a bright sky)
+    let murk = (1.0 - sky.sun * (1.0 - 0.88 * sky.dark)).clamp(0.0, 1.0);
+    let seen = exposure.as_ref().map_or(1e-4, |e| e.exposure()).max(1e-9);
+    let glow = colour.max_element().max(1e-4);
+    let grey = murk * 0.85 * glow / seen;
+    let (bright, tint) = if grey > bright { (grey, colour / glow) } else { (bright, Vec3::new(1.0, 0.93, 0.89)) };
+    if (fill.brightness - bright).abs() > 5.0 {
+        fill.color = Color::linear_rgb(tint.x, tint.y, tint.z);
         fill.brightness += (bright - fill.brightness) * (1.0 - (-1.5 * dt).exp());
     }
     // The physical air's haze over the land stops growing past a distance: on the clear days
@@ -3368,7 +3511,8 @@ fn weather(
                 *visible = Visibility::Inherited;
                 m.kind.y = 1.0;
                 m.place = Vec4::new(scale_height, sky.rain, 0.0, 0.0);
-                m.extent = Vec4::new(sky.dark, 0.0, 0.0, 0.0);
+                let bolt = origin.map(struck.0);
+                m.extent = Vec4::new(sky.dark, bolt.x, bolt.z, 1500.0);
                 t.translation = eye.translation;
                 t.scale = Vec3::splat(20_000.0);
             }
@@ -3432,6 +3576,9 @@ fn weather(
         let turn = (now_s * 7.31).sin() * 0.5;
         let ahead = (Quat::from_rotation_y(turn) * *eye.forward()).with_y(0.0).normalize_or(Vec3::X);
         struck.0 = (eye.translation + ahead * (sky.visibility * 0.8).clamp(300.0, 6000.0)).with_y(origin.render(Vec3::ZERO).y);
+    }
+    if let Some((at, _)) = j.strike {
+        struck.0 = origin.render(at);
     }
     for (mut t, mut visible) in &mut bolts {
         // (it flickers: two return strokes in the quarter second it lasts)
@@ -4173,7 +4320,7 @@ impl Material for RainMaterial {
 }
 
 /// How many drops fall at the rain's heaviest.
-const RAIN_DROPS: usize = 11000;
+const RAIN_DROPS: usize = 18000;
 
 /// The rain: its drops' mesh made once, then its weather kept current; splashes where it
 /// meets the sea near the eye; and its sound and the thunder's.
@@ -4218,9 +4365,10 @@ fn rain(
         let (mut positions, mut sizes, mut parts, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for n in 0..RAIN_DROPS as u32 {
             let place = [rand(), rand(), rand()];
-            // (2 to 5 mm across, drawn a little over life size; the big ones fall faster)
-            let size = 0.006 + 0.008 * rand().powi(2);
-            let fall = 6.0 + 4.0 * (size - 0.0035) / 0.0055 + rand();
+            // (2 to 6 mm across, the drops of a tropical downpour and a little over; the big ones fall faster)
+            let large = rand().powi(2);
+            let size = 0.0012 + 0.0016 * large;
+            let fall = 6.5 + 3.5 * large + rand();
             for part in [[0.0, 0.0], [0.3, 0.0], [0.3, 0.25], [0.3, 0.5], [0.3, 0.75], [1.0, 0.0]] {
                 positions.push(place);
                 sizes.push([size * 100.0, fall / 12.0]);
@@ -4264,7 +4412,7 @@ fn rain(
             // (not much lighter: a thin bright line gets a dark rim from the sharpening that
             // follows)
             let glow = (j.veil + Vec3::new(0.6, 0.7, 1.0) * flash * 0.45) * 2.2 + Vec3::splat(0.03);
-            m.glow = glow.extend(0.5);
+            m.glow = glow.extend(0.8);
         }
     }
     // Where it meets the sea near the eye: small crowns of spray, the nearer the eye the more
@@ -4366,7 +4514,7 @@ fn interface(
         return;
     }
     for mut colour in &mut fades {
-        colour.0 = Color::srgba(0.0, 0.0, 0.0, j.fade.clamp(0.0, 1.0));
+        colour.0 = Color::srgba(0.0, 0.0, 0.0, j.fade.max(j.black).clamp(0.0, 1.0));
     }
     // (in and out over `fade` seconds)
     let ease = |left: f32, whole: f32, fade: f32| (left.min(whole - left) / fade).clamp(0.0, 1.0);

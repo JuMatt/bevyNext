@@ -793,8 +793,42 @@ fn haze_veil(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
     let towards_sun = lights.directional_lights[0].direction_to_light;
     let glow = pow(saturate(dot(ray, towards_sun)), 8.0) * (1.0 - extent.x) * smoothstep(0.35, 0.0, towards_sun.y);
     var colour = haze.rgb * (1.0 + 0.8 * glow) + vec3<f32>(1.0, 0.75, 0.5) * glow * 0.12;
-    colour += vec3<f32>(0.6, 0.7, 1.0) * kind.z * (0.5 + 0.8 * saturate(ray.y + 0.3));
+    if kind.z > 0.001 {
+        colour += flash_between(eye, ray, distance) / max(hidden, 0.04);
+    }
     return vec4<f32>(colour, hidden * kind.y);
+}
+
+/// Lightning in the rain: what the air between here and `distance` sends on of the light of a bolt that
+/// stands at `extent.yz`, `extent.w` tall, and the torn cloud it goes up into, lit from under.
+/// (The whole sky at once, as it was, is daylight, not a flash)
+fn flash_between(eye: vec3<f32>, ray: vec3<f32>, distance: f32) -> vec3<f32> {
+    let flat = max(length(ray.xz), 1e-3);
+    let way = ray.xz / flat;
+    let to = extent.yz - eye.xz;
+    // A line of light, its strength going with one over the distance from it: summed along the ray
+    let near = dot(to, way);
+    let off = max(abs(to.x * way.y - to.y * way.x), 5.0);
+    let reach = min(distance, haze.w * 1.6) * flat;
+    let along = (asinh_((reach - near) / off) + asinh_(near / off)) / flat;
+    var light = max(along, 0.0) * exp(-1.1 * max(near, 0.0) / haze.w) * 0.052 * vec3<f32>(0.60, 0.70, 1.0);
+    // The cloud's torn underside
+    let ceiling = 230.0;
+    if ray.y > 0.03 && eye.y < ceiling {
+        let t = (ceiling - eye.y) / ray.y;
+        if t < distance {
+            let p = eye + ray * t;
+            let lumps = textureSampleLevel(detail_texture, detail_sampler, vec3<f32>(p.x, 0.0, p.z) / 1500.0, 0.0).r * 0.65
+                + textureSampleLevel(detail_texture, detail_sampler, vec3<f32>(p.x, 300.0, p.z) / 460.0, 0.0).r * 0.35;
+            let away = length(p.xz - extent.yz) / 230.0;
+            light += vec3<f32>(0.55, 0.62, 0.95) * (0.10 + smoothstep(0.34, 0.72, lumps)) * 0.75 / (1.0 + 0.35 * away * away) * exp(-0.75 * t / haze.w);
+        }
+    }
+    return light * kind.z;
+}
+
+fn asinh_(x: f32) -> f32 {
+    return sign(x) * log(abs(x) + sqrt(x * x + 1.0));
 }
 
 @fragment

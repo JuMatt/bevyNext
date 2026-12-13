@@ -361,14 +361,6 @@ pub struct Wings {
     pub tuck: f32,
 }
 
-/// A flash of silver or a dark back in a boil: a child that swells and goes.
-#[derive(Component)]
-pub struct Glint {
-    phase: f32,
-    rate: f32,
-    size: Vec3,
-}
-
 /// The canoe's sails as cloth (design sections 5 and 14: "two cloth sails"): the model's sail
 /// with its cloth moved in the vertex shader (`trade_wind_sail.wesl`) by the wind and the gusts,
 /// filling and slackening, waves running back through it, flogging when it is slack. Quantity
@@ -526,9 +518,6 @@ fn fire_meshes() -> (Mesh, Mesh) {
 
 #[derive(Resource)]
 pub struct LifeAssets {
-    quad: Handle<Mesh>,
-    silver: Handle<StandardMaterial>,
-    dark: Handle<StandardMaterial>,
     ray: Handle<Mesh>,
     ray_skin: Handle<StandardMaterial>,
     /// A camp fire: a flame's quad, the sparks' quads, the wood.
@@ -561,20 +550,6 @@ pub fn setup_life(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut 
         log: meshes.add(Cylinder::new(0.06, 0.9).mesh()),
         // (charred, the fire's own light on it, embers glowing faintly in its cracks)
         charred: materials.add(StandardMaterial { base_color: Color::srgb(0.025, 0.02, 0.016), perceptual_roughness: 0.95, reflectance: 0.2, emissive: LinearRgba::rgb(0.08, 0.015, 0.0), ..default() }),
-        quad: meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(0.5)).mesh()),
-        silver: materials.add(StandardMaterial {
-            base_color: Color::srgba(0.9, 0.95, 1.0, 0.85),
-            perceptual_roughness: 0.15,
-            metallic: 0.6,
-            emissive: LinearRgba::rgb(0.35, 0.4, 0.45),
-            alpha_mode: AlphaMode::Blend,
-            ..default()
-        }),
-        dark: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.02, 0.03, 0.045),
-            perceptual_roughness: 0.25,
-            ..default()
-        }),
         ray: meshes.add(ray),
         // (the sea is drawn opaque: what swims under it is drawn on it, dim and soft, as it
         // is seen through a metre of water)
@@ -1002,26 +977,8 @@ pub fn spawner(
                     let radius = s.spread.max(20.0);
                     creature.at = s.at;
                     creature.scale = radius;
-                    let root = commands.spawn((creature, Transform::IDENTITY, Visibility::Inherited)).id();
-                    // Silver flashes where the bait fish turn, the dark backs of what hunts them
-                    for g in 0..90u32 {
-                        let hh = |k: u32| hash(serial * 131 + g * 17 + k);
-                        let r = radius * hh(1).sqrt();
-                        let a = hh(2) * TAU;
-                        let back = g % 9 == 0;
-                        commands.spawn((
-                            ChildOf(root),
-                            Mesh3d(assets.quad.clone()),
-                            MeshMaterial3d(if back { assets.dark.clone() } else { assets.silver.clone() }),
-                            Transform::from_xyz(r * a.cos(), if back { 0.12 } else { 0.07 }, r * a.sin()).with_rotation(Quat::from_rotation_y(hh(3) * TAU)),
-                            Glint {
-                                phase: hh(4) * TAU,
-                                rate: if back { 0.5 + hh(5) * 0.5 } else { 1.5 + hh(5) * 3.0 },
-                                size: if back { Vec3::new(0.5, 1.0, 1.6 + hh(6)) } else { Vec3::new(0.5 + hh(6) * 1.2, 1.0, 0.3 + hh(7) * 0.7) },
-                            },
-                            bevy::light::NotShadowCaster,
-                        ));
-                    }
+                    // (its fish: `boil.rs`)
+                    commands.spawn((creature, Transform::IDENTITY, Visibility::Inherited));
                 }
                 Kind::Splash if s.tag == BREATH => {
                     // A whale's breath: a bushy column of mist, gone on the wind in a few seconds
@@ -1071,15 +1028,6 @@ pub fn spawner(
                 }
             }
         }
-    }
-}
-
-/// The flashes of a boil.
-pub fn glints(time: Res<Time>, mut glints: Query<(&Glint, &mut Transform)>) {
-    let now = time.elapsed_secs();
-    for (g, mut t) in &mut glints {
-        let k = (now * g.rate + g.phase).sin().max(0.0).powi(3);
-        t.scale = g.size * k.max(0.001);
     }
 }
 
@@ -1532,12 +1480,27 @@ pub fn creatures(
                         c.state = 1;
                         c.timer = 1.3;
                     }
+                    if c.state == 2 {
+                        // (under the water, after the fish; then up through the surface, and a beat or
+                        // two to get clear of it)
+                        wanted = c.at.with_y(-0.6);
+                        if c.timer < 0.0 {
+                            c.state = 0;
+                            c.timer = 7.0 + 9.0 * hash(c.index as u32 + (now as u32));
+                            c.at.y = 0.4;
+                            c.vel = Vec3::new(0.0, 3.0, 0.0);
+                            *visible = Visibility::Inherited;
+                            life.spawn.push(Spawn { scale: 0.35, ..Spawn::new(Kind::Splash, c.at.with_y(0.0)) });
+                        }
+                    }
                     if c.state == 1 {
                         wanted.y = 0.3;
                         tuck = 1.0;
                         if c.at.y < 1.2 || c.timer < 0.0 {
-                            c.state = 0;
-                            c.timer = 7.0 + 9.0 * hash(c.index as u32 + (now as u32));
+                            c.state = 2;
+                            c.timer = 1.0 + 0.9 * hash(c.index as u32 * 3 + (now as u32));
+                            c.vel = Vec3::ZERO;
+                            *visible = Visibility::Hidden;
                             life.spawn.push(Spawn { scale: 0.8, ..Spawn::new(Kind::Splash, c.at.with_y(0.0)) });
                             life.hear(ShotKind::Splash, 0.16, c.at);
                         }
@@ -1554,6 +1517,9 @@ pub fn creatures(
                         + Vec3::Y * (2.5 + 38.0 * own(3).powi(2) + 1.2 * (now * 0.7 + c.phase).sin());
                     wanted = wanted.lerp(place, streaming);
                     tuck = 0.0;
+                    if c.state == 2 {
+                        *visible = Visibility::Inherited;
+                    }
                     c.state = 0;
                 }
                 let v_max = if c.state == 1 { 38.0 } else { 17.0 };

@@ -875,6 +875,17 @@ impl Plugin for GpuTimes {
     }
 }
 
+/// Keeps the window's last reference out of the render thread's hands. At the end the main thread
+/// waits for the render thread to finish its frame; if that thread then held the last of the window,
+/// letting go of it waited for the main thread (macOS closes windows there only), and the game stood
+/// still instead of ending, now and then. One reference is never given back; the window goes
+/// with the program.
+fn hold_window(windows: Query<&bevy::window::RawHandleWrapper, Added<bevy::window::RawHandleWrapper>>) {
+    for window in &windows {
+        std::mem::forget(window.clone());
+    }
+}
+
 fn main() {
     if let Ok(dir) = std::env::var("SCORE_DUMP") {
         sounds::dump_score(&dir);
@@ -1053,6 +1064,7 @@ fn main() {
                 .before(bevy::transform::TransformSystems::Propagate),
         )
         .add_systems(Startup, (setup, cpu_light_clustering, props::load_kit))
+        .add_systems(Update, hold_window)
         .add_systems(
             Update,
             gamepad_flight.after(bevy::camera_controller::free_camera::run_freecamera_controller),

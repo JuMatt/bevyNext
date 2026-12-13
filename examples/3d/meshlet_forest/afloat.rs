@@ -94,6 +94,11 @@ impl SeaLevel {
         (near.0.distance(p) < 4.0).then(|| now(Vec2::new(near.1, near.2)))
     }
 
+    /// Whether the sea is read at `p` (map coordinates), or only its swell is known there.
+    pub fn read(&self, p: Vec2) -> bool {
+        self.waves(p).is_some()
+    }
+
     /// The height of the sea's surface at `p` (map coordinates), metres over the still water: the
     /// waves, the swell and the reefs' breakers, as the water's shader draws them (`water_displace_surface`).
     pub fn height(&self, swell: &Swell, dem: Option<&tahiti::Dem>, p: Vec2) -> f32 {
@@ -159,10 +164,11 @@ pub fn send(
     let mut patches = Vec::new();
     if let Ok((bird, t)) = birds.single() {
         let way = t.forward().xz().normalize_or(Vec2::X);
-        // (where she will be when it comes back)
-        let at = origin.map(t.translation).xz() + way * (bird.speed * 0.08 + 3.0);
+        // (where she will be when it comes back, and the eye behind her: it trails by ten metres at
+        // her top speed, and was off the end of a patch laid before her, and then in a wave)
+        let at = origin.map(t.translation).xz() + way * (bird.speed * 0.08 - 3.5);
         if t.translation.y < 60.0 {
-            patches.push(Patch::about(at, way, (19, 15), 1.5));
+            patches.push(Patch::about(at, way, (21, 15), 1.5));
         }
     }
     if let Some(canoe) = life.as_ref().map(|l| &l.canoe).filter(|c| c.shown) {
@@ -244,8 +250,15 @@ impl Spray<'_, '_> {
     pub fn foam(&mut self, at: Vec3, radius: f32, share: f32) {
         // (each foams a texel of the finest of the foam's maps, 12.5 cm)
         let n = (radius * radius * 200.0 * share).clamp(1.0, 1600.0) as usize;
+        let turn = self.random() * std::f32::consts::TAU;
         for _ in 0..n {
-            let (a, r) = (self.random() * std::f32::consts::TAU, self.random().sqrt() * radius);
+            // (thinning to its rim, and the rim not a circle: as dense to its edge as in its middle it
+            // lay on the sea like a piece cut out of paper)
+            let (a, s) = (self.random() * std::f32::consts::TAU, self.random().sqrt() * 1.45);
+            if self.random() < (s / 1.45).powi(3) {
+                continue;
+            }
+            let r = s * radius * (1.0 + 0.22 * (a * 3.0 + turn).sin() + 0.14 * (a * 7.0 - turn * 2.0).sin());
             self.drop(Vec3::new(at.x + r * a.cos(), -12.0, at.z + r * a.sin()), Vec3::NEG_Y, 0.13, 1.0);
         }
     }

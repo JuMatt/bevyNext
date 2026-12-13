@@ -30,7 +30,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let seed = vertex.position;
-    let size = vertex.uv.x * 0.01;
+    let width = vertex.uv.x * 0.01;
     let fall = vertex.uv.y * 12.0;
     let along_share = vertex.uv_b.x;
     let turn = vertex.uv_b.y * 6.2831853;
@@ -56,7 +56,11 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let along = normalize(across);
     // (short: a drop with a tail, not a line; the long streaks of the first rain read as
     // scratches on the picture, worst in a flash of lightning)
-    let length = clamp(length(across) * params.z, 0.04, 0.2);
+    let length = clamp(length(across) * params.z, 0.05, 0.22);
+    // As thin as a drop is, and where that is less than a pixel a pixel wide and as much fainter
+    // (drawn three times life size, to be seen at all, they were shards)
+    let pixel = distance(head, eye) / (0.5 * view.viewport.w * view.clip_from_view[1][1]);
+    let size = max(width, 0.55 * pixel);
     let side = normalize(cross(along, vec3<f32>(1.0, 0.0, 0.0)));
     let up = cross(along, side);
     let ring = f32(along_share > 0.1 && along_share < 0.9);
@@ -70,7 +74,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.world_position = vec4<f32>(world, 1.0);
     out.position = position_world_to_clip(world);
     out.world_normal = mix(along * (1.0 - 2.0 * along_share), out_way, ring);
-    out.uv = vec2<f32>(along_share, pick);
+    out.uv = vec2<f32>(along_share, width / size);
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_in.instance_index;
     return out;
@@ -87,6 +91,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // (none in the eye itself; far ones fainter: there the air's own grey has them)
     let near = smoothstep(0.5, 2.2, distance);
     let far = 1.0 - 0.5 * smoothstep(6.0, 14.0, distance);
-    let alpha = glow.a * body * tail * near * far;
+    let alpha = glow.a * body * tail * near * far * in.uv.y;
     return vec4<f32>(glow.rgb * (0.7 + 0.5 * facing), alpha);
 }
