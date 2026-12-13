@@ -45,6 +45,17 @@ import bevy_pbr::prepass::utils::prepass_depth;
 /// its surface, over [`TOWER_WIDTH`], negative inside.
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var tower_texture: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var tower_sampler: sampler;
+/// A square of the sea of cloud that repeats, grown as a solid shape (`docs/trade_wind/grow_cloudsea.py`):
+/// how far its surface is, 1 for half a kilometre, negative inside.
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var sea_texture: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(13) var sea_sampler: sampler;
+/// The cumulus' own noise (`trade_wind_cumulus.wesl`). r: heads on heads, g: the same finer, b: smooth swirls.
+@group(constants::MATERIAL_BIND_GROUP) @binding(14) var puff_texture: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(15) var puff_sampler: sampler;
+/// What the story has cut into the sea of cloud. 0 to 3: the middle of a canyon from its head to its
+/// mouth, two points (x, z) to a vector. 4: its half width, how deep it is cut at its head and at its
+/// mouth, whether there is one. 5: where the cloud ends (a point of the edge, and the way out).
+@group(constants::MATERIAL_BIND_GROUP) @binding(16) var<uniform> carve: array<vec4<f32>, 6>;
 
 /// The land's height under a map point, metres (0 at sea).
 fn ground_at(xz: vec2<f32>) -> f32 {
@@ -492,307 +503,259 @@ fn squall(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32
 
 // ---------------------------------------------------------------- the sea of cloud
 
-/// A billow: rounded on top, creased between (0 to 1).
-fn billow(p: vec2<f32>) -> f32 {
-    let n = noise2(p);
-    return 1.0 - abs(2.0 * n - 1.0);
-}
+/// The square's side and height in metres, its texel, and the height in it where the banks' crests are
+/// (a tower stands half a kilometre over them, the valleys lie as far under).
+const SEA_SIDE: f32 = 18000.0;
+const SEA_TALL: f32 = 1620.0;
+const SEA_TEXEL: f32 = 45.0;
+const SEA_CREST: f32 = 1050.0;
+const SEA_OVER: f32 = 620.0;
 
-/// Heaps: the rounded tops of cumulus packed side by side, as a sea of cloud is made (0 to 1):
-/// a dome in each cell of a jittered grid (`p` in cells), its own size and height, the highest
-/// of its neighbours' and its own; between them, creases. `tall`: how far a few of them stand
-/// above the rest (0 all alike, 1 one in four or so twice the others).
-fn heaps(p: vec2<f32>, tall: f32) -> f32 {
-    // (the four cells nearest: the domes are kept within reach of them, centred in their
-    // cell's middle half and no wider than three quarters of a cell)
-    let base = floor(p - 0.5);
-    var best = 0.0;
-    for (var j = 0; j <= 1; j++) {
-        for (var i = 0; i <= 1; i++) {
-            let c = base + vec2<f32>(f32(i), f32(j));
-            let n = hash4(c);
-            let centre = c + 0.25 + 0.5 * n.xy;
-            let size = 0.5 + 0.28 * n.z;
-            let d = length(p - centre) / size;
-            let r = n.w;
-            let height = mix(0.6 + 0.4 * r, 0.45 + 0.55 * r * r * r * 1.8, tall);
-            // (rounded over, its sides sloping into the next: not a hemisphere's wall)
-            let dome = pow(max(1.0 - d * d, 0.0), 0.8) * height;
-            best = max(best, dome);
-        }
-    }
-    return best;
-}
-
-/// The highest the sea of cloud's crests stand at `xz`: piled against the high island by the
-/// trade wind (`place.x` over its middle, `place.zw`), lower out to sea by `extent.x` (half of
-/// that `extent.y` metres out), so the far islands' teeth stand out of it.
+/// The altitude of the sea of cloud's crests at `xz`: piled against the high island by the trade wind
+/// (`place.x` over its middle, `place.zw`), lower out to sea by `extent.x` (half of that `extent.y`
+/// metres out), so the far islands' teeth stand out of it.
 fn floor_top(xz: vec2<f32>) -> f32 {
     let d = length(xz - place.zw) / extent.y;
     return place.x - extent.x * (1.0 - exp(-d * d * 0.69));
 }
 
-/// The top of the cloud at `xz`, as an altitude: long low swells of it, heaped with cumulus
-/// tops of a kilometre or so (a few standing well above the rest) and, here and there, of a
-/// few hundred metres. (`fine`: with those; the march's coarse form leaves them out.)
-fn cloud_top(xz: vec2<f32>, fine: bool) -> f32 {
-    let q = xz + vec2<f32>(globals.time * 2.0, globals.time * 0.7);
-    let rot = mat2x2<f32>(0.8, -0.6, 0.6, 0.8);
-    // (the heaps' cells warped a little, so they do not line up)
-    let warp = vec2<f32>(noise2(q / 2100.0), noise2(q / 2100.0 + 9.0)) * 900.0;
-    // (where the big heaps crowd and where the floor lies flat between them)
-    let crowd = smoothstep(0.25, 0.75, noise2(q / 5200.0 + 3.0));
-    var h = 0.3 * noise2(q / 7400.0) + 0.5 * heaps(rot * (q + warp) / 1250.0, 1.0) * mix(0.45, 1.0, crowd);
-    if fine {
-        // (the smaller heaps stand on the big ones' shoulders, not in every hollow)
-        h += 0.13 * heaps((q - warp) / 420.0 + vec2<f32>(5.0, 2.0), 0.8) * smoothstep(0.15, 0.5, h);
-    } else {
-        h += 0.08;
-    }
-    return floor_top(xz) - place.y * (1.0 - h);
+/// Metres to the grown square's surface at `y` metres up in it.
+fn sea_tile(q: vec2<f32>, y: f32) -> f32 {
+    let j = clamp(y, SEA_TEXEL * 0.5, SEA_TALL - SEA_TEXEL * 0.5);
+    let at = vec3<f32>(q.x / SEA_SIDE, j / SEA_TALL, q.y / SEA_SIDE);
+    return textureSampleLevel(sea_texture, sea_sampler, at, 0.0).r * 500.0 + y - j;
 }
 
-/// The small heaps on the big ones, as height in metres: puffs of a hundred metres and of
-/// thirty, rounded, packed (drawn in the shading only).
-fn cauliflower(q: vec2<f32>) -> f32 {
-    let rot = mat2x2<f32>(0.8, -0.6, 0.6, 0.8);
-    // (lumpy in patches, smoother between: a sea of cloud is not one texture)
-    let patchy = 0.35 + 0.65 * smoothstep(0.2, 0.8, noise2(q / 900.0 + vec2<f32>(4.0, 8.0)));
-    return patchy * (12.0 * heaps(rot * q / 140.0 + vec2<f32>(2.7, 9.1), 0.9) + 5.0 * heaps(q / 50.0 + vec2<f32>(6.3, 1.9), 0.6));
+/// Smooth noise over the plan, 0 to 1, some three features to a turn of the noise's cube.
+fn slow_noise(q: vec2<f32>) -> f32 {
+    return textureSampleLevel(puff_texture, puff_sampler, vec3<f32>(q.x, 0.37, q.y), 2.0).b;
 }
 
-/// How dense the sea of cloud is at `p`, `below` metres under its top there: a soft skin a few
-/// tens of metres thick, eaten into by small round puffs, so its edges are fluffy and the
-/// light goes a little way into it.
-fn sea_skin(p: vec3<f32>, below: f32, close: bool) -> f32 {
-    let w = p + vec3<f32>(globals.time * 2.0, globals.time * 0.6, globals.time * 0.7);
-    var puff = noise3(w / 34.0);
-    if close {
-        puff = puff * 0.62 + noise3(w / 12.0 + vec3<f32>(4.1, 2.3, 7.7)) * 0.38;
-    }
-    return saturate((below - 26.0 * (1.0 - puff) + 4.0) / 22.0);
+/// How much of the second square there is about `p` (see [`sea_body`]).
+fn sea_mix(p: vec3<f32>) -> f32 {
+    return smoothstep(0.44, 0.56, slow_noise((p.xz + vec2<f32>(2.0, 0.7) * globals.time) / 21000.0));
 }
 
-/// The light on the sea of cloud's top at `p`, seen along `ray`: `normal` the heaps' form
-/// there, `fine` with the cauliflower on it too, `crease` 0 in the creases between its puffs
-/// to 1 on their tops.
-fn cloud_sea_light(p: vec3<f32>, normal: vec3<f32>, fine: vec3<f32>, crease: f32, ray: vec3<f32>, h0: f32) -> vec3<f32> {
-    let towards_sun = lights.directional_lights[0].direction_to_light;
-    // (its light white, a little warm: the low sun's orange taken mostly out of it, as the eye
-    // takes it out of anything so white)
-    let sun_raw = sunlight_at(p, towards_sun);
-    let sun_grey = dot(sun_raw, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let sunlight = mix(vec3<f32>(sun_grey) * vec3<f32>(1.05, 1.0, 0.92), sun_raw, 0.45);
-    // Long soft shadows in the folds: the crests between here and the sun, along the light
-    // (a sun 20 degrees up throws a 150 m heap's shadow 400 m)
-    let flat_sun = normalize(vec3<f32>(towards_sun.x, max(towards_sun.y, 0.05), towards_sun.z));
-    var shadow = 1.0;
-    for (var k = 1; k <= 4; k++) {
-        let along = 55.0 * f32(k * k);
-        let ahead = p + flat_sun * along;
-        let over = cloud_top(ahead.xz, k == 1) - ahead.y;
-        shadow = min(shadow, saturate(1.0 - over / (45.0 + along * 0.4)));
+/// Metres outside the sea of cloud's smooth body at `p`, negative inside. `mixed`: [`sea_mix`] near there.
+fn sea_body(p: vec3<f32>, mixed: f32) -> f32 {
+    let q = p.xz + vec2<f32>(2.0, 0.7) * globals.time;
+    let top = floor_top(p.xz);
+    // (far out, where it lies low, it is flatter too)
+    let tall = mix(0.72, 1.0, saturate((top - place.x) / extent.x + 1.0));
+    var y = (p.y - top) / tall + SEA_CREST;
+    var slack = tall;
+    if carve[4].w > 0.0 {
+        // A canyon: the same cloud let down, its heads on the canyon's walls
+        var near = 1e12;
+        var along = 0.0;
+        for (var k = 0; k < 7; k++) {
+            let both = carve[k / 2];
+            let a = select(both.xy, both.zw, (k & 1) == 1);
+            let b = select(both.zw, carve[(k + 1) / 2].xy, (k & 1) == 1);
+            let ab = b - a;
+            let s = saturate(dot(p.xz - a, ab) / dot(ab, ab));
+            let off = p.xz - a - ab * s;
+            let far = dot(off, off);
+            if far < near {
+                near = far;
+                along = (f32(k) + s) / 7.0;
+            }
+        }
+        let width = carve[4].x;
+        if near < width * width * 4.0 {
+            let r = sqrt(near) / width + (slow_noise(q / 2400.0) - 0.5) * 0.7;
+            let cut = 1.0 - smoothstep(0.5, 1.4, r);
+            y += cut * mix(carve[4].y, carve[4].z, along);
+            slack *= mix(1.0, 0.5, 4.0 * cut * (1.0 - cut));
+        }
+        // And where it ends: a cliff of cloud, its heads tumbling down it
+        let out = dot(p.xz - carve[5].xy, carve[5].zw) + (slow_noise(q / 8000.0 + 0.4) - 0.5) * 2400.0 + (slow_noise(q / 2100.0) - 0.5) * 600.0;
+        if out > -900.0 {
+            let past = smoothstep(-900.0, 900.0, out);
+            y += 2600.0 * past * past;
+            slack *= mix(1.0, 0.3, saturate(past * 4.0));
+        }
     }
-    // (a cloud's shadow on cloud is soft and never deep: the light goes through its edges)
-    shadow = mix(0.25, 1.0, shadow * shadow * (3.0 - 2.0 * shadow));
-    // A cloud's terminator is soft: light goes into it and comes out round the side
-    // (the small puffs take a little of the sun and most of the sky: lit from above they
-    // read as the bumps they are, where a low sun alone made dimples of them)
-    let ndl = dot(normalize(mix(normal, fine, 0.75)), towards_sun);
-    let diffuse = pow(saturate((ndl + 0.3) / 1.3), 1.6) * mix(0.72, 1.0, crease);
-    // (light that went in on the lit side and comes out of the shaded one, warm-white; the
-    // more cloud below, the more)
-    let depth = saturate((floor_top(p.xz) - h0) / place.y);
-    let through = sunlight * vec3<f32>(1.0, 0.97, 0.94) * 0.15 * (1.0 - 0.5 * depth);
-    // The sky's blue from above, less in the hollows
-    let sky_light = sunlight * vec3<f32>(0.34, 0.47, 0.86) * (0.14 + 0.3 * saturate(fine.y) * fine.y) * mix(0.75, 1.0, crease) * (1.0 - 0.4 * depth);
-    var colour = sunlight * 1.0 * diffuse * shadow + through + sky_light;
-    // Silver at the rims toward the sun
-    let rim = pow(1.0 - saturate(dot(fine, -ray)), 3.0);
-    colour += sunlight * pow(saturate(dot(ray, towards_sun) * 0.5 + 0.5), 4.0) * rim * 0.5 * shadow;
-    return colour;
+    // Two squares, the second larger and turned, each where the other is let down: none is seen twice
+    var d = 1e6;
+    if mixed < 0.97 {
+        d = sea_tile(q, y) + 230.0 * mixed;
+    }
+    if mixed > 0.03 {
+        let r = vec2<f32>(q.x * 0.6 + q.y * 0.8, q.y * 0.6 - q.x * 0.8) / 1.22 + 4100.0;
+        d = min(d, sea_tile(r, (y - SEA_CREST) / 1.22 + SEA_CREST) * 1.22 + 230.0 * (1.0 - mixed));
+    }
+    // (its base, eight hundred metres under its crests)
+    return max(d * slack, top - 800.0 - p.y);
 }
 
-/// Mist torn off the cloud where it laps round a summit: rags drawn up the slope and
-/// streaming off downwind, in front of the rock along `ray`, which meets it at `t_scene`.
-fn sea_wisps(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
-    let g = eye + ray * t_scene;
-    let floor_here = cloud_top(g.xz, false);
-    let over = g.y - floor_here;
-    if over < -40.0 || over > 240.0 || t_scene > 20000.0 {
-        return vec4<f32>(0.0);
+/// The same with the heads that are smaller than its texels. x: metres outside; y: how far out the
+/// heads stand here, 0 in a crease to 1.
+fn sea_carved(p: vec3<f32>, d: f32, lod: f32, fine: bool) -> vec2<f32> {
+    let still = p + vec3<f32>(2.2 * globals.time, -0.9 * globals.time, 0.8 * globals.time);
+    let heads = textureSampleLevel(puff_texture, puff_sampler, still / 620.0, lod).r;
+    var e = d + (0.47 - heads) * 104.0;
+    if fine && lod < 2.6 && e < 30.0 && e > -60.0 {
+        let small = textureSampleLevel(puff_texture, puff_sampler, still / 250.0 + vec3<f32>(0.3, 0.0, 0.7), lod + 1.2).g;
+        let torn = textureSampleLevel(puff_texture, puff_sampler, still / 900.0, max(lod - 0.5, 0.0)).b;
+        e += (0.5 - small) * 38.0 + max(torn - 0.5, 0.0) * 34.0;
     }
-    let towards_sun = lights.directional_lights[0].direction_to_light;
-    let sun_raw = sunlight_at(g, towards_sun);
-    let sun = mix(vec3<f32>(dot(sun_raw, vec3<f32>(0.2126, 0.7152, 0.0722))), sun_raw, 0.45);
-    let veil = sun * 0.95 + sun * vec3<f32>(0.34, 0.47, 0.86) * 0.35;
-    let wind = vec2<f32>(0.8, 0.6);
-    // (the last 160 m of the ray before the rock, in five steps; the floor under them taken
-    // as level)
-    let span = min(160.0, t_scene);
-    let dt = span / 5.0;
-    var transmittance = 1.0;
-    for (var i = 0; i < 5; i++) {
-        let p = eye + ray * (t_scene - span + dt * (f32(i) + 0.5));
-        let up = p.y - floor_here;
-        let along = dot(p.xz, wind);
-        let across = dot(p.xz, vec2<f32>(-wind.y, wind.x));
-        let w = vec3<f32>(along / 320.0 - globals.time * 0.03, across / 45.0, p.y / 40.0);
-        let rag = noise3(w) * 0.6 + noise3(w * vec3<f32>(3.0, 2.2, 2.2) + vec3<f32>(3.1, 1.7, 5.3)) * 0.4;
-        let density = exp(-max(up, 0.0) / 35.0) * smoothstep(0.55, 0.85, rag);
-        transmittance *= exp(-density * 0.01 * dt);
-    }
-    return vec4<f32>(veil, (1.0 - transmittance) * smoothstep(0.0, 300.0, t_scene));
+    return vec2<f32>(e, heads);
 }
 
-fn cloud_sea(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32) -> vec4<f32> {
-    let top = max(place.x, floor_top(eye.xz)) + 10.0;
-    let towards_sun = lights.directional_lights[0].direction_to_light;
-    if eye.y <= cloud_top(eye.xz, false) - 0.1 * place.y {
-        return vec4<f32>(0.0);
-    }
-    var wisp = vec4<f32>(0.0);
-    if t_scene < 1e8 {
-        wisp = sea_wisps(eye, ray, t_scene);
-    }
-    // From above the highest crest: straight down to it first
+/// How far past the edge of the noise's reach a stride may not go.
+const SEA_REACH: f32 = 72.0;
+
+/// The sea of cloud: marched as the cumulus are, through clear air by the distance to it, then
+/// through its first tens of metres, lit by what of the sun and the sky gets to it there.
+fn cloud_sea(eye: vec3<f32>, ray: vec3<f32>, t_scene: f32, jitter: f32) -> vec4<f32> {
+    let far = 62000.0;
+    let top = max(place.x, floor_top(eye.xz)) + SEA_OVER;
     var t = 0.0;
     if eye.y > top {
-        if ray.y >= -1e-4 {
-            return vec4<f32>(wisp.rgb, wisp.a * kind.y);
+        if ray.y >= -1e-5 {
+            return vec4<f32>(0.0);
         }
-        t = (eye.y - top) / -ray.y;
+        t = (top - eye.y) / ray.y;
     }
-    var hit = false;
-    var t_before = t;
-    for (var i = 0; i < 56; i++) {
-        let p = eye + ray * t;
-        // (the march follows the coarse heaps only, raised by the skin's depth; the finer
-        // form is found in the skin below)
-        let above = p.y - (cloud_top(p.xz, false) + 12.0);
-        if above < 0.0 {
-            hit = true;
-            break;
-        }
-        if p.y > top && ray.y >= 0.0 {
-            break;
-        }
-        t_before = t;
-        // (as far as the cloud is below, less when the ray grazes it; never so far as to step
-        // over a crest; the search after closes in on the surface)
-        t += clamp(above * 0.8 / max(-ray.y, 0.12), 25.0 + t * 0.004, 90.0 + t * 0.08);
-        if t > 220000.0 {
-            // The far horizon: the sea of cloud itself, flat
-            hit = ray.y < 0.0;
-            break;
-        }
+    let t1 = min(t_scene, far);
+    if t >= t1 {
+        return vec4<f32>(0.0);
     }
-    if !hit {
-        // (past the last step and still going down: the floor at the horizon, in the haze)
-        if ray.y < 0.0 && t_scene > 1e8 {
-            let sun_far = sunlight_at(eye + ray * 150000.0, towards_sun);
-            return vec4<f32>(sun_far * vec3<f32>(0.62, 0.72, 0.9) * 1.05, kind.y);
-        }
-        return vec4<f32>(wisp.rgb, wisp.a * kind.y);
-    }
-    // (where the ray first meets the coarse form, closely)
-    var a = t_before;
-    var b = t;
-    for (var k = 0; k < 7; k++) {
-        let m = 0.5 * (a + b);
-        let pm = eye + ray * m;
-        if pm.y - (cloud_top(pm.xz, false) + 12.0) < 0.0 { b = m; } else { a = m; }
-    }
-    t = b;
-    if a > t_scene {
-        return vec4<f32>(wisp.rgb, wisp.a * kind.y);
-    }
-    // The light, once, where the ray comes to the cloud: the top's own shading (its form,
-    // its shadows), with a cauliflower of small heaps on it near the eye, in the shading alone
-    let near = t < 25000.0;
-    let close = t < 3000.0;
-    let p_hit = eye + ray * t;
-    let h = cloud_top(p_hit.xz, near);
-    let e = 8.0 + t * 0.008;
-    let hx = cloud_top(p_hit.xz + vec2<f32>(e, 0.0), near);
-    let hz = cloud_top(p_hit.xz + vec2<f32>(0.0, e), near);
-    let qc = p_hit.xz + vec2<f32>(globals.time * 2.0, globals.time * 0.7);
-    var c0 = 0.0;
-    var cx = 0.0;
-    var cz = 0.0;
-    if t < 7000.0 {
-        let curd = 1.0 - smoothstep(1500.0, 7000.0, t);
-        c0 = cauliflower(qc) * curd;
-        cx = cauliflower(qc + vec2<f32>(e, 0.0)) * curd;
-        cz = cauliflower(qc + vec2<f32>(0.0, e)) * curd;
-    }
-    let normal = normalize(vec3<f32>(h - hx, e * 0.32, h - hz));
-    let fine = normalize(vec3<f32>(h - hx + c0 - cx, e * 0.32, h - hz + c0 - cz));
-    // (0 in the creases between puffs, 1 on their tops; far off, where there are none, 1)
-    let far_off = smoothstep(1500.0, 7000.0, t);
-    let crease = mix(saturate(c0 / 9.0), 1.0, far_off);
-    let lit = cloud_sea_light(p_hit, normal, fine, crease, ray, h);
-    // Through the skin: from a little before the coarse form, in steps that grow with
-    // distance, until it is opaque or the ground is met. (The top is taken as the plane it
-    // makes where the ray comes to it: the skin is a few tens of metres of the ray but where
-    // it grazes)
-    let slope = vec2<f32>(hx - h, hz - h) / e;
-    let dt = clamp(t * 0.005, 5.0, 70.0) / max(sqrt(abs(ray.y)), 0.4);
-    var tt = max(a - dt, 0.0);
+    let towards_sun = lights.directional_lights[0].direction_to_light;
+    let cos_theta = dot(ray, towards_sun);
+    let pixels = 0.5 * view.viewport.w * view.clip_from_view[1][1];
     var transmittance = 1.0;
-    var colour = vec3<f32>(0.0);
-    for (var i = 0; i < 10; i++) {
-        if tt > t_scene {
+    var light = vec3<f32>(0.0);
+    var met = 0.0;
+    var weight = 0.0;
+    var outside = true;
+    var last = 0.0;
+    var lit = vec3<f32>(0.0);
+    var lit_at = -1e9;
+    // (whether the steps ran out with the ray still over the cloud)
+    var spent = true;
+    var mixed = 0.0;
+    var mixed_at = -1e9;
+    for (var i = 0; i < 72; i++) {
+        if t >= t1 {
+            spent = false;
             break;
         }
-        let p = eye + ray * tt;
-        let below = h + dot(slope, p.xz - p_hit.xz) - p.y;
-        if below > -30.0 {
-            var density = 1.0;
-            if near {
-                density = sea_skin(p, below, close);
-            } else {
-                density = saturate((below + 8.0) / 20.0);
-            }
-            if density > 0.001 {
-                // (deeper in, the light that reaches it is the cloud's own, dimmer and bluer)
-                let inner = exp(-max(below, 0.0) / 70.0);
-                let shade = mix(lit * vec3<f32>(0.62, 0.68, 0.8), lit, inner);
-                let through = exp(-density * 0.09 * dt);
-                colour += transmittance * shade * (1.0 - through);
-                transmittance *= through;
-                if transmittance < 0.02 {
+        let p = eye + ray * t;
+        if p.y > top && ray.y >= 0.0 {
+            spent = false;
+            break;
+        }
+        let pixel = t / pixels;
+        let least = max(8.0, t * 0.0085);
+        if t - mixed_at > 250.0 + t * 0.03 {
+            mixed_at = t;
+            mixed = sea_mix(p);
+        }
+        let d = sea_body(p, mixed);
+        if d > SEA_REACH + 30.0 {
+            t += max((d - SEA_REACH) * mix(0.88, 1.0, jitter), least);
+            outside = true;
+            last = 0.0;
+            continue;
+        }
+        let lod = max(log2(pixel / 3.2), 0.0);
+        let e = sea_carved(p, d, lod, true);
+        if e.x > 0.0 {
+            last = max(e.x * 0.75, least) * mix(0.78, 1.0, jitter);
+            t += last;
+            outside = true;
+            continue;
+        }
+        // (back to about where the surface is, after a long stride: see the cumulus)
+        if outside && last > 16.0 {
+            t -= min(-e.x, last * 0.92);
+            outside = false;
+            last = 0.0;
+            continue;
+        }
+        outside = false;
+        let dt = max(11.0, pixel * 2.2) * mix(0.8, 1.2, jitter);
+        // (thinning out before what stands in it: a summit comes up through it)
+        let density = saturate(-e.x / 38.0) * smoothstep(0.0, 1.0, (t_scene - t) / (90.0 + t * 0.012));
+        // Its light, worked out where the ray comes in, and again some way on
+        if t - lit_at > max(120.0, dt * 3.5) {
+            lit_at = t;
+            var tau = 0.0;
+            var reach = 0.0;
+            for (var j = 0; j < 5; j++) {
+                let span = array<f32, 5>(30.0, 55.0, 120.0, 300.0, 820.0)[j];
+                let at = p + towards_sun * (reach + span * mix(0.35, 0.65, jitter));
+                reach += span;
+                var v = sea_body(at, mixed);
+                if j < 2 && t < 9000.0 && v < SEA_REACH + 30.0 {
+                    v = sea_carved(at, v, lod + 0.6, false).x;
+                }
+                tau += saturate((8.0 - v) / 60.0) * span * 0.030;
+                if tau > 5.0 || v > 900.0 {
                     break;
                 }
             }
+            let sunlight = sunlight_at(p, towards_sun) * 1.35;
+            let luminance = dot(sunlight, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let low_sun = 1.0 - smoothstep(0.10, 0.42, towards_sun.y);
+            // (the sun's light a little warm on it, the sky's lilac and blue, the two close in value:
+            // nothing on a sea of cloud is grey)
+            let cloud_sun = mix(sunlight, vec3<f32>(luminance) * vec3<f32>(1.03, 0.985, 0.925), 0.55);
+            let above_air = dot(lights.directional_lights[0].color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * view.exposure / 3.14159 * 1.35;
+            let cloud_sky = mix(vec3<f32>(luminance) * vec3<f32>(0.60, 0.69, 1.03), above_air * 0.5 * saturate(towards_sun.y * 5.0 + 0.35) * vec3<f32>(0.62, 0.66, 1.04), low_sun);
+            let open = clamp(0.42 + sea_body(p + vec3<f32>(0.0, 260.0, 0.0), mixed) / 450.0, 0.08, 1.0) * mix(0.55, 1.12, smoothstep(0.25, 0.7, e.y));
+            let crease = mix(0.58, 1.08, smoothstep(0.2, 0.64, e.y));
+            let phase_0 = mix(0.92, henyey_greenstein(cos_theta, 0.7) * 12.566, 0.34);
+            let phase_1 = mix(1.0, henyey_greenstein(cos_theta, 0.35) * 12.566, 0.35);
+            // Straight from the sun; what has bounced about in it and comes out warm wherever it is
+            // thin (a crest before the sun glows, a wall of it lights up from behind); the sky. (With
+            // the sun behind the eye nothing is in shade, and it is the creases and the hollows, which
+            // light leaves by fewer ways, that give it its form)
+            let sun = phase_0 * exp(-tau) * mix(0.74, 1.04, smoothstep(0.2, 0.6, e.y)) + (0.34 * phase_1 * exp(-tau * 0.38) + 0.13 * exp(-tau * 0.11)) * crease;
+            lit = cloud_sun * sun * 0.235 + cloud_sky * open * 0.175;
         }
-        tt += dt;
+        // (and deep in it a bright, even white, from everywhere at once)
+        let through = exp(-density * 0.062 * dt);
+        let seen = transmittance * (1.0 - through);
+        light += seen * lit;
+        met += seen * t;
+        weight += seen;
+        transmittance *= through;
+        if transmittance < 0.02 {
+            transmittance = 0.0;
+            spent = false;
+            break;
+        }
+        t += dt;
     }
-    // (what the steps did not reach is the cloud's body, opaque, unless the ground is nearer)
-    if tt <= t_scene {
-        colour += transmittance * lit * vec3<f32>(0.7, 0.75, 0.86);
+    // (a ray that grazed it for so long meets it soon after: a hole there showed the sea, a dark dust
+    // along every far crest)
+    if (spent && ray.y < 0.02 && t_scene > 20000.0) || (t >= far && t_scene > far && ray.y < 0.0) {
+        if lit_at < 0.0 {
+            let sun = sunlight_at(eye + ray * t, towards_sun) * 1.35;
+            let grey = dot(sun, vec3<f32>(0.2126, 0.7152, 0.0722));
+            lit = mix(sun, vec3<f32>(grey), 0.55) * vec3<f32>(0.40, 0.41, 0.47);
+        }
+        light += transmittance * lit;
+        met += transmittance * t;
+        weight += transmittance;
         transmittance = 0.0;
-    } else {
-        // (and ground that is under the cloud's top is inside it: hidden but for a ragged
-        // margin where it comes out)
-        let g = eye + ray * t_scene;
-        let torn = noise2(g.xz / 45.0 + globals.time * 0.04) * 0.7 + noise2(g.xz / 13.0) * 0.3;
-        let inside = smoothstep(0.0, 25.0 + 70.0 * torn, h + dot(slope, g.xz - p_hit.xz) - g.y);
-        colour += transmittance * inside * lit * vec3<f32>(0.8, 0.84, 0.92);
-        transmittance *= 1.0 - inside;
     }
-    let alpha = 1.0 - transmittance;
+    var alpha = 1.0 - transmittance;
     if alpha < 0.004 {
-        return vec4<f32>(wisp.rgb, wisp.a * kind.y);
+        return vec4<f32>(0.0);
     }
-    colour /= alpha;
-    // Far off it goes into the air: paler, bluer, toward the horizon
-    let sun_raw = sunlight_at(eye + ray * t, towards_sun);
-    let seen = exp(-t / 90000.0);
-    colour = mix(sun_raw * vec3<f32>(0.62, 0.72, 0.9) * 1.05, colour, seen);
-    // (the mist in front of a rock that stands out of the cloud)
-    let out = mix(colour, wisp.rgb, wisp.a);
-    return vec4<f32>(out, (alpha + wisp.a * (1.0 - alpha)) * kind.y);
+    met /= max(weight, 1e-4);
+    var colour = light / max(alpha, 1e-4);
+    // The air between: each bank further off is paler, bluer and softer, into the sky's own edge
+    let sun_raw = sunlight_at(eye + ray * met, towards_sun) * 0.95;
+    let haze = 1.0 - exp(-met / 46000.0);
+    colour = mix(colour, mix(sun_raw, vec3<f32>(dot(sun_raw, vec3<f32>(0.2126, 0.7152, 0.0722))), 0.5) * vec3<f32>(0.60, 0.71, 0.90), haze);
+    // (the last of it, along the horizon, thins into the sky behind it: no line is drawn there)
+    alpha *= 1.0 - 0.92 * smoothstep(-0.028, 0.0, ray.y) * smoothstep(24000.0, 50000.0, met);
+    return vec4<f32>(colour, alpha * kind.y);
 }
 
 // ---------------------------------------------------------------- the haze
@@ -857,7 +820,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else if which == 1 {
         out = squall(eye, ray, t_scene, jitter);
     } else if which == 2 {
-        out = cloud_sea(eye, ray, t_scene);
+        out = cloud_sea(eye, ray, t_scene, jitter);
     } else {
         out = haze_veil(eye, ray, t_scene);
     }

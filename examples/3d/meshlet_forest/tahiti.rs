@@ -3682,7 +3682,7 @@ pub fn spawn(
     }
     let bounce = images.add(bounce_image);
     let bake = images.add(bake_image);
-    commands.insert_resource(TreeBake { bake: bake.clone(), bounce: bounce.clone(), grid: Vec4::new(-dem.half_extent().x, -dem.half_extent().y, dem.east, dem.south) });
+    commands.insert_resource(TreeBake { bake: bake.clone(), bounce: bounce.clone(), grid: Vec4::new(-dem.half_extent().x, -dem.half_extent().y, dem.east, dem.south), rock: mountain.clone() });
     let half = dem.half_extent();
     let material = materials.add(TerrainMaterial {
         base: StandardMaterial {
@@ -4252,6 +4252,9 @@ pub struct TreeBake {
     pub bake: Handle<Image>,
     pub bounce: Handle<Image>,
     pub grid: Vec4,
+    /// The mountain's own rock and moss (the terrain's layers: colour with height, normal), the grain
+    /// of rocks seen close to.
+    pub rock: [Handle<Image>; 2],
 }
 
 /// The crown of a tree model (a GLB whose leaf material's name contains "leaves" or "leaf"):
@@ -4440,7 +4443,7 @@ enum Drawn {
 /// its crests over the middle of the high island, and where that is (`journey::cloud_floor`). What
 /// stands under its hollows is not seen, and 150,000 clusters of forest were drawn there.
 #[derive(Resource, Default, PartialEq)]
-pub struct CloudFloor(pub Option<(f32, Vec2)>);
+pub struct CloudFloor(pub Option<(f32, Vec2, Option<crate::game::journey::Cut>)>);
 
 impl Drawn {
     fn despawn(&mut self, commands: &mut Commands) {
@@ -4841,11 +4844,12 @@ pub fn stream_trees(
             return false;
         }
         // (a tree stands up to 35 m above its foot)
-        let hollows = |(top, centre): (f32, Vec2)| {
+        let hidden = floor.0.is_some_and(|(top, centre, cut)| {
             let at = block_corner(*key) + BLOCK * 0.5;
-            crate::game::journey::cloud_floor(top, centre, at).0 - crate::game::journey::FLOOR_RELIEF
-        };
-        if floor.0.is_some_and(|floor| block.top + 35.0 < hollows(floor)) {
+            let hollows = crate::game::journey::cloud_floor(top, centre, at).0 - crate::game::journey::FLOOR_HOLLOWS;
+            block.top + 35.0 < hollows && !cut.is_some_and(|cut| cut.open_at(at))
+        });
+        if hidden {
             if !matches!(block.drawn, Drawn::Hidden) {
                 block.drawn.despawn(&mut commands);
                 block.drawn = Drawn::Hidden;

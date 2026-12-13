@@ -202,6 +202,24 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     return out;
 }
 
+fn rag_hash(p: vec3<f32>) -> f32 {
+    let q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let r = q + dot(q, q.yxz + 33.33);
+    return fract((r.x + r.y) * r.z);
+}
+
+/// Smooth noise, 0 to 1.
+fn rag_noise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(rag_hash(i), rag_hash(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
+    let b = mix(rag_hash(i + vec3<f32>(0.0, 1.0, 0.0)), rag_hash(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
+    let c = mix(rag_hash(i + vec3<f32>(0.0, 0.0, 1.0)), rag_hash(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
+    let d = mix(rag_hash(i + vec3<f32>(0.0, 1.0, 1.0)), rag_hash(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
+    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Soft all round: thick at its middle, nothing at its edges and ends
@@ -225,8 +243,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // (mist: a soft round puff, white in the day's light)
     if in.uv_b.y >= 0.6 && in.uv_b.y < 0.7 && more.w > 0.25 && more.w < 0.75 {
         // (a gaussian, so that many overlap into a veil and none has an edge)
-        let r = max(exp(-3.2 * dot(in.uv, in.uv)) - 0.04, 0.0);
-        return vec4<f32>(light.rgb, in.uv_b.x * r);
+        // (and torn: rags of it, drawn out upwards as they rise; whole, a puff against a dark wall was a
+        // white ball)
+        let q = in.world_position.xyz / vec3<f32>(9.0, 15.0, 9.0) - vec3<f32>(0.0, globals.time * 0.22, 0.0);
+        let torn = rag_noise(q) * 0.6 + rag_noise(q * 2.4 + 5.3) * 0.4;
+        let r = max(exp(-2.8 * dot(in.uv, in.uv)) - 0.07, 0.0) * smoothstep(0.34, 0.74, torn) * 1.5;
+        return vec4<f32>(light.rgb * vec3<f32>(0.80, 0.84, 0.90), in.uv_b.x * r);
     }
     return vec4<f32>(colour, in.uv_b.x * body * mix(0.4, 0.5, streak));
 }

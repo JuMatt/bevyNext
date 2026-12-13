@@ -660,8 +660,8 @@ pub fn stream_props(
                         flags: Vec4::new(0.0, *moss, 1.0, 0.0),
                         relief_near: crate::relief::map(0),
                         relief_far: crate::relief::map(1),
-                        tile_albedo: None,
-                        tile_normal: None,
+                        tile_albedo: (*moss > 0.0).then(|| tree_bake.rock[0].clone()),
+                        tile_normal: (*moss > 0.0).then(|| tree_bake.rock[1].clone()),
                         cloud_shades: crate::cumulus::SHADE_MAP,
                         canopy_shades: crate::canopy_shade::SHADE_MAP,
                         form_a: None,
@@ -687,8 +687,9 @@ pub fn stream_props(
                     .get_or_insert_with(|| {
                         let mut wet = tree_materials.get(&dry).cloned().unwrap();
                         wet.base.base_color = Color::srgb(0.30, 0.31, 0.33);
-                        wet.base.perceptual_roughness = 0.55;
+                        wet.base.perceptual_roughness = 0.6;
                         wet.base.reflectance = 0.5;
+                        wet.extension.flags.y = 2.0;
                         tree_materials.add(wet)
                     })
                     .clone()

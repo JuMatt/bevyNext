@@ -153,6 +153,20 @@ pub struct Objective {
     pub stay: bool,
 }
 
+/// What is cut into the sea of cloud (chapter 6, design section 12: "the dive off the summit, down a
+/// canyon in the cloud"; "a long ridge, dropping out of the cloud into clear air"). Map x, z.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Cut {
+    /// The canyon's middle, from its head to its mouth.
+    pub way: [Vec2; 8],
+    /// Half its width, and how deep it goes under the cloud's crests at its head and at its mouth.
+    pub width: f32,
+    pub depth: Vec2,
+    /// A point of the cloud's edge, and the way out of it.
+    pub edge: Vec2,
+    pub out: Vec2,
+}
+
 /// The sky of the moment: what the weather system brings the world to.
 #[derive(Clone, Copy)]
 pub struct Sky {
@@ -170,6 +184,8 @@ pub struct Sky {
     /// A floor of cloud seen from above it, if any: the altitude of its crests over the high
     /// island (lower out to sea, see [`cloud_floor`]).
     pub floor: Option<f32>,
+    /// A canyon through the sea of cloud and the edge it opens at, if the story has cut them.
+    pub cut: Option<Cut>,
     /// The squall's wall: a point on its foot and the way it moves (map x, z).
     pub wall: Option<(Vec2, Vec2)>,
     /// A row of small cumulus from one point to another (map x, z), drawn by the cloud layer.
@@ -180,7 +196,7 @@ pub struct Sky {
 
 impl Sky {
     fn fair() -> Self {
-        Self { visibility: 110_000.0, fog: Vec3::new(0.62, 0.74, 0.86), cover: 1.0, cloud_base: 1300.0, dark: 0.0, rain: 0.0, tower: false, floor: None, wall: None, row: None, foam: None }
+        Self { visibility: 110_000.0, fog: Vec3::new(0.62, 0.74, 0.86), cover: 1.0, cloud_base: 1300.0, dark: 0.0, rain: 0.0, tower: false, floor: None, cut: None, wall: None, row: None, foam: None }
     }
 }
 
@@ -592,7 +608,14 @@ fn heap(dem: &tahiti::Dem, at: Vec2, front: Vec2, wet: bool, rocks: &[(&'static 
         .iter()
         .map(|&(piece, size, forward, aside, sunk, yaw)| {
             let p = at + front * forward + right * aside;
-            let ground = dem.ground(p.x, p.y).max(-1.6);
+            // (the lowest ground under it: on a slope a rock let in by its middle hung out over the fall)
+            let ground = (0..8)
+                .map(|k| p + Vec2::from_angle(k as f32 * std::f32::consts::FRAC_PI_4) * size * 0.75)
+                .chain([p])
+                .map(|q| dem.ground(q.x, q.y))
+                .fold(f32::MAX, f32::min)
+                .lerp(dem.ground(p.x, p.y), 0.5)
+                .max(-1.6);
             crate::props::Placed { piece, wet, at: Transform::from_xyz(p.x, ground - sunk, p.y).with_rotation(Quat::from_rotation_y(turn + yaw)).with_scale(Vec3::splat(size)) }
         })
         .collect()
@@ -1490,7 +1513,9 @@ fn enter(c: &mut Ctx, chapter: usize) {
         }
         6 => {
             c.j.clock_to = 15.6;
-            c.j.sky = Sky { floor: Some(FLOOR_TOP), cover: 1.1, ..Sky::fair() };
+            // (the sea of cloud with a canyon down it from the summit towards the isthmus, where it ends)
+            let cut = Cut::down_to(c.dem, p.iti_ridge[0].xz());
+            c.j.sky = Sky { floor: Some(FLOOR_TOP), cut: Some(cut), cover: 1.1, visibility: 150_000.0, ..Sky::fair() };
             c.life.canoe.place(p.te_pari, Vec2::new(-1.0, 0.0));
             c.life.canoe.mode = CanoeMode::Hold;
             c.life.canoe.sails = Sails::Storm;
@@ -2398,7 +2423,24 @@ fn the_pass(c: &mut Ctx) {
                 let down = (p.iti_ridge[1].xz() - p.summit.xz()).normalize_or(Vec2::Y);
                 c.j.env = airs::toward(down * 0.75 + Vec2::Y * 0.5, 9.0);
             }
-            c.go(p.iti_ridge[0], 900.0);
+            // Down the canyon, its bends one after the other, and out of the cloud
+            let cut = Cut::down_to(c.dem, p.iti_ridge[0].xz());
+            let k = c.j.acc[1];
+            if k < 12.0 {
+                let along = (k + 1.0) / 12.0;
+                let (at, run, depth) = cut.middle(along);
+                let crest = cloud_floor(FLOOR_TOP, p.summit.xz(), at).0;
+                let rock = c.dem.ground(at.x, at.y) + 110.0;
+                c.go(Vec3::new(at.x, (crest - depth + 260.0).max(rock), at.y), 260.0);
+                if (c.here.xz() - at).dot(run) > -120.0 && c.over(at, 1500.0) || c.over(at, 280.0) || (c.here.xz() - cut.edge).dot(cut.out) > 0.0 {
+                    c.j.acc[1] += 1.0;
+                }
+            } else {
+                c.go(p.iti_ridge[0], 900.0);
+            }
+            // (a fast wind down it with her)
+            let inside = (c.here.xz() - cut.edge).dot(cut.out) < 0.0;
+            c.j.env.drift = if inside && k > 0.0 { 0.45 } else { 0.0 };
             if c.over(p.iti_ridge[0].xz(), 2500.0) {
                 c.next();
             }
@@ -2407,7 +2449,8 @@ fn the_pass(c: &mut Ctx) {
             // The long ridge to Tahiti Iti: kilometres without a wingbeat
             if c.first() {
                 c.j.dive = 0.0;
-                c.j.sky.floor = None;
+                c.j.env.drift = 0.0;
+                // (the cloud stays where it was, a wall of it over the island behind her)
                 c.j.sky.cover = 0.9;
             }
             c.go(p.iti_ridge[1], 700.0);
@@ -2418,6 +2461,9 @@ fn the_pass(c: &mut Ctx) {
         2 => {
             // Te Pari: the canoe under the cliffs, its sail torn. Circle the mast; the
             // navigator stands up
+            if c.first() {
+                c.j.sky.floor = None;
+            }
             let mast = c.canoe_mast();
             let o = c.go(mast + Vec3::Y * 10.0, 60.0);
             o.circle = true;
@@ -2712,10 +2758,52 @@ fn sun_at(clock: f32) -> (Vec3, f32) {
     (towards, light)
 }
 
+/// The canyon of chapter 6 (latitude, longitude): south off the summit, through a gap in its ridge and
+/// away south-east over the valleys behind, nowhere lower than the land under it.
+const CANYON: [(f64, f64); 8] = [
+    (-17.61553, -149.49199),
+    (-17.62728, -149.48873),
+    (-17.63653, -149.47991),
+    (-17.63990, -149.46744),
+    (-17.64252, -149.45464),
+    (-17.64761, -149.44262),
+    (-17.65319, -149.43083),
+    (-17.65883, -149.41908),
+];
+
+impl Cut {
+    /// Chapter 6's: the canyon, and the cloud's end where it opens, facing the isthmus.
+    fn down_to(dem: &tahiti::Dem, isthmus: Vec2) -> Self {
+        let way = CANYON.map(|(lat, lon)| dem.world_at(lat, lon));
+        let out = (isthmus - way[7]).normalize_or(Vec2::X);
+        Self { way, width: 430.0, depth: Vec2::new(380.0, 640.0), edge: way[7] - out * 250.0, out }
+    }
+
+    /// The middle of the canyon `along` it (0 its head, 1 its mouth): where, the way it runs there, and
+    /// how far its floor is under the cloud's crests. (As `sea_body` in `trade_wind_weather.wesl` has it)
+    pub fn middle(&self, along: f32) -> (Vec2, Vec2, f32) {
+        let at = along.clamp(0.0, 0.9999) * 7.0;
+        let k = at as usize;
+        let (a, b) = (self.way[k], self.way[k + 1]);
+        (a.lerp(b, at - k as f32), (b - a).normalize_or(self.out), self.depth.x + (self.depth.y - self.depth.x) * along)
+    }
+
+    /// Whether the cloud is open, or may be, over `p`: in the canyon, or near its edge and beyond.
+    pub fn open_at(&self, p: Vec2) -> bool {
+        let near = self.way.windows(2).any(|w| {
+            let ab = w[1] - w[0];
+            p.distance(w[0] + ab * ((p - w[0]).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)) < self.width * 4.0
+        });
+        near || (p - self.edge).dot(self.out) > -2600.0
+    }
+}
+
 /// The sea of cloud of chapters 5 and 6: its crests' altitude over the middle of the high island.
 const FLOOR_TOP: f32 = 1720.0;
 /// How far its heaps stand above its hollows, metres.
 pub const FLOOR_RELIEF: f32 = 300.0;
+/// How far under its crests the deepest of its valleys lie.
+pub const FLOOR_HOLLOWS: f32 = 720.0;
 /// How much lower its crests are far out to sea, and how far out half of that is reached.
 const FLOOR_DROP: f32 = 700.0;
 const FLOOR_RADIUS: f32 = 16_000.0;
@@ -2774,6 +2862,17 @@ pub struct WeatherMaterial {
     #[texture(10, dimension = "3d")]
     #[sampler(11)]
     tower: Handle<Image>,
+    /// The sea of cloud's shape (`crate::cumulus::sea_volume`) and the noise its heads are cut with.
+    #[texture(12, dimension = "3d")]
+    #[sampler(13)]
+    sea: Handle<Image>,
+    #[texture(14, dimension = "3d")]
+    #[sampler(15)]
+    puffs: Handle<Image>,
+    /// What the story cuts into it ([`Cut`]): a canyon's way, two points to a vector; its half width,
+    /// depths, 1; where the cloud ends and the way out.
+    #[uniform(16)]
+    carve: [Vec4; 6],
     /// Later in the blended pass the higher this is: the veil over the world, then the things
     /// that haze themselves.
     order: f32,
@@ -2881,6 +2980,7 @@ fn weather(
     now.rain += (want.rain - now.rain) * k;
     now.tower = want.tower;
     now.floor = want.floor;
+    now.cut = want.cut;
     now.wall = want.wall;
     now.row = want.row;
     now.foam = want.foam;
@@ -2983,6 +3083,7 @@ fn weather(
         ));
         let detail = clouds.iter().next().map(|(_, m)| m.detail.clone()).unwrap_or_else(|| images.add(crate::cloud_detail()));
         let tower = images.add(crate::cumulus::tower_volume());
+        let (sea, puffs) = (images.add(crate::cumulus::sea_volume()), images.add(crate::cumulus::puffs()));
         for (k, what) in [Weather::Veil, Weather::Tower, Weather::Squall, Weather::CloudSea].into_iter().enumerate() {
             let material = weathers.add(WeatherMaterial {
                 kind: Vec4::new([3.0, 0.0, 1.0, 2.0][k], 0.0, 0.0, 0.0),
@@ -2994,6 +3095,9 @@ fn weather(
                 ground: flat.clone(),
                 detail: detail.clone(),
                 tower: tower.clone(),
+                sea: sea.clone(),
+                puffs: puffs.clone(),
+                carve: [Vec4::ZERO; 6],
                 order: (k + 1) as f32 * 1.0e6,
             });
             commands.spawn((what, Mesh3d(cube.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, bevy::light::NotShadowCaster, bevy::camera::visibility::NoFrustumCulling));
@@ -3064,7 +3168,8 @@ fn weather(
     let sea_on = ease(&mut shown[2], sky.floor.is_some());
     // Once above the sea of cloud and it is whole, the forest under its hollows is not drawn
     let centre = j.places.as_ref().map_or(Vec2::ZERO, |p| p.tahiti_top.xz());
-    let under = sky.floor.filter(|top| sea_on >= 1.0 && eye_map.y > cloud_floor(*top, centre, eye_map.xz()).0).map(|top| (top, centre));
+    // (but where it is open: in the canyon, and from its edge on)
+    let under = sky.floor.filter(|top| sea_on >= 1.0 && (sky.cut.is_some() || eye_map.y > cloud_floor(*top, centre, eye_map.xz()).0)).map(|top| (top, centre, sky.cut));
     hidden_under.set_if_neq(tahiti::CloudFloor(under));
     // A sunlit sea of cloud lights what stands above it from below, as snow does: the summits'
     // shaded sides, which see nothing else, were black
@@ -3177,7 +3282,11 @@ fn weather(
             Weather::CloudSea => {
                 let top = sky.floor.unwrap_or(FLOOR_TOP);
                 let (_, mean) = cloud_floor(top, tower_at.xz(), eye_map.xz());
-                let above = eye_map.y > mean - FLOOR_RELIEF;
+                let above = eye_map.y > mean - FLOOR_RELIEF || sky.cut.is_some();
+                m.carve = sky.cut.map_or([Vec4::ZERO; 6], |c| {
+                    let two = |k: usize| Vec4::new(c.way[k].x, c.way[k].y, c.way[k + 1].x, c.way[k + 1].y);
+                    [two(0), two(2), two(4), two(6), Vec4::new(c.width, c.depth.x, c.depth.y, 1.0), Vec4::new(c.edge.x, c.edge.y, c.out.x, c.out.y)]
+                });
                 *visible = if sea_on > 0.0 && above { Visibility::Inherited } else { Visibility::Hidden };
                 m.kind.y = sea_on;
                 m.place = Vec4::new(top, FLOOR_RELIEF, tower_at.x, tower_at.z);

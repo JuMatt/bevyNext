@@ -69,6 +69,67 @@ const CROWN_OPEN: f32 = 0.3;
 /// The leaves' light seen in bulk beside single leaves'.
 const CROWN_LIGHT: f32 = 1.15;
 
+/// A rock close to: the scans stand at several times their size, and were smooth lumps from a few
+/// metres. Over them the mountain's own basalt, and its moss where they are green (the terrain's tiles,
+/// which rocks have in `tile_albedo` and `tile_normal`), laid from three sides; gone by forty metres.
+struct Grain {
+    tint: vec3<f32>,
+    normal: vec3<f32>,
+    /// 1 on high points, 0 in hollows.
+    height: f32,
+}
+
+const GRAIN_METRES: f32 = 1.5;
+const BASALT: i32 = 0;
+const MOSS: i32 = 1;
+
+fn grain(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, distance: f32) -> Grain {
+    var out = Grain(vec3<f32>(1.0), n, 0.5);
+    let near = 1.0 - smoothstep(14.0, 40.0, distance);
+    if near <= 0.0 {
+        return out;
+    }
+    let pixels = 0.5 * view.viewport.w * view.clip_from_view[1][1] / max(distance, 0.05);
+    let lod = max(log2(2048.0 / GRAIN_METRES / pixels) + view.mip_bias, 0.0);
+    var w = abs(n) * abs(n);
+    w = w * w;
+    w /= w.x + w.y + w.z;
+    let green = smoothstep(0.02, 0.14, (albedo.g - max(albedo.r, albedo.b)) / max(albedo.g, 0.01));
+    var colour = vec4<f32>(0.0);
+    var tilt = vec3<f32>(0.0);
+    for (var k = 0; k < 3; k++) {
+        let share = w[k];
+        if share < 0.02 {
+            continue;
+        }
+        // (each side's own place on the tile, or the three would meet in a mirror)
+        var uv = p.zy;
+        var u = vec3<f32>(0.0, 0.0, 1.0);
+        var v = vec3<f32>(0.0, 1.0, 0.0);
+        if k == 1 {
+            uv = p.xz + 0.37;
+            u = vec3<f32>(1.0, 0.0, 0.0);
+            v = vec3<f32>(0.0, 0.0, 1.0);
+        } else if k == 2 {
+            uv = p.xy + 0.71;
+            u = vec3<f32>(1.0, 0.0, 0.0);
+        }
+        uv /= GRAIN_METRES;
+        let stone = textureSampleLevel(tile_albedo, tile_sampler, uv, BASALT, lod) / max(textureSampleLevel(tile_albedo, tile_sampler, uv, BASALT, 9.0), vec4<f32>(0.004));
+        let moss = textureSampleLevel(tile_albedo, tile_sampler, uv * 1.7, MOSS, lod + 0.76) / max(textureSampleLevel(tile_albedo, tile_sampler, uv * 1.7, MOSS, 9.0), vec4<f32>(0.004));
+        colour += share * mix(stone, moss, green);
+        let a = textureSampleLevel(tile_normal, tile_sampler, uv, BASALT, lod).xy * 2.0 - 1.0;
+        let b = textureSampleLevel(tile_normal, tile_sampler, uv * 1.7, MOSS, lod + 0.76).xy * 2.0 - 1.0;
+        let t = mix(a, b, green);
+        tilt += share * (u * t.x - v * t.y);
+    }
+    let grey = dot(colour.rgb, vec3<f32>(0.3, 0.5, 0.2));
+    out.tint = mix(vec3<f32>(1.0), clamp(mix(vec3<f32>(grey), colour.rgb, 0.5), vec3<f32>(0.3), vec3<f32>(2.2)), near * 0.85);
+    out.normal = normalize(n + (tilt - n * dot(tilt, n)) * near * 0.9);
+    out.height = mix(0.5, saturate(colour.a * 0.5), near);
+    return out;
+}
+
 fn hash2(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
@@ -303,6 +364,17 @@ fn fragment(
             // (the dome's normals face the sky more than single leaves do: about 20 % more
             // light, measured, mostly taken back so the canopy only gains structure)
             pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), tone * CROWN_LIGHT, far), pbr_input.material.base_color.a);
+        } else if tree_flags.y > 0.5 {
+            let on_rock = vertex_output.world_position.xyz + vec3<f32>(globals.origin.x, 0.0, globals.origin.y);
+            let g = grain(on_rock, pbr_input.N, pbr_input.material.base_color.rgb, distance);
+            pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * g.tint, pbr_input.material.base_color.a);
+            pbr_input.N = g.normal;
+            pbr_input.diffuse_occlusion *= mix(0.55, 1.0, smoothstep(0.15, 0.5, g.height));
+            // (wet: a film of water lies in the hollows and on what faces up)
+            if tree_flags.y > 1.5 {
+                let pooled = saturate(smoothstep(0.6, 0.25, g.height) * 0.8 + smoothstep(0.75, 0.97, g.normal.y) * 0.5);
+                pbr_input.material.perceptual_roughness = mix(0.62, 0.16, pooled);
+            }
         } else {
             let in_crown = 1.0 - smoothstep(0.9, 1.2, depth);
             let shade = mix(1.0, 0.35, in_crown * far);

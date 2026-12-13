@@ -557,6 +557,34 @@ pub fn tower_volume() -> Image {
     out
 }
 
+/// The sea of cloud the journey climbs out above (`docs/trade_wind/grow_cloudsea.py`): how far the
+/// surface is of a square of it that repeats, 1 for half a kilometre. Without its file, air.
+pub fn sea_volume() -> Image {
+    let (size, texels) = match read("cloudsea.bin").filter(|b| b.starts_with(b"TWCS")) {
+        Some(bytes) => {
+            let word = |i: usize| u32::from_le_bytes(bytes[4 + i * 4..8 + i * 4].try_into().unwrap());
+            (Extent3d { width: word(0), height: word(1), depth_or_array_layers: word(2) }, bytes[20..].to_vec())
+        }
+        None => {
+            warn!("No grown sea of cloud (run docs/trade_wind/grow_cloudsea.py): the journey's is not drawn.");
+            (Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, vec![127])
+        }
+    };
+    let mut out = image(size, TextureDimension::D3, texels, TextureFormat::R8Snorm, true);
+    if let ImageSampler::Descriptor(sampler) = &mut out.sampler {
+        sampler.address_mode_v = ImageAddressMode::ClampToEdge;
+    }
+    out
+}
+
+/// The cumulus' noise (`grow_clouds.py`), for the other clouds.
+pub fn puffs() -> Image {
+    match read("cloud_noise.bin") {
+        Some(bytes) => noise_image(bytes),
+        None => image(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D3, vec![128; 4], TextureFormat::Rgba8Unorm, true),
+    }
+}
+
 /// The noise with its mipmaps.
 fn noise_image(bytes: Vec<u8>) -> Image {
     let side = 128usize;
