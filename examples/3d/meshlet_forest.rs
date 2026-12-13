@@ -1692,7 +1692,7 @@ fn setup(
     let mut pending = Vec::new();
     let mut done = Vec::new();
     for (index, tree) in config.tree_paths.iter().enumerate() {
-        let [bark, leaves] = ["bark", leaf_part(tree)].map(|part| {
+        let [bark, leaves] = [bark_part(tree), leaf_part(tree)].map(|part| {
             File::open(config.cache_path_for(tree, part))
                 .ok()
                 .and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok())
@@ -2009,12 +2009,25 @@ fn bake_when_loaded(
         info!("Building the {part} cluster hierarchy, this is the slow step...");
         let meshlet_mesh = if part == FOLIAGE_PART {
             grown_foliage(grown.unwrap())
+        } else if part == GROWN_BARK {
+            // (its twigs are three quarters of its triangles, and thinner than a pixel from thirty
+            // metres on: from there its trunk, limbs and branches stand in for all of it)
+            let stout = grown_file(grown.unwrap(), "stout");
+            let stout = u32::from_le_bytes(stout[..4].try_into().unwrap()) as usize * 3;
+            let limbs = Soup { indices: soup.indices[..stout].to_vec(), positions: soup.positions.clone(), normals: soup.normals.clone(), uvs: soup.uvs.clone() }.into_mesh();
+            MeshletMesh::from_mesh_with_proxy(
+                &soup.into_mesh(),
+                Some(MeshletProxy { mesh: &limbs, mesh_error: 0.03, error: 0.07, error_scale: 1.0, simplify: 0.0 }),
+                MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
+                MeshletBuildSettings { drop_small_pieces: true, no_voxels: true, ..default() },
+            )
+            .expect("a tree's wood converts to a meshlet mesh")
         } else {
             // (leaves are drawn two-sided; twigs may go where they are too small to see)
             MeshletMesh::from_mesh_with(
                 &soup.into_mesh(),
                 MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
-                MeshletBuildSettings { two_sided: part == "leaves" && !config.back_faces, drop_small_pieces: part == "bark" },
+                MeshletBuildSettings { two_sided: part == "leaves" && !config.back_faces, drop_small_pieces: part == "bark", ..default() },
             )
             .expect("mesh should convert to a meshlet mesh")
         };
@@ -2036,7 +2049,7 @@ fn bake_when_loaded(
         }
         meshlet_mesh
     };
-    let bark = bake("bark", bark);
+    let bark = bake(bark_part(&tree), bark);
     // (a grown tree's leaves know how deep in the crown they are)
     let leaves = bake(leaf_part(&tree), if grown.is_some() { Soup::default() } else { leaves.shade_as_crown() });
     report_tree(&bark, &leaves);
@@ -2481,7 +2494,14 @@ fn grown_name(path: &str) -> Option<&str> {
 
 /// The part a tree's leaves are cached as: a grown plant's foliage is built in its own way (the
 /// number goes up whenever that changes what it gives).
-const FOLIAGE_PART: &str = "foliage4";
+const FOLIAGE_PART: &str = "foliage11";
+
+/// The same for its wood.
+const GROWN_BARK: &str = "wood3";
+
+fn bark_part(tree: &str) -> &'static str {
+    if grown_name(tree).is_some() { GROWN_BARK } else { "bark" }
+}
 
 fn leaf_part(tree: &str) -> &'static str {
     if grown_name(tree).is_some() { FOLIAGE_PART } else { "leaves" }
@@ -2491,9 +2511,11 @@ fn leaf_part(tree: &str) -> &'static str {
 ///
 /// What happens at which distance hangs on how long its leaves are: their outline is drawn in full
 /// where they are some twenty pixels long or more, they lose their fold at fifteen, their last
-/// corners at ten; from there to five those go that the crown's surface hides as it comes in, and
-/// by one the rest (pixels of the picture as it is shown, 1.6 to one of those it is rendered in, two
-/// of error allowed: `MeshletLodSettings`).
+/// corners at eight (pixels of the picture as it is shown, 1.6 to one of those it is rendered in, two
+/// of error allowed: `MeshletLodSettings`). From there on they go, those left growing for them, each as
+/// large on the screen as there: 48 to 170 m for the large trees. Only then the crown's closed surface
+/// comes in, whole by 240 m, and the last leaves go before it by 320. (It came in as soon as the first
+/// leaf went, at 35 m: from there on a crown was one smooth lump with leaves painted on it, like clay.)
 fn grown_foliage(name: &str) -> MeshletMesh {
     let file = grown_file(name, "leaves");
     assert!(file.starts_with(b"TWLV"), "{name}.leaves: not a plant's leaves");
@@ -2519,8 +2541,8 @@ fn grown_foliage(name: &str) -> MeshletMesh {
     let core = plant_mesh(&core, words(core_indices as usize));
     // (a frond is many blades: it keeps them longer, and is gone sooner than a leaf of its length)
     let frond = levels[0].points > 40;
-    let [whole, last] = if frond { [0.26, 0.95] } else { [0.44, 1.7] }.map(|share| 0.025 + share * length);
-    let [round, fold, corners] = if frond { [0.014 + 0.055 * length, 0.018 + 0.095 * length, 0.025 + 0.13 * length] } else { [0.012 + 0.11 * length, 0.016 + 0.16 * length, 0.025 + 0.2 * length] };
+    let [round, fold, corners] = if frond { [0.014 + 0.055 * length, 0.018 + 0.095 * length, 0.025 + 0.16 * length] } else { [0.012 + 0.11 * length, 0.016 + 0.16 * length, 0.025 + 0.3 * length] };
+    let far = if frond { 0.12 + 0.6 * length } else { 0.115 + 0.92 * length };
     for (level, until) in levels.iter_mut().zip([round, fold, corners]) {
         level.until = until;
     }
@@ -2528,15 +2550,17 @@ fn grown_foliage(name: &str) -> MeshletMesh {
     MeshletMesh::from_foliage(
         &MeshletFoliage {
             shell: &shell,
-            shell_in: [corners, whole],
-            shell_error: [0.6, 2.2],
-            shell_simplify: 0.05,
+            shell_in: [far, far * 1.43],
+            // (it comes in at two or three hundred metres: no finer than that takes)
+            shell_error: [0.85, 3.3],
+            shell_simplify: 0.2,
             core_simplify: 0.07,
             core: &core,
             core_until: 0.0,
+            core_coarser: &[[0.1, 0.16], [0.28, 0.34]],
             levels: &levels,
             patches: &patches,
-            thin: [corners, last],
+            thin: [corners, far * 1.96],
             keep_size: false,
         },
         MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,

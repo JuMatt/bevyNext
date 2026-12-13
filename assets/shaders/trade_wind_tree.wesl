@@ -295,7 +295,9 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
         // come in there, or the crowns round the camera were a third darker than those beyond, and
         // the darkness went along with it)
         sun_cavity = crease * mix(LEAF_CLEAR[layer], 0.9, 1.0 - smoothstep(30.0, 75.0, distance));
-        out.albedo = leaf_albedo * 0.97 * tone;
+        // (from afar the crown's closed surface takes over from leaves with the dark between them: they
+        // have come to its light by then, a little at a time)
+        out.albedo = leaf_albedo * 0.97 * tone * mix(1.0, 1.3, smoothstep(25.0, 130.0, distance));
         // A leaf alone faces its own way; a few pixels long, it is part of what it grows on
         let alone = smoothstep(4.0, 16.0, LEAF_LENGTH[layer] * wide / pixel);
         // (but never wholly its own way: leaves lie flat, and by a sun on the horizon the crowns near
@@ -318,10 +320,19 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
             tv = -up;
         }
         let metres = TILE_METRES[layer];
-        let lod = max(log2(pixel / (metres * wide) * TILE_TEXELS) + view.mip_bias, 0.0);
-        let uv = at / metres + vec2<f32>(hash2(floor(origin.xz + globals.origin) + 0.5), hash2(floor(origin.zx + globals.origin.yx) + 0.5));
-        let t = textureSampleLevel(tile_albedo, tile_sampler, uv, layer, lod);
-        let m = textureSampleLevel(tile_normal, tile_sampler, uv, layer, lod);
+        let lod = log2(pixel / (metres * wide) * TILE_TEXELS) + view.mip_bias;
+        // (from further off than its leaves can be told the tile is laid larger, by doublings, the next
+        // coming in over the last: its leaves stay as large on the screen, as those drawn one by one do
+        // (`MeshletFoliage`). At one size they were averaged to one green from a hundred metres on, and
+        // the crowns there were as if of clay)
+        let over = clamp(lod - 2.2, 0.0, 3.5);
+        let twice = floor(over);
+        let next = smoothstep(0.0, 1.0, over - twice);
+        let own = vec2<f32>(hash2(floor(origin.xz + globals.origin) + 0.5), hash2(floor(origin.zx + globals.origin.yx) + 0.5));
+        let uv = at / metres * exp2(-twice) + own;
+        let far_uv = uv * 0.5 + 0.37;
+        let t = mix(textureSampleLevel(tile_albedo, tile_sampler, uv, layer, max(lod - twice, 0.0)), textureSampleLevel(tile_albedo, tile_sampler, far_uv, layer, max(lod - twice - 1.0, 0.0)), next);
+        let m = mix(textureSampleLevel(tile_normal, tile_sampler, uv, layer, max(lod - twice, 0.0)), textureSampleLevel(tile_normal, tile_sampler, far_uv, layer, max(lod - twice - 1.0, 0.0)), next);
         open = mix(fa.a, in.uv.y * 0.75, under);
         cavity = t.a * crease;
         sun_cavity = cavity;

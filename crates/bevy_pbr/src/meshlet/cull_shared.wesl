@@ -89,6 +89,16 @@ fn foliage_share(error: f32, thin: vec2<f32>) -> f32 {
     return 0.5 * near * near * (1.0 - smoothstep(0.45, 1.0, t));
 }
 
+/// The same for leaves that grow as the others go: `loose_foliage_share` in `from_mesh.rs`.
+fn loose_foliage_share(error: f32, thin: vec2<f32>) -> f32 {
+    let times = error / thin.x;
+    if times < 1.2 {
+        return mix(1.4286, 1.0, smoothstep(1.0, 1.2, times));
+    }
+    let t = (error - thin.x) / (thin.y - thin.x);
+    return max(1.44 / (times * times), 0.0625) * (1.0 - smoothstep(0.5, 1.0, t));
+}
+
 /// How much of an instance is drawn `distance` metres from the camera (`MeshletFade`): all of it
 /// nearer than its own place between the two distances, nothing from there on, pixel by pixel
 /// over the last tenth.

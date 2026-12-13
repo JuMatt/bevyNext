@@ -28,6 +28,7 @@ import package::meshlet::cull_shared::{
     lod_error_is_imperceptible,
     tolerated_error,
     foliage_share,
+    loose_foliage_share,
     instance_share,
     aabb_in_frustum,
     near_plane_w,
@@ -71,6 +72,7 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     var fade = MESHLET_FADE_NONE;
     var share = 1.0;
     let code = get_aabb_child_offset(&aabb_error_offset);
+    let crown_surface = (code >> 29u) == MESHLET_FADE_PIXELS;
     if code != 0u {
         fade = code >> 29u;
         let kept = fade == MESHLET_FADE_KEPT_PIECES;
@@ -80,7 +82,15 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
             share = smoothstep(between.x, between.y, tolerated);
         } else {
             let halvings = select(fade - MESHLET_FADE_PIECES, extractBits(code, 27u, 2u), kept);
-            share = foliage_share(tolerated, between) * f32(1u << halvings);
+            var left = 0.0;
+            if kept { left = foliage_share(tolerated, between); } else { left = loose_foliage_share(tolerated, between); }
+            // (in a shadow map they stay as large as they are, and go early: what casts a crown's shade
+            // from there on is its core. Grown, their shade came and went in patches as one flew)
+            if view.clip_from_view[3][3] == 1.0 && !kept {
+                left = 1.4286 * (1.0 - smoothstep(0.5, 2.0, tolerated / between.x));
+                fade = MESHLET_FADE_KEPT_PIECES;
+            }
+            share = left * f32(1u << halvings);
         }
     }
     // (an orthographic view without a camera to judge by is a shadow map that is kept: what is in
@@ -108,11 +118,16 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     // (and a plant's crown as one surface is as far behind its outer leaves as those reach, however
     // finely it is drawn: closed where leaves let light through, it took the sun from the very leaves
     // it stands for, the more the nearer the camera came)
+    // (always as far, whichever of a crown's surfaces it is and whichever of their levels: from one to
+    // the next the shade on a crown would jump. The leaves themselves stay where they are)
     if orthographic_view && fade == MESHLET_FADE_NONE {
         let world_scale = length(affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[1].xyz);
         var offset = error * world_scale;
-        let leafy = (meshlet_instance_uniforms[instance_id].flags & MESH_FLAGS_MESHLET_TWO_SIDED_BIT) != 0u;
-        if leafy && offset > 0.06 { offset = max(offset, MESHLET_CROWN_DEPTH); }
+        if crown_surface {
+            offset = max(offset - 0.3, MESHLET_CROWN_DEPTH);
+        } else if (meshlet_instance_uniforms[instance_id].flags & MESH_FLAGS_MESHLET_TWO_SIDED_BIT) != 0u {
+            offset = min(offset, 0.05);
+        }
         share = saturate(offset * 0.5);
     }
 

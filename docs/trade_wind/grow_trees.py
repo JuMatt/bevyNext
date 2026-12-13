@@ -28,7 +28,8 @@ straight above: albedo, how open each point is, normal, height. Seamless. And tw
 patch of the island's wood (192 m) and one of its ferns and shrubs (48 m), planted with these same
 plants and seen from above: what the land is drawn with past the last real ones.
 
-Writes assets/trade_wind/grown/<name>.glb (wood, leaves), <name>.leaves, <name>.shell, forms/<name>_{a,b}.png,
+Writes assets/trade_wind/grown/<name>.glb (wood, leaves), <name>.leaves, <name>.shell, <name>.stout (how many of
+the wood's triangles are not twigs'), forms/<name>_{a,b}.png,
 forms.bin (their sizes), tiles/*.png, atlas_*.png.
 Usage, from the repository's root: python3 docs/trade_wind/grow_trees.py [name ...]   (numpy, scipy, numba, scikit-image, Pillow)
 (names: the plants', `tiles`, `canopy`, `tops`; none: all)"""
@@ -681,9 +682,10 @@ def curve(a, b, c, n):
 
 
 def wood(spec, c, rng):
-    """Trunk, limbs to groups of lobes, branches to the lobes, twigs to their heads."""
+    """Trunk, limbs to groups of lobes, branches to the lobes, twigs to their heads: the twigs last.
+    And how many triangles come before them, which are all that is drawn from afar."""
     from scipy.cluster.vq import kmeans2
-    lobes, parts = c["lobes"], []
+    lobes, parts, twigs = c["lobes"], [], []
     height = spec["trunk"]
     thick = 0.05 + 0.032 * spec["radius"] + 0.012 * height
     fork = np.array([0.0, -min(spec["under"] * 0.9, height * 0.3) if not spec.get("layers") else -height * 0.42, 0.0])
@@ -716,8 +718,8 @@ def wood(spec, c, rng):
             for h in np.flatnonzero(c["head_lobe"] == l):
                 s = branch[rng.integers(2, 5)]
                 e = c["heads"][h]
-                parts.append(tube(curve(s, (s + e) / 2 + rng.normal(0, 0.05, 3), e, 3), [r * 0.3, r * 0.2, r * 0.07], 3))
-    return join(parts)
+                twigs.append(tube(curve(s, (s + e) / 2 + rng.normal(0, 0.05, 3), e, 3), [r * 0.3, r * 0.2, r * 0.07], 3))
+    return join(parts + twigs), sum(len(t) for _, _, t in parts)
 
 
 FORM = 256
@@ -845,7 +847,9 @@ def grow(name, outlines):
     open_ = np.repeat(dark, count) * rng.uniform(0.75, 1.2, len(stem)) * (0.72 + 0.4 * np.tile(np.arange(count) / count, len(q)))
     band = np.clip(((0.72 - open_) / 0.72 * BANDS), 0, BANDS - 1).astype(int)
     (lp, lu, lt), levels = leaf_mesh(spec["leaf"], stem, direction, face, length, band, outlines, rng)
-    wp, wu, wt = wood(spec, c, rng)
+    (wp, wu, wt), stout = wood(spec, c, rng)
+    with open(f"{OUT}/{name}.stout", "wb") as h:
+        h.write(struct.pack("<I", stout))
     up = np.array([0.0, spec["trunk"], 0.0])
     layer = LAYERS.index(spec["leaf"])
     lu = lu.copy(); lu[:, 1] = (lu[:, 1] + layer) / len(LAYERS)

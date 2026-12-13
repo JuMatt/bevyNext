@@ -26,14 +26,18 @@ for ev, el in ET.iterparse(path, events=('end',)):
         pass
     el.clear()
 rows = [r for r in rows if (r[4] or '').startswith('env (')]
+# (the last seconds of the recording: `gpu_intervals.py <export> [seconds]`; a frame has one first pass of the meshlets)
 end = max(r[0] for r in rows)
-window = [r for r in rows if r[0] > end - 10e9]
-frames = 10.0
-agg = collections.Counter()
+seconds = float(sys.argv[2]) if len(sys.argv) > 2 else 10.0
+window = [r for r in rows if r[0] > end - seconds * 1e9]
+frames = max(1, sum(1 for r in window if (r[3] or '').startswith('meshlet_first_pass')))
+agg = collections.Counter(); count = collections.Counter()
 for s, d, c, l, p in window:
     key = (c or '', (l or '').split(':')[0].strip()[:70])
-    agg[key] += d
-total = sum(agg.values())
-print('rows', len(rows), 'window', len(window), 'GPU ms per second (all channels):', total / 1e6 / frames)
-for (c, l), d in agg.most_common(30):
-    print('%8.2f ms/s  %-9s %s' % (d / 1e6 / frames, c, l))
+    agg[key] += d; count[key] += 1
+busy = 0; last = 0
+for s, d, *_ in sorted(window):
+    busy += max(0, s + d - max(s, last)); last = max(last, s + d)
+print('%d frames in %.0f s, %.1f ms each; GPU busy %.1f ms a frame, all channels %.1f ms' % (frames, seconds, seconds * 1e3 / frames, busy / 1e6 / frames, sum(agg.values()) / 1e6 / frames))
+for (c, l), d in agg.most_common(36):
+    print('%7.2f ms  x%-5.1f %-9s %s' % (d / 1e6 / frames, count[(c, l)] / frames, c, l))

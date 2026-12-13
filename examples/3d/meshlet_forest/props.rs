@@ -202,7 +202,7 @@ pub fn load_kit(mut commands: Commands) {
                 if let Some(baked) = File::open(&cache).ok().and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok()) {
                     return (baked, size);
                 }
-                let settings = MeshletBuildSettings { two_sided: false, drop_small_pieces: thin };
+                let settings = MeshletBuildSettings { two_sided: false, drop_small_pieces: thin, ..default() };
                 let baked = MeshletMesh::from_mesh_with(&mesh, MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR, settings)
                     .unwrap_or_else(|e| panic!("{name} does not convert to a meshlet mesh: {e:?}"));
                 if let Ok(file) = File::create(&cache) {

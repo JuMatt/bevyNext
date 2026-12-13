@@ -45,6 +45,10 @@ pub struct MeshletBuildSettings {
     /// inside a crown, instead of being kept at every distance as voxel proxies of their area.
     /// For what is mostly hidden by something else.
     pub drop_small_pieces: bool,
+    /// Its levels of detail are triangles of its own surface at every distance, never voxel proxies:
+    /// for what is seen singly, as a tree's limbs through the gaps in its crown, where those were loose
+    /// kites in the air.
+    pub no_voxels: bool,
 }
 
 /// A mesh to stand in for another seen from afar ([`MeshletMesh::from_mesh_with_proxy`]): for what
@@ -92,6 +96,9 @@ pub struct MeshletFoliage<'a> {
     /// The error from which the core is gone: where the shell is whole, or later if some of the core
     /// shows outside it.
     pub core_until: f32,
+    /// The core's coarser levels, nearest first: the error each comes in at, and how far it is
+    /// simplified. (It is seen between the leaves: more may be wrong with it than with what is seen)
+    pub core_coarser: &'a [[f32; 2]],
     /// The leaves' levels of detail, the finest first, each with all the leaves in the same order.
     /// The last is the one that is thinned: every piece of it (a leaf, or part of one) is four
     /// points and two triangles, the first point the one it shrinks into.
@@ -99,11 +106,12 @@ pub struct MeshletFoliage<'a> {
     /// Where each run of neighbouring leaves ends. A run loses its leaves from the end: first
     /// should go those the shell hides.
     pub patches: &'a [u32],
-    /// The errors between which the leaves go, one after the other ([`foliage_share`]).
+    /// The errors between which the leaves go, one after the other ([`foliage_share`],
+    /// [`loose_foliage_share`]).
     pub thin: [f32; 2],
-    /// Those left stay as large as they are. Otherwise they grow as the others go, up to twice
-    /// their size, so that a crown of loose leaves keeps its grain; but where leaves stand along
-    /// an outline, as a palm's leaflets on their frond, they grow out of it.
+    /// Those left stay as large as they are. Otherwise they grow as the others go, up to four times
+    /// their size, so that a crown of loose leaves keeps its grain and stays covered; but where leaves
+    /// stand along an outline, as a palm's leaflets on their frond, they grow out of it.
     pub keep_size: bool,
 }
 
@@ -150,12 +158,33 @@ pub(crate) fn foliage_share(error: f32, thin: [f32; 2]) -> f32 {
     FOLIAGE_SEEN * near * near * (1.0 - smooth((t - 0.45) / 0.55))
 }
 
+/// The same for leaves that grow as the others go ([`MeshletFoliage::keep_size`] false): as many to
+/// a pixel from `thin[0]` on, each as large on the screen as there, so that together they cover what
+/// all of them did, until they are [`LOOSE_LEAF_GROWTH`] times as large as they were; then those, going from half way to
+/// `thin[1]`, where none is left. The shell is to be whole by then: until it comes the crown is leaves
+/// and what is seen between them, its outline theirs. (`loose_foliage_share` in `cull_shared.wesl`)
+pub(crate) fn loose_foliage_share(error: f32, thin: [f32; 2]) -> f32 {
+    let smooth = |t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let times = error / thin[0];
+    if times < 1.2 {
+        return FOLIAGE_WHOLE + (1.0 - FOLIAGE_WHOLE) * smooth((times - 1.0) / 0.2);
+    }
+    let t = (error - thin[0]) / (thin[1] - thin[0]);
+    (1.44 / (times * times)).max(1.0 / LOOSE_LEAF_GROWTH.powi(2)) * (1.0 - smooth((t - 0.5) / 0.5))
+}
+
+/// How many times as large as it is a leaf is drawn at most, once the others have gone.
+const LOOSE_LEAF_GROWTH: f32 = 4.0;
+
 /// The error at which that share is left.
-fn foliage_share_error(share: f32, thin: [f32; 2]) -> f32 {
+fn foliage_share_error(share: f32, thin: [f32; 2], of: fn(f32, [f32; 2]) -> f32) -> f32 {
     let (mut low, mut high) = (thin[0], thin[1]);
     for _ in 0..40 {
         let middle = (low + high) * 0.5;
-        if foliage_share(middle, thin) > share {
+        if of(middle, thin) > share {
             low = middle;
         } else {
             high = middle;
@@ -498,6 +527,7 @@ impl MeshletMesh {
                 // geometry does, so its voxels must respect the level's error budget.
                 // (a stand-in is a closed surface already, down to its last few triangles)
                 let voxels_fit = base_error.is_none()
+                    && !settings.no_voxels
                     && (loose
                         || (voxels.thin_fraction >= VOXEL_MIN_THIN_FRACTION
                             && voxels.error <= error_budget));
@@ -800,51 +830,91 @@ fn add_core(
 ) -> Result<(), MeshToMeshletMeshConversionError> {
     let first_vertex = (vertex_buffer.len() / VOXEL_VERTEX_STRIDE) as u32;
     let core = foliage.core.create_packed_vertex_buffer_data();
-    let mut indices = validate_input_mesh(foliage.core)?.into_owned();
-    if foliage.core_simplify > 0.0 {
-        indices = simplify_with_attributes_and_locks(
-            &indices,
-            &VertexDataAdapter::new(&core, VOXEL_VERTEX_STRIDE, 0).unwrap(),
-            bytemuck::cast_slice(&core[12..16]),
-            &[PROXY_NORMAL_WEIGHT; 3],
-            VOXEL_VERTEX_STRIDE,
-            &vec![false; core.len() / VOXEL_VERTEX_STRIDE],
-            0,
-            foliage.core_simplify,
-            SimplifyOptions::ErrorAbsolute,
-            None,
-        );
-    }
-    for vertex in &mut indices {
-        *vertex += first_vertex;
-    }
+    let whole = validate_input_mesh(foliage.core)?.into_owned();
     position_only_vertex_remap.extend(
         generate_position_remap(&VertexDataAdapter::new(&core, VOXEL_VERTEX_STRIDE, 0).unwrap())
             .into_iter()
             .map(|vertex| vertex + first_vertex),
     );
     vertex_buffer.extend_from_slice(&core);
-    let vertices = VertexDataAdapter::new(vertex_buffer, VOXEL_VERTEX_STRIDE, 0).unwrap();
-    let (new_meshlets, new_cull_data) =
-        compute_meshlets(&indices, &vertices, position_only_vertex_remap, None);
-    let first = meshlets.len() as u32;
-    merge_meshlets(meshlets, new_meshlets);
-    cull_data.extend(new_cull_data);
-    let queue: Vec<u32> = (first..meshlets.len() as u32).collect();
-    let connected = find_connected_meshlets(&queue, meshlets, position_only_vertex_remap);
-    let first_group = all_groups.len() as u32;
-    for mut group in group_meshlets(&queue, cull_data, &connected) {
-        if group.meshlets.is_empty() {
-            continue;
+    // (a group is judged by its own sphere, and the shell over it by others: some way past
+    // where the shell is whole)
+    let until = foliage.core_until.max(foliage.shell_in[1] * 1.25);
+    // (with levels to it, all of it by one sphere, so that each takes over from the one before it
+    // everywhere at once)
+    let all = {
+        let points = core
+            .chunks_exact(VOXEL_VERTEX_STRIDE)
+            .map(|vertex| Vec3A::from_array(*bytemuck::from_bytes::<[f32; 3]>(&vertex[..12])));
+        let aabb = Aabb3d::from_point_cloud(Isometry3d::IDENTITY, points);
+        BoundingSphere::new(aabb.center(), aabb.half_size().length())
+    };
+    let levels: Vec<[f32; 2]> = core::iter::once([0.0, foliage.core_simplify])
+        .chain(foliage.core_coarser.iter().copied())
+        .collect();
+    for (k, &[from, simplify]) in levels.iter().enumerate() {
+        let mut indices = whole.clone();
+        if simplify > 0.0 {
+            indices = simplify_with_attributes_and_locks(
+                &indices,
+                &VertexDataAdapter::new(&core, VOXEL_VERTEX_STRIDE, 0).unwrap(),
+                bytemuck::cast_slice(&core[12..16]),
+                &[PROXY_NORMAL_WEIGHT; 3],
+                VOXEL_VERTEX_STRIDE,
+                &vec![false; core.len() / VOXEL_VERTEX_STRIDE],
+                0,
+                simplify,
+                SimplifyOptions::ErrorAbsolute,
+                None,
+            );
         }
-        // (a group is judged by its own sphere, and the shell over it by others: some way past
-        // where the shell is whole)
-        group.parent_error = foliage.core_until.max(foliage.shell_in[1] * 1.25);
-        all_groups.push(group);
+        if indices.is_empty() {
+            break;
+        }
+        for vertex in &mut indices {
+            *vertex += first_vertex;
+        }
+        let vertices = VertexDataAdapter::new(vertex_buffer, VOXEL_VERTEX_STRIDE, 0).unwrap();
+        let (new_meshlets, mut new_cull_data) = compute_meshlets(
+            &indices,
+            &vertices,
+            position_only_vertex_remap,
+            (levels.len() > 1).then_some((all, from)),
+        );
+        // (each comes in pixel by pixel over the one before it, which stays until it is whole: changed
+        // at once, the shade of a whole crown jumped. The first is there from the start, and marked as
+        // the others are, for a crown's surface: in a shadow map they are all as far from the light)
+        for cull_data in &mut new_cull_data {
+            cull_data.fade = match (levels.len(), k) {
+                (1, _) => 0,
+                (_, 0) => fade_code(1, [0.0005, 0.001]),
+                _ => fade_code(1, [from, from * CORE_LEVELS_MEET]),
+            };
+        }
+        let first = meshlets.len() as u32;
+        merge_meshlets(meshlets, new_meshlets);
+        cull_data.extend(new_cull_data);
+        let queue: Vec<u32> = (first..meshlets.len() as u32).collect();
+        let connected = find_connected_meshlets(&queue, meshlets, position_only_vertex_remap);
+        let first_group = all_groups.len() as u32;
+        for mut group in group_meshlets(&queue, cull_data, &connected) {
+            if group.meshlets.is_empty() {
+                continue;
+            }
+            if levels.len() > 1 {
+                group.lod_bounds = all;
+            }
+            group.parent_error =
+                levels.get(k + 1).map_or(until, |next| (next[0] * CORE_LEVELS_MEET).min(until));
+            all_groups.push(group);
+        }
+        bvh.add_lod(first_group, all_groups);
     }
-    bvh.add_lod(first_group, all_groups);
     Ok(())
 }
+
+/// How many times the error a level of a core comes in at that is by which it is whole.
+const CORE_LEVELS_MEET: f32 = 1.6;
 
 /// Parts `leaves` into `parts` lots of neighbours, as many to each.
 fn neighbours(leaves: &mut [usize], at: &dyn Fn(usize) -> Vec3A, parts: usize, out: &mut Vec<Vec<usize>>) {
@@ -922,7 +992,8 @@ fn add_leaves(
         } else if step + 1 == last + THINNED_LEVELS {
             foliage.thin[1]
         } else {
-            foliage_share_error(0.5 / (1 << halvings) as f32, foliage.thin)
+            let share = if foliage.keep_size { foliage_share } else { loose_foliage_share };
+            foliage_share_error(0.5 / (1 << halvings) as f32, foliage.thin, share)
         };
         let first_group = all_groups.len() as u32;
         for (run, &sphere) in runs.iter().zip(&spheres) {
@@ -976,8 +1047,13 @@ fn add_leaves(
                     let root = position(&level.vertices[first_point]);
                     for point in first_point..first_point + points {
                         meshlet.vertices.push(first_vertices[index] + point as u32);
-                        // (pieces left by others grow, to twice their size at most)
-                        let reach = if thinned && !foliage.keep_size { 2.0 } else { 1.0 };
+                        // (pieces left by others grow: as far as the share goes that is left where
+                        // the next level takes over)
+                        let reach = if thinned && !foliage.keep_size {
+                            (1.18 * (2 << halvings) as f32).sqrt().min(LOOSE_LEAF_GROWTH)
+                        } else {
+                            1.0
+                        };
                         let at = root + (position(&level.vertices[point]) - root) * reach;
                         aabb.min = aabb.min.min(at);
                         aabb.max = aabb.max.max(at);
