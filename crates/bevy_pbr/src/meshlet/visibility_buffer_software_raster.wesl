@@ -29,6 +29,7 @@ import package::{
         share_has_pixel,
         share_anchor,
         SHARE_FIXED,
+        MESHLET_CROWN_DEPTH,
     },
     render::{
         mesh_functions::mesh_position_local_to_world,
@@ -76,6 +77,10 @@ fn rasterize_cluster(
     var caster_offset = 0.0;
     if fade == MESHLET_FADE_NONE && view.clip_from_view[3][3] == 1.0 {
         caster_offset = share * 2.0 * view.clip_from_view[2][2];
+    }
+    // (a crown's surface on its way in)
+    if fade == MESHLET_FADE_PIXELS && view.clip_from_view[3][3] == 1.0 {
+        caster_offset = MESHLET_CROWN_DEPTH * view.clip_from_view[2][2];
     }
 
     let instance_uniform = meshlet_instance_uniforms[raster_instance(cluster)];

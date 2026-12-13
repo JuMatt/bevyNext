@@ -181,7 +181,13 @@ fn leaf_light(
         // (by the shadow maps near by, then by the canopy's own shade)
         var shadow = canopy.x;
         if canopy.y < 1.0 {
-            shadow = mix(fetch_directional_shadow(0u, position, surface, view_z, frag_coord.xy), shadow, canopy.y);
+            // (a leaf is in the shade of what stands well before it, not of those beside it: in the
+            // shadow maps a crown has fewer leaves and larger ones the further off it is, and each lay
+            // over its neighbours. Their shade came in with the maps' leaves, some sixty metres from
+            // the camera, and took half the light from crowns that face the sun)
+            let range = distance(position.xyz, view.world_position);
+            let before = vec4<f32>(position.xyz + L * clamp(range * 0.009, 0.02, 0.4), 1.0);
+            shadow = mix(fetch_directional_shadow(0u, before, surface, view_z, frag_coord.xy), shadow, canopy.y);
         }
         seen *= shadow;
     }
@@ -196,7 +202,10 @@ fn leaf_light(
     input.V = L;
     input.diffuse_color = vec3<f32>(1.0);
     input.F_ab = vec2<f32>(0.1);
-    let sunlight = lighting::directional_light(0u, &input, true);
+    let full = lighting::directional_light(0u, &input, true);
+    // (an eye takes back part of the evening light's colour. A camera does not: by a sun four degrees
+    // up green leaves are the yellow of an autumn wood)
+    let sunlight = mix(full, vec3<f32>(dot(full, vec3<f32>(0.2126, 0.7152, 0.0722))), 0.34 * (1.0 - smoothstep(0.08, 0.4, L.y)));
 
     let facing = dot(N, L);
     // (a patch of leaves is not one surface: some always face the sun)

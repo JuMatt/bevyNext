@@ -90,6 +90,8 @@ const MESHLET_FADE_NONE: u32 = 0u;
 const MESHLET_FADE_PIXELS: u32 = 1u;
 const MESHLET_FADE_PIECES: u32 = 2u;
 const MESHLET_FADE_KEPT_PIECES: u32 = 6u;
+/// How far behind its outermost leaves a crown's closed surface lies in a shadow map, in metres.
+const MESHLET_CROWN_DEPTH: f32 = 0.45;
 
 /// An entry of `meshlet_raster_clusters`: a cluster of an instance, what it does (`MESHLET_FADE_`),
 /// and how far it is: the share of its pixels, or of its pieces, 1.5 times over at most.

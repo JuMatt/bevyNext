@@ -27,6 +27,7 @@ import package::{
         share_has_pixel,
         share_anchor,
         SHARE_FIXED,
+        MESHLET_CROWN_DEPTH,
     },
     render::{
         mesh_functions::mesh_position_local_to_world,
@@ -84,6 +85,9 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
     // (in a shadow map: as far from the light as its error, as in the software rasterizer)
     if fade == MESHLET_FADE_NONE && view.clip_from_view[3][3] == 1.0 {
         clip_position.z -= share * 2.0 * view.clip_from_view[2][2];
+    }
+    if fade == MESHLET_FADE_PIXELS && view.clip_from_view[3][3] == 1.0 {
+        clip_position.z -= MESHLET_CROWN_DEPTH * view.clip_from_view[2][2];
     }
 
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)

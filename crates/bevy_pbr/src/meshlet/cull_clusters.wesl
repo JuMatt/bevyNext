@@ -4,6 +4,7 @@ import package::meshlet::bindings::{
     MESHLET_FADE_PIXELS,
     MESHLET_FADE_PIECES,
     MESHLET_FADE_KEPT_PIECES,
+    MESHLET_CROWN_DEPTH,
     pack_raster_cluster,
     get_aabb,
     get_aabb_error,
@@ -104,9 +105,15 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     // A caster drawn with some error is that much further from the light in a shadow map: its
     // surface, as far over the true one as that, would lie in its own shade, another part of it
     // at each level of detail
+    // (and a plant's crown as one surface is as far behind its outer leaves as those reach, however
+    // finely it is drawn: closed where leaves let light through, it took the sun from the very leaves
+    // it stands for, the more the nearer the camera came)
     if orthographic_view && fade == MESHLET_FADE_NONE {
         let world_scale = length(affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[1].xyz);
-        share = saturate(error * world_scale * 0.5);
+        var offset = error * world_scale;
+        let leafy = (meshlet_instance_uniforms[instance_id].flags & MESH_FLAGS_MESHLET_TWO_SIDED_BIT) != 0u;
+        if leafy && offset > 0.06 { offset = max(offset, MESHLET_CROWN_DEPTH); }
+        share = saturate(offset * 0.5);
     }
 
     // If we pass, try occlusion culling

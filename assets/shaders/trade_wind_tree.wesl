@@ -148,15 +148,22 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
     let tone = mix(fb.r * 2.0, 1.0, under);
     var open = 0.0;
     var cavity = 0.0;
+    var sun_cavity = 0.0;
     if leaf {
         // (the first band is open, the last sees nothing: see `grow`)
         let band = floor(fract(in.uv.x) * 8.0);
         open = 0.81 * (1.0 - (band + 0.5) / 8.0);
         cavity = crease * LEAF_CLEAR[layer];
+        // (near by the shadow maps have the leaves over it: what stands for them here goes as they
+        // come in there, or the crowns round the camera were a third darker than those beyond, and
+        // the darkness went along with it)
+        sun_cavity = crease * mix(LEAF_CLEAR[layer], 0.9, 1.0 - smoothstep(30.0, 75.0, distance));
         out.albedo = leaf_albedo * 0.97 * tone;
         // A leaf alone faces its own way; a few pixels long, it is part of what it grows on
         let alone = smoothstep(4.0, 16.0, LEAF_LENGTH[layer] * wide / pixel);
-        out.normal = normalize(mix(form_n + leaf_normal * 0.85, leaf_normal, alone));
+        // (but never wholly its own way: leaves lie flat, and by a sun on the horizon the crowns near
+        // by, all of flat leaves, had half the light of those beyond, which face it as a whole)
+        out.normal = normalize(mix(form_n + leaf_normal * 0.85, leaf_normal + form_n * 0.4, alone));
     } else {
         // The tile from the side the surface faces most; where two are as good, in patches
         let n = normalize(mix(face, vec3<f32>(dot(n_world, ax) / wide, dot(n_world, up), dot(n_world, az) / length(az)), under));
@@ -180,6 +187,7 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
         let m = textureSampleLevel(tile_normal, tile_sampler, uv, layer, lod);
         open = mix(fa.a, in.uv.y * 0.75, under);
         cavity = t.a * crease;
+        sun_cavity = cavity;
         out.albedo = t.rgb * tone;
         out.normal = normalize(form_n * (m.b + 0.25) + tu * (m.r * 2.0 - 1.0) + tv * (m.g * 2.0 - 1.0));
     }
@@ -188,7 +196,7 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
     // The sun gets in where it stands in the part of the sky this point sees: a cone round the way
     // out, as wide as the point is open; and to the leaves that others do not cover
     let edge = sqrt(1.0 - min(open * 1.1, 1.0));
-    out.sun = smoothstep(edge - 0.3, edge + 0.2, dot(bent, sun)) * mix(cavity, 1.0, 0.1);
+    out.sun = smoothstep(edge - 0.3, edge + 0.2, dot(bent, sun)) * mix(sun_cavity, 1.0, 0.1);
     // Each plant a tone of its own, between a yellow and a blue green, lighter or darker; and
     // some in flush, the new leaves paler and redder
     let at = origin.xz + globals.origin;
