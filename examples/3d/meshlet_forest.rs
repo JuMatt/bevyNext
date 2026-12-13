@@ -2526,10 +2526,10 @@ fn grown_name(path: &str) -> Option<&str> {
 
 /// The part a tree's leaves are cached as: a grown plant's foliage is built in its own way (the
 /// number goes up whenever that changes what it gives).
-const FOLIAGE_PART: &str = "foliage11";
+const FOLIAGE_PART: &str = "foliage12";
 
 /// The same for its wood.
-const GROWN_BARK: &str = "wood3";
+const GROWN_BARK: &str = "wood4";
 
 fn bark_part(tree: &str) -> &'static str {
     if grown_name(tree).is_some() { GROWN_BARK } else { "bark" }

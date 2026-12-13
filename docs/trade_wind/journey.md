@@ -42,15 +42,18 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
 
 ### What remains, in this order
 
-1. **The crowns' shape.** The user, after flying with the new leaves on 13 December: under 50 m the
-   trees "still look bit blocky". The likely cause, from their capture and `grow_balls` in
-   `grow_trees.py`: a crown is a heap of round lobes (1 to 2.5 m in radius on the large trees) with
-   round heads on them (0.2 to 1 m), and the leaves are set on those surfaces. The day's work
-   changed the leaves and not that form, so the knobs are there at every distance. To do: grow the
-   crown from its branches instead, with sprays of leaves at the ends of the twigs, clumps of
-   unequal size, gaps that show sky and branches, shoots that stand out of the outline. Compare
-   the same views at 20, 35 and 50 m, before and after. Not confirmed yet by a capture of the new
-   version.
+1. **The crowns' shape** (in the middle of it, paused by the user on 13 December, afternoon). The user,
+   after flying with the new leaves: under 50 m the trees "still look bit blocky". The crowns were
+   heaps of round balls with leaves set on them. They are now grown from their branches (`branches`,
+   `tufts`, `leafy_shoots` in `grow_trees.py`; the plants' files are made again, the far canopy and
+   the shade maps too), which covers the same ground with about as many leaves, at about 1 ms a frame
+   more. What is left:
+   - They are darker than the old ones by 13 to 19 % in four midday views from 20 to 100 m. Bring them
+     back (`daylight`, or the leaves' own green), near and far alike.
+   - Not looked at yet: sunset; a recorded flight, for changes of detail that show; the going over from
+     leaves to the closed crown past 165 m; the shrubs up high; the albizias near by.
+   - The old ones: `grow_trees.py` as it was at 0d5834bf7 makes them again, with `FOLIAGE_PART`
+     "foliage11" and `GROWN_BARK` "wood3".
 2. **Chapter 6, the pass.**
    - *Her look back at the canoe beside the breaking wave comes too late.* It is the one image this
      chapter is for. On the autopilot the wave breaks best 30 to 45 seconds into beat 4; the view

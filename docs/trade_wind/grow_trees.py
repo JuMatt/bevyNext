@@ -1,16 +1,20 @@
 """Grows the island's trees, shrubs and fern thickets: crowns built as real canopy is, seen from the
 air as from a branch.
 
-A crown is a dome of *lobes* (the foliage of one limb, 1 to 3 m), each a cluster of *sprigs'*
-heads (30 to 60 cm), as a distance field. Everything else is made from that one field, so that
-near and far are the same tree:
+A crown grows from its branches: limbs from the fork, and from them branches towards wherever in the
+crown there is light to be had, until none is left (`branches`). Where they end, and on short side
+shoots along them, stand *tufts* of leafy shoots, no two as strong, with hollows a limb wide between
+some of them. (It was a dome of balls set on balls, leaves all over them as fur: a forest of pompons
+from 50 m, "a bit blocky". The thickets of fern still are: `mounded`.) The tufts as a distance field
+are the crown's surface, closed an arm's length in where there is none. Everything else is made from
+that one field, so that near and far are the same tree:
 
-- *leaves* (near): sprigs of leaves set on its surface, each a folded leaf with the outline of its
+- *leaves* (near): whorls of them at the shoots' ends, each a folded leaf with the outline of its
   kind (`SHAPES`) and the photograph of a real one (Poly Haven's island trees, CC0), or a frond of
-  leaflets; and behind them a *core*, the same surface a forearm further in: what is seen between
+  leaflets; and behind them a *core*, dark and a long way in: what is seen between
   leaves is more foliage. Each leaf in 20, in 12, in 6 and in 2 triangles, one outline sampled more
   and more coarsely and always as large; and all in patches of a few hundred neighbours, in
-  order of how far out of the crown's surface they stand: with distance a patch loses its leaves
+  order of how far out of the crown they stand: with distance a patch loses its leaves
   one after the other from the end of that order, each shrinking into its stem, those first that
   the surface hides as it comes in, and those left grow (`MeshletMesh::from_foliage`);
 - *shell* (far): its surface itself, closed, with the share of the sky each point sees baked in,
@@ -19,9 +23,9 @@ near and far are the same tree:
   to a few dozen triangles;
 - *form* (far): two small pictures of that surface, seen from all sides at once from the crown's
   foot (a hemisphere unfolded on a square): which way each point of it faces and how open it is; and
-  its own tone, how far out it stands and whether on a head or in a crease between two. Whatever is
-  left of the shell's triangles at half a kilometre, its lobes are shaded as they were grown;
-- *wood*: a trunk, limbs to the lobes, branches to the sprigs' heads.
+  its own tone, how far out it stands and whether on a tuft or in a crease between two. Whatever is
+  left of the shell's triangles at half a kilometre, its tufts are shaded as they were grown;
+- *wood*: a trunk, the branches, each as thick as what it carries, twigs to the shoots.
 
 A *foliage tile* per kind of leaf: some square metres of the same leaves, several deep, seen from
 straight above: albedo, how open each point is, normal, height. Seamless. And two *canopy tiles*, a
@@ -53,28 +57,40 @@ to_srgb = lambda c: np.where(c <= 0.0031308, c * 12.92, 1.055 * np.maximum(c, 0)
 # ellipsoid, more a table). `uneven`: how far from round. `sprigs`: metres between sprigs.
 SPECIES = {
     # the great dark domes of the valleys and slopes (mape, mango)
-    "Mape_A": dict(leaf="broad", seed=1, radius=7.2, crown=5.6, under=2.6, trunk=9.0, lobe=2.5, head=0.85, flat=2.3, uneven=0.16, sprigs=0.34),
-    "Mape_B": dict(leaf="broad", seed=2, radius=6.2, crown=6.4, under=3.0, trunk=8.2, lobe=2.2, head=0.8, flat=2.1, uneven=0.2, sprigs=0.34),
-    "Mape_C": dict(leaf="broad", seed=3, radius=8.2, crown=5.2, under=2.2, trunk=10.0, lobe=2.8, head=0.9, flat=2.5, uneven=0.2, sprigs=0.36),
+    "Mape_A": dict(leaf="broad", seed=1, radius=7.2, crown=5.6, under=2.6, trunk=9.0, head=0.85, flat=2.3, uneven=0.16, tuft=0.6, shoots=9, wide=1.01),
+    "Mape_B": dict(leaf="broad", seed=2, radius=6.2, crown=6.4, under=3.0, trunk=8.2, head=0.8, flat=2.1, uneven=0.2, tuft=0.58, shoots=9, wide=0.98),
+    "Mape_C": dict(leaf="broad", seed=3, radius=8.2, crown=5.2, under=2.2, trunk=10.0, head=0.9, flat=2.5, uneven=0.2, tuft=0.64, shoots=9, wide=1.08),
     # purau: lower, paler, sprawling, its foliage near the ground
-    "Purau_A": dict(leaf="purau", seed=11, radius=5.0, crown=3.6, under=2.2, trunk=3.4, lobe=1.9, head=0.7, flat=2.2, uneven=0.24, sprigs=0.3),
-    "Purau_B": dict(leaf="purau", seed=12, radius=4.2, crown=4.0, under=2.0, trunk=3.6, lobe=1.7, head=0.7, flat=2.0, uneven=0.26, sprigs=0.3),
-    "Purau_C": dict(leaf="purau", seed=13, radius=5.8, crown=3.2, under=1.9, trunk=3.0, lobe=2.1, head=0.75, flat=2.5, uneven=0.28, sprigs=0.32),
+    "Purau_A": dict(leaf="purau", seed=11, radius=5.0, crown=3.6, under=2.2, trunk=3.4, head=0.7, flat=2.2, uneven=0.24, tuft=0.52, shoots=8, reach=0.46, mass=1.9, inner=0.48, deep=1.0, open=84, wide=1.2),
+    "Purau_B": dict(leaf="purau", seed=12, radius=4.2, crown=4.0, under=2.0, trunk=3.6, head=0.7, flat=2.0, uneven=0.26, tuft=0.5, shoots=8, reach=0.46, mass=1.8, inner=0.48, deep=0.95, open=84, wide=1.11),
+    "Purau_C": dict(leaf="purau", seed=13, radius=5.8, crown=3.2, under=1.9, trunk=3.0, head=0.75, flat=2.5, uneven=0.28, tuft=0.55, shoots=8, reach=0.48, mass=2.0, inner=0.5, deep=0.95, open=84, wide=1.14),
     # albizia: wide, thin umbrellas on pale limbs above the rest
-    "Albizia_A": dict(leaf="feather", seed=21, radius=9.5, crown=2.6, under=0.7, trunk=15.0, lobe=2.9, head=0.95, flat=2.4, uneven=0.26, sprigs=0.42, layers=True),
-    "Albizia_B": dict(leaf="feather", seed=22, radius=8.0, crown=3.0, under=0.8, trunk=13.5, lobe=2.6, head=0.9, flat=2.2, uneven=0.3, sprigs=0.42, layers=True),
+    "Albizia_A": dict(leaf="feather", seed=21, radius=9.5, crown=2.6, under=0.7, trunk=15.0, head=0.95, flat=2.4, uneven=0.26, layers=True, tuft=0.62, shoots=6.5, reach=0.6, mass=2.6, limbs=8, inner=0.72, outer=0.0, hollow=-0.35, open=86, level=0.75, lift=0.1, wide=0.9),
+    "Albizia_B": dict(leaf="feather", seed=22, radius=8.0, crown=3.0, under=0.8, trunk=13.5, head=0.9, flat=2.2, uneven=0.3, layers=True, tuft=0.6, shoots=6.5, reach=0.6, mass=2.4, limbs=8, inner=0.72, outer=0.0, hollow=-0.35, open=86, level=0.75, lift=0.1, wide=1.0),
     # the small trees between them
-    "Small_A": dict(leaf="broad", seed=31, radius=3.0, crown=3.4, under=1.8, trunk=3.2, lobe=1.4, head=0.62, flat=2.0, uneven=0.2, sprigs=0.3),
-    "Small_B": dict(leaf="purau", seed=32, radius=2.6, crown=2.6, under=1.6, trunk=2.4, lobe=1.25, head=0.6, flat=2.0, uneven=0.24, sprigs=0.28),
-    "Small_C": dict(leaf="broad", seed=33, radius=3.4, crown=3.0, under=1.6, trunk=2.8, lobe=1.5, head=0.65, flat=2.2, uneven=0.24, sprigs=0.3),
+    "Small_A": dict(leaf="broad", seed=31, radius=3.0, crown=3.4, under=1.8, trunk=3.2, head=0.62, flat=2.0, uneven=0.2, tuft=0.46, shoots=6.5, reach=0.4, mass=1.5, limbs=5, deep=0.7, bridge=0.55, wide=1.04),
+    "Small_B": dict(leaf="purau", seed=32, radius=2.6, crown=2.6, under=1.6, trunk=2.4, head=0.6, flat=2.0, uneven=0.24, tuft=0.44, shoots=6, reach=0.38, mass=1.4, limbs=5, inner=0.48, deep=0.6, bridge=0.5, open=84),
+    "Small_C": dict(leaf="broad", seed=33, radius=3.4, crown=3.0, under=1.6, trunk=2.8, head=0.65, flat=2.2, uneven=0.24, tuft=0.46, shoots=6.5, reach=0.4, mass=1.5, limbs=5, deep=0.65, bridge=0.55),
     # the shrubs of ridges and steep slopes, foliage to the ground
-    "Scrub_A": dict(leaf="scrub", seed=41, radius=2.2, crown=1.5, under=0.6, trunk=0.35, lobe=0.95, head=0.42, flat=2.0, uneven=0.3, sprigs=0.2),
-    "Scrub_B": dict(leaf="scrub", seed=42, radius=1.7, crown=1.7, under=0.5, trunk=0.3, lobe=0.85, head=0.4, flat=1.9, uneven=0.3, sprigs=0.2),
-    "Scrub_C": dict(leaf="scrub", seed=43, radius=2.8, crown=1.2, under=0.5, trunk=0.25, lobe=1.05, head=0.45, flat=2.3, uneven=0.34, sprigs=0.22),
+    "Scrub_A": dict(leaf="scrub", seed=41, radius=2.2, crown=1.5, under=0.6, trunk=0.35, head=0.42, flat=2.0, uneven=0.3, tuft=0.27, shoots=6.5, reach=0.25, mass=0.95, limbs=7, inner=0.5, deep=0.35, bridge=0.32, wide=1.11),
+    "Scrub_B": dict(leaf="scrub", seed=42, radius=1.7, crown=1.7, under=0.5, trunk=0.3, head=0.4, flat=1.9, uneven=0.3, tuft=0.26, shoots=6.5, reach=0.25, mass=0.85, limbs=7, inner=0.5, deep=0.35, bridge=0.32, wide=1.15),
+    "Scrub_C": dict(leaf="scrub", seed=43, radius=2.8, crown=1.2, under=0.5, trunk=0.25, head=0.45, flat=2.3, uneven=0.34, tuft=0.29, shoots=6.5, reach=0.26, mass=1.05, limbs=8, inner=0.52, deep=0.32, bridge=0.32, wide=1.14),
     # thickets of false staghorn fern (anuhe, Dicranopteris): low, rounded, bright
     "Fern_A": dict(leaf="fern", seed=51, radius=3.8, crown=0.95, under=0.5, trunk=0.05, lobe=1.05, head=0.44, flat=2.2, uneven=0.42, sprigs=0.28),
     "Fern_B": dict(leaf="fern", seed=52, radius=3.0, crown=1.15, under=0.5, trunk=0.05, lobe=0.95, head=0.42, flat=2.0, uneven=0.4, sprigs=0.28),
 }
+
+# The grown ones (`branches`): `tuft`, metres between two tufts of leaves; `shoots` in a strong one, `reach`,
+# how long they are, `open`, how many degrees off its axis the last of them go; `limbs` from the fork;
+# `wide`, its radius in shares of the one above; `mass`, how wide the foliage of a limb is, `lobed`, how far it stands out of the rest, with `hollow` (more is more of them) between two, outside
+# of `outer`; `inner`, how far in there are leaves (shares of the way to the crown's outline); `bridge`,
+# how wide a gap the crown's surface closes over, `deep`, how far under that the dark inside is, metres;
+# `level`, how flat its sprays lie, `lift`, how much they turn up.
+GROWN = dict(wide=1.06, lobed=0.16, shoots=7, reach=0.5, open=78, limbs=6, mass=2.4, hollow=-0.5, outer=0.8, within=0.5, inner=0.52, bridge=0.8, shallow=0.4, deep=1.2, level=0.0, lift=0.35, side=1.15, bites=2)
+for spec in SPECIES.values():
+    if "tuft" in spec:
+        for key, value in GROWN.items():
+            spec.setdefault(key, value)
 
 # `size`: a leaf's length in metres, from and to. `wide`: its breadth beside the photograph's (a
 # frond's); a leaf's is in its shape (`SHAPES`).
@@ -183,7 +199,8 @@ def splat(field, lo, voxel, c, r, squash, soft):
                     field[i, j, k] = min(d, e) - h * h * soft * 0.25
 
 
-def crown_field(spec, rng):
+def mounded(spec, rng):
+    """A thicket's field: balls set on balls."""
     lobes, lobe_r, heads, head_r, head_lobe = grow_balls(spec, rng)
     voxel = float(np.clip(spec["radius"] / 40, 0.075, 0.17))
     lo = np.minimum(heads.min(0), lobes.min(0)) - 1.2
@@ -204,7 +221,194 @@ def crown_field(spec, rng):
         wide, deep = wide * spec["head"] / 0.8, deep * spec["head"] / 0.8
         n = ndimage.gaussian_filter(rng.standard_normal(size).astype(np.float32), max(wide / voxel, 0.6))
         field = field + n / n.std() * deep
-    return dict(field=field, lo=lo, voxel=voxel, lobes=lobes, lobe_r=lobe_r, heads=heads, head_r=head_r, head_lobe=head_lobe)
+    return dict(field=field, light=field, depth=field, lo=lo, voxel=voxel, lobes=lobes, heads=heads, head_lobe=head_lobe)
+
+
+UP = np.array([0.0, 1.0, 0.0])
+
+
+def ease(a, b, x):
+    x = np.clip((x - a) / (b - a), 0, 1)
+    return x * x * (3 - 2 * x)
+
+
+def outline(spec, rng):
+    """How far out of the crown a point is: 1 on its outline, which no two limbs reach alike, each with
+    its own mass of foliage standing out or falling back. Where a limb died there is a bite in it."""
+    R, up, under, flat = spec["radius"], spec["crown"], spec["under"], spec["flat"]
+    bulge = smooth_noise(rng, low=0.5, high=1.5); limb = smooth_noise(rng, waves=20, low=0.8 / spec["mass"], high=1.7 / spec["mass"])
+    bites = []
+    for _ in range(spec["bites"]):
+        x, z = rng.normal(size=2)
+        bites.append((unit(np.array([x, rng.uniform(0.1, 0.9), z])), rng.uniform(0.72, 0.86), rng.uniform(0.18, 0.4)))
+
+    def reaches(d):
+        grow = 1 + spec["uneven"] * bulge(d) + spec["lobed"] * limb(d * [R, up, R])
+        for way, wide, deep in bites:
+            grow = grow - deep * ease(wide, 1.0, d @ way)
+        return np.maximum(grow, 0.3)
+
+    # (whatever its shape it shades as much ground as its radius says: the forest is planted by that)
+    side = sphere_points(4000); side = side[np.abs(side[:, 1]) < 0.4]
+    full = spec["wide"] / np.sqrt((reaches(side) ** 2).mean())
+
+    def out(p):
+        high = np.where(p[:, 1] > 0, up, under)
+        e = ((np.hypot(p[:, 0], p[:, 2]) / R) ** flat + (np.abs(p[:, 1]) / high) ** flat) ** (1 / flat)
+        return e / (reaches(unit(p)) * full)
+
+    return out
+
+
+def places(spec, rng, out):
+    """Where there is light for a tuft of leaves: in the outer part of the crown, in masses a limb wide
+    with hollows between some of them."""
+    R, up, under = spec["radius"], spec["crown"], spec["under"]
+    box = np.array([2.6 * R, (up + under) * 1.3, 2.6 * R])
+    p = rng.random((int(box.prod() / (0.3 * spec["tuft"]) ** 3 * 0.5), 3)) * box - np.array([1.3 * R, under * 1.15, 1.3 * R])
+    e = out(p)
+    # (flat masses for flat sprays)
+    mass = smooth_noise(rng, waves=24, low=0.92 / spec["mass"], high=2.2 / spec["mass"])(p * [1, 1 + 2.2 * spec["level"], 1])
+    keep = (e < 1) & (e > spec["inner"]) & (p[:, 1] > -under * rng.uniform(0.45, 1.0, len(p)))
+    # (only in its outer part: what is seen in a hollow is leaves further in)
+    keep &= np.where(e > spec["outer"], mass > spec["hollow"], rng.random(len(p)) < spec["within"])
+    return p[keep]
+
+
+def branches(spec, rng):
+    """The crown's skeleton: limbs from the fork, and from them branches that grow towards places with
+    light until one has come near each (Runions, Lane and Prusinkiewicz, "Modeling Trees with a
+    Space Colonization Algorithm", 2007). Nodes, the node each grew from, the crown's outline."""
+    from scipy.cluster.vq import kmeans2
+    out = outline(spec, rng); left = places(spec, rng, out); height = spec["trunk"]; step = 0.5 * spec["tuft"]
+    fork = np.array([0.0, -min(spec["under"] * 0.9, height * 0.3) if not spec.get("layers") else -height * 0.42, 0.0])
+    centres, _ = kmeans2(left[rng.permutation(len(left))[:1500]], spec["limbs"], minit="++", seed=int(rng.integers(1 << 30)))
+    nodes, parent = [fork], [-1]
+    for c in centres:
+        way = (c - fork) * rng.uniform(0.5, 0.7)
+        knee = fork + way * np.array([0.35, 0.62, 0.35]) + rng.normal(0, 0.05, 3) * np.linalg.norm(way)
+        last = 0
+        for q in curve(fork, knee, fork + way, max(3, int(np.linalg.norm(way) / step)))[1:]:
+            nodes.append(q); parent.append(last); last = len(nodes) - 1
+    for turn in range(120):
+        if not len(left):
+            break
+        at = np.array(nodes)
+        # (each place draws the branch nearest to it: at first from any distance)
+        near, k = cKDTree(at).query(left, distance_upper_bound=4.5 * spec["tuft"] if turn > 12 else np.inf)
+        ok = np.isfinite(near)
+        if not ok.any():
+            break
+        pull = np.zeros_like(at); np.add.at(pull, k[ok], unit(left[ok] - at[k[ok]]))
+        grew = np.unique(k[ok])
+        ahead = np.array([at[g] - at[parent[g]] if parent[g] >= 0 else UP for g in grew])
+        way = unit(unit(pull[grew]) + 0.35 * unit(ahead) + 0.08 * UP + rng.normal(0, 0.16, (len(grew), 3)))
+        new = at[grew] + way * step
+        free = cKDTree(at).query(new)[0] > step * 0.55
+        if not free.any():
+            break
+        nodes += list(new[free]); parent += [int(g) for g in grew[free]]
+        left = left[cKDTree(new[free]).query(left)[0] > 1.02 * spec["tuft"]]
+    return dict(nodes=np.array(nodes), parent=np.array(parent), out=out, fork=fork)
+
+
+def tufts(spec, b, rng):
+    """Where leaves grow: at the branches' ends, and on short side shoots wherever one leaves room. The
+    places, which way each faces, how strong it is, how much of the light it gets."""
+    nodes, parent = b["nodes"], b["parent"]
+    bears = np.bincount(parent[parent >= 0], minlength=len(nodes)) > 0
+    R, up, under = spec["radius"], spec["crown"], spec["under"]
+    e = b["out"](nodes); tip = ~bears & (parent >= 0)
+    along = bears & (parent >= 0) & (e > spec["inner"] * 0.95) & (nodes[:, 1] > -under * 0.8)
+    tree = cKDTree(nodes); taken, free = [], np.ones(len(nodes), bool)
+    for i in np.r_[rng.permutation(np.flatnonzero(tip)), rng.permutation(np.flatnonzero(along))]:
+        if tip[i] or free[i]:
+            taken.append(i); free[tree.query_ball_point(nodes[i], spec["tuft"] * spec["side"])] = False
+    k = np.array(taken); at = nodes[k]
+    ahead = unit(at - nodes[parent[k]]); away = unit(at * [1, 1.2, 1] / np.array([R, up, R]))
+    across = rng.normal(0, 1, ahead.shape); across = unit(across - ahead * (across * ahead).sum(1, keepdims=True))
+    axis = unit(np.where(tip[k][:, None], ahead * 0.5, across * 0.8) + away * 0.6 + UP * spec["lift"] + rng.normal(0, 0.16, ahead.shape))
+    strong = rng.lognormal(0, 0.3, len(k)).clip(0.55, 1.75) * np.where(tip[k], 1.0, 0.85)
+    # (what hangs low or far in, in its own crown's shade, bears little)
+    lit = (ease(-1.0, 0.25, at[:, 1] / under) * 0.6 + 0.4) * (0.55 + 0.45 * ease(0.5, 0.85, e[k]))
+    return at, axis, strong, lit
+
+
+def leafy_shoots(spec, at, axis, strong, lit, rng):
+    """The shoots of each tuft, fanned out about its axis, the middle ones the longest: where each ends,
+    which way it points, whose it is."""
+    n = np.maximum((spec["shoots"] * strong ** 1.2 * lit + rng.random(len(at))).astype(int), 2)
+    which = np.repeat(np.arange(len(at)), n); k = np.concatenate([np.arange(m) for m in n])
+    share = (k + rng.random(len(k))) / n[which]
+    c = 1 - (1 - np.cos(np.radians(spec["open"]))) * share; s = np.sqrt(np.maximum(1 - c * c, 0))
+    turn = k * 2.399963 + rng.uniform(0, 2 * np.pi, len(at))[which] + rng.normal(0, 0.3, len(k))
+    a = unit(np.cross(axis, np.where(np.abs(axis[:, 1:2]) < 0.9, [[0.0, 1.0, 0.0]], [[1.0, 0.0, 0.0]]))); b = np.cross(axis, a)
+    way = axis[which] * c[:, None] + a[which] * (s * np.cos(turn))[:, None] + b[which] * (s * np.sin(turn))[:, None]
+    way = unit(way * [1, 1 - 0.75 * spec["level"], 1])
+    long = spec["reach"] * strong[which] ** 0.8 * rng.uniform(0.45, 1.15, len(k)) * (1.2 - 0.45 * share)
+    return at[which] + way * long[:, None], unit(way * 0.8 + UP * 0.3 * (1 - spec["level"]) + rng.normal(0, 0.2 - 0.1 * spec["level"], way.shape)), which
+
+
+def branched(spec, rng):
+    """A tree's or a shrub's field, from the leafy shoots its branches bear. `field`: its surface, closed
+    where there is nothing to be seen but its inside. `light`: what keeps the light out, the tufts
+    and the dark inside. `depth`: how far out of the crown as a whole."""
+    b = branches(spec, rng)
+    at, axis, strong, lit = tufts(spec, b, rng)
+    ends, ways, which = leafy_shoots(spec, at, axis, strong, lit, rng)
+    leaf = np.mean(LEAVES[spec["leaf"]]["size"])
+    voxel = float(np.clip(spec["radius"] / 48, 0.07, 0.15))
+    lo = ends.min(0) - 1.3; size = np.ceil((ends.max(0) + 1.3 - lo) / voxel).astype(int)
+    tufted = np.full(size, 0.75, np.float32)
+    splat(tufted, lo, voxel, ends - ways * leaf * 0.35, np.full(len(ends), leaf * 0.72), 0.9, 0.22)
+    c = dict(lo=lo, voxel=voxel, skeleton=b, tufts=at, ends=ends, ways=ways, which=which)
+    if spec.get("layers"):
+        return dict(c, field=tufted, light=tufted, depth=tufted)
+    g = np.stack(np.meshgrid(*[lo[a] + np.arange(size[a]) * voxel for a in range(3)], indexing="ij"), -1).reshape(-1, 3)
+    within = (b["out"](g) < spec["inner"] * 0.95) & (g[:, 1] > -spec["under"] * 0.35)
+    solid = (ndimage.distance_transform_edt(tufted > 0) * voxel < spec["bridge"]) | within.reshape(size)
+    hull = (spec["bridge"] - ndimage.distance_transform_edt(ndimage.binary_fill_holes(solid)) * voxel).astype(np.float32)
+    hull = ndimage.gaussian_filter(hull, 0.16 / voxel)
+    rough = rng.standard_normal(size).astype(np.float32)
+    for wide, amount in ((0.5, 0.13), (0.22, 0.07)):
+        wide, amount = wide * spec["tuft"] / 0.6, amount * spec["tuft"] / 0.6
+        n = ndimage.gaussian_filter(rough, max(wide / voxel, 0.6)); hull += n / n.std() * amount
+    return dict(c, field=np.minimum(tufted, hull + spec["shallow"] * spec["tuft"] / 0.6), light=np.minimum(tufted, hull + spec["deep"]), depth=hull, inside=hull + spec["deep"])
+
+
+def crown_field(spec, rng):
+    return branched(spec, rng) if "tuft" in spec else mounded(spec, rng)
+
+
+def tones(c, spec, p):
+    """How light the foliage is at each of some places: a thicket's by its heads and lobes; a tree's goes
+    over from one shoot's to the next (one a head, with an edge round it, was a patchwork)."""
+    rng = np.random.default_rng(spec["seed"] * 31 + 7)
+    if "heads" in c:
+        _, head = cKDTree(c["heads"]).query(p)
+        return np.exp(rng.normal(0, 0.16, len(c["heads"]))[head] + rng.normal(0, 0.12, len(c["lobes"]))[c["head_lobe"][head]])
+    size = spec["tuft"] / 0.6
+    return np.exp(0.26 * smooth_noise(rng, 24, 1.7 / size, 3.4 / size)(p) + 0.2 * smooth_noise(rng, 16, 0.45 / size, 1.0 / size)(p))
+
+
+def daylight(c, spec, p, n):
+    """The share of the sky's light each place on or in a plant gets (`openness`). In a crown one sees
+    into, leaves pass on much of what falls on them: its hollows are dim, not black."""
+    floor = spec["crown"] * 0.15 if spec["trunk"] > 1 else -9.0
+    sky = openness(c["light"], c["lo"], c["voxel"], p, n, 7.0, floor)
+    return 1 - (1 - sky) ** 1.45 if "tuft" in spec else sky
+
+
+def creases(c, spec, p, around):
+    """On a tuft (1) or in a crease between two (0): what is around a place, over some reaches."""
+    at = lambda f: ndimage.map_coordinates(f, ((p - c["lo"]) / c["voxel"]).T, order=1, mode="nearest")
+    size = spec["head"] / 0.8
+    q = sum(w * np.clip(at(ndimage.gaussian_filter(c["field"], reach * size / c["voxel"])) / (deep * size), -1, 1) for reach, deep, w in around)
+    if "tuft" in spec:
+        # (a tree's tufts stand out further than the heads did that the light was matched with: as much
+        # of the crown light, and of it dark, as there)
+        q = (q - q.mean()) / max(q.std(), 1e-6) * 0.4 + 0.18
+    return np.clip(0.5 + 0.5 * q, 0, 1)
 
 
 @nb.njit(fastmath=True)
@@ -272,7 +476,9 @@ def core(c, deep):
     """The surface `deep` metres inside the crown's, coarse: the foliage behind the leaves."""
     from skimage import measure
     step = max(1, int(round(0.34 / c["voxel"])))
-    field = ndimage.gaussian_filter(c["field"], step / 2.5)[::step, ::step, ::step]
+    if "inside" in c:
+        deep = 0.0
+    field = ndimage.gaussian_filter(c.get("inside", c["field"]), step / 2.5)[::step, ::step, ::step]
     v, f, _, _ = measure.marching_cubes(np.pad(field, 1, constant_values=0.75), -deep)
     p = (v - 1) * c["voxel"] * step + c["lo"]
     n = vertex_normals(p, f)
@@ -681,20 +887,71 @@ def curve(a, b, c, n):
     return a * (1 - t) ** 2 + 2 * b * t * (1 - t) + c * t * t
 
 
-def wood(spec, c, rng):
-    """Trunk, limbs to groups of lobes, branches to the lobes, twigs to their heads: the twigs last.
-    And how many triangles come before them, which are all that is drawn from afar."""
-    from scipy.cluster.vq import kmeans2
-    lobes, parts, twigs = c["lobes"], [], []
+def trunk(spec, fork, rng):
+    """A trunk's way from the ground to the fork, its thickness there, and its tube."""
     height = spec["trunk"]
     thick = 0.05 + 0.032 * spec["radius"] + 0.012 * height
-    fork = np.array([0.0, -min(spec["under"] * 0.9, height * 0.3) if not spec.get("layers") else -height * 0.42, 0.0])
     lean = rng.uniform(-0.06, 0.06, 2) * height
     foot = np.array([lean[0], -height - 0.8, lean[1]])
     bend = (foot + fork) / 2 + np.array([rng.uniform(-0.04, 0.04) * height, 0, rng.uniform(-0.04, 0.04) * height])
     path = curve(foot, bend, fork, 9)
     flare = 1 + 0.7 * np.exp(-np.linspace(0, 1, 9) * 9)
-    parts.append(tube(path, np.linspace(thick, thick * 0.72, 9) * flare, 11))
+    return path, thick, tube(path, np.linspace(thick, thick * 0.72, 9) * flare, 11)
+
+
+def grown_wood(spec, c, rng):
+    """Trunk and branches, each as thick as what it carries wants it, from a trunk's thickness at the fork
+    to a pencil's at the last bud; then the thinnest of them and the twigs to the shoots. And how many
+    triangles come before those."""
+    b = c["skeleton"]; nodes, parent = b["nodes"], b["parent"]; n = len(nodes)
+    _, thick, stem = trunk(spec, b["fork"], rng)
+    bears = [[] for _ in range(n)]
+    for i in range(1, n):
+        bears[parent[i]].append(i)
+    load = np.zeros(n)
+    for i in range(n - 1, -1, -1):
+        load[i] = sum(load[k] for k in bears[i]) if bears[i] else 1.0
+    r = 0.0065 * (thick * 0.72 / 0.0065) ** (np.log(load) / np.log(load[0]))
+    on = [max(k, key=lambda j: load[j]) if k else -1 for k in bears]
+    # (a branch bends, it does not turn a corner at every bud)
+    p = nodes.copy()
+    for _ in range(3):
+        q = p.copy()
+        for i in range(1, n):
+            if on[i] >= 0:
+                q[i] = 0.5 * p[i] + 0.25 * p[parent[i]] + 0.25 * p[on[i]]
+        p = q
+    limbs, left = [], [(0, k) for k in bears[0]]
+    while left:
+        a, i = left.pop(); way = [a, i]
+        while on[i] >= 0:
+            left += [(i, k) for k in bears[i] if k != on[i]]; way.append(on[i]); i = on[i]
+        rr = r[way].copy(); rr[0] = min(rr[0], rr[1] * 1.25)
+        # (fewer rings where it is straight and as thick)
+        keep = [0]
+        for j in range(1, len(way) - 1):
+            if rr[j] < 0.72 * rr[keep[-1]] or np.linalg.norm(p[way[j]] - p[way[keep[-1]]]) > max(0.8 * spec["tuft"] / 0.6, rr[j] * 9):
+                keep.append(j)
+        keep.append(len(way) - 1)
+        sides = 8 if rr[0] > 0.1 else 6 if rr[0] > 0.05 else 4 if rr[0] > 0.028 else 3
+        limbs.append((rr[0], tube(p[way][keep], rr[keep], sides)))
+    limbs.sort(key=lambda l: -l[0])
+    stout, fine = [l for s, l in limbs if s > 0.02], [l for s, l in limbs if s <= 0.02]
+    long = np.linalg.norm(c["ends"] - c["tufts"][c["which"]], axis=1)
+    twigs = [tube(np.stack([c["tufts"][c["which"][s]], c["ends"][s] - c["ways"][s] * 0.03]), [0.0045, 0.002], 3) for s in np.flatnonzero(long > 0.72 * spec["reach"])]
+    return join([stem] + stout + fine + twigs), len(stem[2]) + sum(len(l[2]) for l in stout)
+
+
+def wood(spec, c, rng):
+    """Trunk, limbs to groups of lobes, branches to the lobes, twigs to their heads: the twigs last.
+    And how many triangles come before them, which are all that is drawn from afar."""
+    if "skeleton" in c:
+        return grown_wood(spec, c, rng)
+    from scipy.cluster.vq import kmeans2
+    lobes, twigs = c["lobes"], []
+    fork = np.array([0.0, -min(spec["under"] * 0.9, spec["trunk"] * 0.3), 0.0])
+    path, thick, stem = trunk(spec, fork, rng)
+    parts = [stem]
     groups = max(3, min(8, round(len(lobes) / 6)))
     centres, which = kmeans2(lobes + rng.normal(0, 0.01, lobes.shape), groups, minit="++", seed=int(rng.integers(1 << 30)))
     for g in range(groups):
@@ -757,16 +1014,9 @@ def form(name, c, spec):
     r = r[k]; p = foot + d * size * r[:, None]
     g = np.stack([at(a, p) for a in np.gradient(smooth)], -1)
     n = g / np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-9)
-    floor = spec["crown"] * 0.15 if spec["trunk"] > 1 else -9.0
-    sky = openness(field, lo, voxel, p, n, 7.0, floor)
-    # On a head or in a crease: what is around it, over a forearm and over an arm's length
-    crease = sum(w * np.clip(at(ndimage.gaussian_filter(field, reach * spec["head"] / 0.8 / voxel), p) / (deep * spec["head"] / 0.8), -1, 1)
-                 for reach, deep, w in ((0.22, 0.09, 0.5), (0.5, 0.24, 0.5)))
-    crease = np.clip(0.5 + 0.5 * crease, 0, 1)
-    # A tone a head, and one a lobe
-    rng = np.random.default_rng(spec["seed"] * 31 + 7)
-    _, head = cKDTree(c["heads"]).query(p)
-    tone = np.exp(rng.normal(0, 0.16, len(c["heads"]))[head] + rng.normal(0, 0.12, len(c["lobes"]))[c["head_lobe"][head]])
+    sky = daylight(c, spec, p, n)
+    crease = creases(c, spec, p, ((0.22, 0.09, 0.5), (0.5, 0.24, 0.5)))
+    tone = tones(c, spec, p)
     to8 = lambda a: (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8).reshape(FORM, FORM)
     os.makedirs(f"{OUT}/forms", exist_ok=True)
     Image.fromarray(np.dstack([to8(n[:, 0] * 0.5 + 0.5), to8(n[:, 1] * 0.5 + 0.5), to8(n[:, 2] * 0.5 + 0.5), to8(sky)])).save(f"{OUT}/forms/{name}_a.png")
@@ -829,19 +1079,26 @@ def grow(name, outlines):
     rng = np.random.default_rng(spec["seed"] * 7919 + 5)
     c = crown_field(spec, rng)
     p, n, f = surface(c, 0.36 * spec["head"])
-    floor = spec["crown"] * 0.15 if spec["trunk"] > 1 else -9.0
-    sky = openness(c["field"], c["lo"], c["voxel"], p, n, 7.0, floor)
-    # Sprigs, evenly over the surface; none in the deepest hollows
-    q, m, area = scatter(p, n, f, 300.0, rng)
-    i = spread(q, spec["sprigs"] * 0.86, rng)
-    q, m = q[i], m[i]
+    sky = daylight(c, spec, p, n)
     tree = cKDTree(p)
-    dark = sky[tree.query(q)[1]]
-    keep = dark > 0.05
-    q, m, dark = q[keep], m[keep], dark[keep]
-    point = m * 0.8 + np.array([0, 0.45, 0]) + rng.standard_normal(m.shape) * 0.28
-    point /= np.linalg.norm(point, axis=1, keepdims=True)
-    stem, direction, face, length = sprig_leaves(q + m * rng.uniform(-0.12, 0.1, (len(q), 1)), point, spec["leaf"], rng)
+    if "ends" in c:
+        # The shoots its branches bear, but for those that no light gets to
+        dark = daylight(c, spec, c["ends"] + c["ways"] * 0.15, unit(c["ways"] + UP * 0.5))
+        keep = dark > 0.05
+        c["ends"], c["ways"], c["which"], dark = c["ends"][keep], c["ways"][keep], c["which"][keep], dark[keep]
+        q = c["ends"]
+        stem, direction, face, length = sprig_leaves(q, c["ways"], spec["leaf"], rng)
+    else:
+        # Sprigs, evenly over the surface; none in the deepest hollows
+        q, m, _ = scatter(p, n, f, 300.0, rng)
+        i = spread(q, spec["sprigs"] * 0.86, rng)
+        q, m = q[i], m[i]
+        dark = sky[tree.query(q)[1]]
+        keep = dark > 0.05
+        q, m, dark = q[keep], m[keep], dark[keep]
+        point = m * 0.8 + np.array([0, 0.45, 0]) + rng.standard_normal(m.shape) * 0.28
+        point /= np.linalg.norm(point, axis=1, keepdims=True)
+        stem, direction, face, length = sprig_leaves(q + m * rng.uniform(-0.12, 0.1, (len(q), 1)), point, spec["leaf"], rng)
     count = LEAVES[spec["leaf"]]["count"]
     # (how deep in the shade each leaf is picks its band of the atlas, the first the lightest)
     open_ = np.repeat(dark, count) * rng.uniform(0.75, 1.2, len(stem)) * (0.72 + 0.4 * np.tile(np.arange(count) / count, len(q)))
@@ -867,7 +1124,7 @@ def grow(name, outlines):
     # (how far out of the surface its middle is, in leaf lengths, and some chance)
     levels = levels()
     middle = levels[0][0].mean(1)
-    stands = ndimage.map_coordinates(c["field"], ((middle - c["lo"]) / c["voxel"]).T, order=1, mode="nearest")
+    stands = ndimage.map_coordinates(c["depth"], ((middle - c["lo"]) / c["voxel"]).T, order=1, mode="nearest")
     stands = stands / length.mean() + np.random.default_rng(spec["seed"] + 99).uniform(0, 0.35, len(stands))
     save_leaves(f"{OUT}/{name}.leaves", stem, [(a + up, place(u), n_, t, k) for a, u, n_, t, k in levels], (cp + up, cn, cu, cf), length.mean(), stands)
     wp, p = wp + up, p + up
@@ -881,7 +1138,8 @@ def grow(name, outlines):
         uv = np.c_[code + 0.02 + 0.93 * rank, sky]
         h.write(np.c_[p, n, uv].astype("<f4").tobytes()); h.write(f.astype("<u4").tobytes())
     seen = form(name, c, spec)
-    print(f"{name}: form {100 * seen:.0f} % met, {len(c['lobes'])} lobes, {len(c['heads'])} heads, {area:.0f} m2 of surface, {len(stem)} leaves ({len(lt)} triangles), core {len(cf)}, wood {len(wt)}, "
+    made = f"{len(c['tufts'])} tufts, {len(q)} shoots" if "ends" in c else f"{len(c['heads'])} heads, {len(q)} sprigs"
+    print(f"{name}: form {100 * seen:.0f} % met, {made}, {len(stem)} leaves, openness {(0.81 * (1 - (band + 0.5) / BANDS)).mean():.2f}, core {len(cf)}, wood {len(wt)} ({stout} stout), "
           f"shell {len(f)}, openness {sky.mean():.2f}, {time.time() - start:.1f} s", flush=True)
     return c, (p - up, n, f, sky)
 
@@ -1035,11 +1293,9 @@ def from_above(name):
         y[j] = h + step * np.clip(-f[hit] / np.maximum(before[j] - f[hit], 1e-6), 0, 1); met[j] = True; before[i] = f
     i = np.flatnonzero(met); p = np.c_[x[i], y[i], z[i]]
     nrm = np.stack([at(a, p) for a in np.gradient(smooth)], -1); nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
-    sky = openness(field, lo, voxel, p, nrm, 7.0, spec["crown"] * 0.15 if spec["trunk"] > 1 else -9.0)
-    crease = np.clip(0.5 + 0.5 * np.clip(at(ndimage.gaussian_filter(field, 0.3 * spec["head"] / 0.8 / voxel), p) / (0.13 * spec["head"] / 0.8), -1, 1), 0, 1)
-    rng = np.random.default_rng(spec["seed"] * 31 + 7)
-    _, head = cKDTree(c["heads"]).query(p)
-    tone = np.exp(rng.normal(0, 0.16, len(c["heads"]))[head] + rng.normal(0, 0.12, len(c["lobes"]))[c["head_lobe"][head]])
+    sky = daylight(c, spec, p, nrm)
+    crease = creases(c, spec, p, ((0.3, 0.13, 1.0),))
+    tone = tones(c, spec, p)
     out = np.zeros((n * n, 7), np.float32); out[:, 0] = -9.0; out[:, 2] = 1.0
     out[i] = np.c_[y[i] + spec["trunk"], nrm, sky, crease, tone]
     return out.reshape(n, n, 7)

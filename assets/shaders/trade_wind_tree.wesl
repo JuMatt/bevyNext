@@ -464,7 +464,8 @@ fn fragment(
             }
         } else {
             let in_crown = 1.0 - smoothstep(0.9, 1.2, depth);
-            let shade = mix(1.0, 0.35, in_crown * far);
+            // (near by too: twigs among leaves are in their shade, and stood there as bright sticks)
+            let shade = mix(1.0, mix(0.5, 0.35, far), in_crown);
             pbr_input.diffuse_occlusion *= shade;
             pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * shade, pbr_input.material.base_color.a);
         }
