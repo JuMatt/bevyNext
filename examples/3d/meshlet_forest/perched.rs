@@ -119,6 +119,26 @@ fn change(
     }
 }
 
+/// The same for the flock's: where one has come down and shut its wings, the standing model.
+fn change_flock(
+    time: Res<Time>,
+    flock: Query<(&super::journey_life::Rig, &super::journey_life::Creature)>,
+    mut stood: Query<(&mut Perched, &mut Visibility), Without<Hers>>,
+    mut flying: Query<&mut Visibility, Without<Perched>>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    for (rig, creature) in &flock {
+        let (Some(model), Some(standing)) = (rig.model, rig.stood) else { continue };
+        let Ok((mut perched, mut visible)) = stood.get_mut(standing) else { continue };
+        let on = creature.effort < 0.0 && rig.shut() && perched.weights.is_some();
+        visible.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
+        if let Ok(mut v) = flying.get_mut(model) {
+            v.set_if_neq(if on { Visibility::Hidden } else { Visibility::Inherited });
+        }
+        perched.alight = if on { perched.alight * (-3.2 * dt).exp() } else { 1.0 };
+    }
+}
+
 /// Breathing, glancing about, settling.
 fn live(
     time: Res<Time>,
@@ -165,6 +185,6 @@ pub struct PerchedPlugin;
 
 impl Plugin for PerchedPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (add_hers, change.after(super::fly).before(super::chase_camera).run_if(in_state(super::Screen::Playing)), live.after(change)));
+        app.add_systems(Update, (add_hers, change.after(super::fly).before(super::chase_camera).run_if(in_state(super::Screen::Playing)), live.after(change), change_flock.before(live)));
     }
 }

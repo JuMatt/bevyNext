@@ -276,8 +276,10 @@ pub struct Life {
     pub marked: Option<Thermal>,
     /// How many courses of the stone platform stand (-1: none of it).
     pub marae_stage: i32,
-    /// Flock birds settle by the player's perch instead of circling it.
+    /// Flock birds settle by the player's perch instead of circling it: on these places (the top of
+    /// what is under their feet, and the way they face), or beside her when there are none.
     pub roost: bool,
+    pub seats: Vec<(Vec3, Vec3)>,
     /// How many times faster than life the canoe sails (the story's test speed, less one).
     pub hurry: f32,
     /// What made a sound this frame (what, how big, where): played by the journey's `world_sound`.
@@ -317,13 +319,22 @@ pub struct Rig {
     /// Shoulder and hand of each wing, the tail's base, the streamer's base and middle: each
     /// with its rest rotation and its parent's rotation in the model.
     bones: [Option<(Entity, Quat, Quat)>; 7],
-    model: Option<Entity>,
+    pub model: Option<Entity>,
+    /// The model it has when it sits ([`super::perched`]).
+    pub stood: Option<Entity>,
     phase: f32,
     flapping: f32,
     fold: f32,
     bank: f32,
     wave: f32,
     last: Vec3,
+}
+
+impl Rig {
+    /// Its wings are shut.
+    pub fn shut(&self) -> bool {
+        self.fold > 0.965
+    }
 }
 
 /// The parts of a sea animal's model that move (`<name>_fluke` or `_tail`, `_fin_l`, `_fin_r`),
@@ -956,7 +967,8 @@ pub fn spawner(
                             Visibility::Inherited,
                         ))
                         .id();
-                    commands.entity(root).insert(Rig { phase: h(5) * TAU, wave: h(7) * TAU, model: Some(scene), ..default() });
+                    let stood = super::perched::spawn(&mut commands, &server, root, serial);
+                    commands.entity(root).insert(Rig { phase: h(5) * TAU, wave: h(7) * TAU, model: Some(scene), stood: Some(stood), ..default() });
                 }
                 Kind::Pile(v) => {
                     let name = ["tern", "booby", "noddy"][v as usize % 3];
@@ -1407,10 +1419,35 @@ pub fn creatures(
                     let r = if life.roost { 1.2 + 0.5 * rank } else { 14.0 + 3.0 * rank };
                     let up = if life.roost { 0.3 } else { 5.0 + 2.0 * (c.index % 4) as f32 };
                     wanted = here + Vec3::new(a.cos() * r, up, a.sin() * r);
+                    speed_cap = 16.0;
                     if life.roost {
                         wanted = here + right.with_y(0.0) * (side * rank * 0.5) + Vec3::Y * 0.02;
+                        if let Some(&(at, facing)) = life.seats.get(c.index) {
+                            // (each comes in when the one before it is down, from in front and over
+                            // the branch; on it, it is still)
+                            let wait = 0.8 * c.index as f32;
+                            c.timer = if c.state == 1 { c.timer + dt } else { 0.0 };
+                            c.state = 1;
+                            if c.timer < wait {
+                                wanted = at + Vec3::new(a.cos() * 11.0, 4.0 + 0.6 * rank, a.sin() * 11.0);
+                            } else {
+                                let left = c.at.distance(at + Vec3::Y * PERCH_REST);
+                                wanted = at + Vec3::Y * (PERCH_REST + (left * 0.35).min(1.5)) + facing * (left * 0.12).min(0.8);
+                                speed_cap = 3.0 + left * 1.1;
+                                if left < 0.22 {
+                                    c.at = c.at.lerp(at + Vec3::Y * PERCH_REST, 1.0 - (-9.0 * dt).exp());
+                                    c.vel = Vec3::ZERO;
+                                    c.effort = -1.0;
+                                    t.translation = origin.render(c.at);
+                                    t.rotation = t.rotation.slerp(Transform::IDENTITY.looking_to(facing, Vec3::Y).rotation, 1.0 - (-5.0 * dt).exp());
+                                    continue;
+                                }
+                            }
+                        }
                     }
-                    speed_cap = 16.0;
+                }
+                if !perched {
+                    c.state = 0;
                 }
                 let to = wanted - c.at;
                 // (the leader's own way, and what closes the gap: chasing the place alone,

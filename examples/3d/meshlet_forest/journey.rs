@@ -204,6 +204,10 @@ impl Sky {
 pub struct Journey {
     pub chapter: usize,
     pub beat: usize,
+    /// Seconds she has rested on the beat's perch ([`Ctx::rested`]).
+    rest: f32,
+    /// Started at a later beat (a test): the clock jumps to its hour.
+    snap_clock: bool,
     /// Seconds in the beat, and four counters a beat may use, cleared when it changes.
     pub t: f32,
     pub acc: [f32; 4],
@@ -274,6 +278,8 @@ impl Default for Journey {
         Self {
             chapter: 0,
             beat: 0,
+            rest: 0.0,
+            snap_clock: false,
             t: 0.0,
             acc: [0.0; 4],
             first: true,
@@ -359,6 +365,88 @@ struct Places {
     tahiti_top: Vec3,
     /// The rocks put at the ledge and on the summit.
     rocks: Vec<crate::props::Placed>,
+    /// The dead trees she roosts in: on Maiao, by the bay, over the camp.
+    snags: [Snag; 3],
+}
+
+/// A dead tree standing over the forest (`docs/trade_wind/snag.py`), where a bird that comes in from
+/// the sea can settle: the top of a canopy is no place for long wings, and the roosts were points in
+/// the air over one.
+struct Snag {
+    base: Vec3,
+    yaw: f32,
+    scale: f32,
+    /// Where birds sit, the top of the branch under their feet, and the way each faces; hers first.
+    seats: Vec<(Vec3, Vec3)>,
+}
+
+/// How high the model's perch is.
+const SNAG_PERCH: f32 = 24.0;
+
+impl Snag {
+    /// One in the forest about `near`, its perch well over the crowns and with an open view to `view`.
+    fn find(dem: &tahiti::Dem, near: Vec2, reach: f32, view: Vec2) -> Self {
+        let step = (reach / 24.0).clamp(5.0, 15.0);
+        let n = (reach / step) as i32;
+        let over = |h: f32| ((h + 6.5) / SNAG_PERCH).clamp(0.6, 1.15);
+        let mut best = (f32::MIN, near);
+        for j in -n..=n {
+            for i in -n..=n {
+                let q = near + Vec2::new(i as f32, j as f32) * step;
+                let (g, cover) = (dem.ground(q.x, q.y), dem.forest_cover(q.x, q.y));
+                let off = q.distance(near);
+                if g < 1.5 || cover < 0.45 || off > reach || dem.slope(q.x, q.y) > 0.9 || dem.rivers.nearest(q.x, q.y).is_some_and(|(d, _, half, _)| d < half + 6.0) {
+                    continue;
+                }
+                let eye = g + SNAG_PERCH * over(dem.canopy_height(q.x, q.y));
+                let way = (view - q).normalize_or(Vec2::X);
+                // (how far under the eye the highest thing before it stays, as a slope)
+                let open = (1..24)
+                    .map(|k| {
+                        let d = k as f32 * 18.0;
+                        let p = q + way * d;
+                        (eye - dem.ground(p.x, p.y) - dem.canopy_height(p.x, p.y)) / d
+                    })
+                    .fold(f32::MAX, f32::min);
+                // (and whether `view` itself is seen, not hidden behind the trees before it)
+                let far = view.distance(q).max(1.0);
+                let low = dem.ground(view.x, view.y).max(0.0) + 1.5;
+                let sees = (1..40)
+                    .map(|k| {
+                        let s = k as f32 / 40.0;
+                        let p = q + (view - q) * s;
+                        if s * far < 4.0 || (1.0 - s) * far < 6.0 { f32::MAX } else { eye + (low - eye) * s - dem.ground(p.x, p.y) - dem.canopy_height(p.x, p.y) }
+                    })
+                    .fold(f32::MAX, f32::min);
+                let score = open.clamp(-0.6, 0.12) * 3.0 - off / reach * 0.5 + cover * 0.2 + (sees / 8.0).clamp(-1.0, 0.25) * 0.8;
+                if score > best.0 {
+                    best = (score, q);
+                }
+            }
+        }
+        let q = best.1;
+        let way = (view - q).normalize_or(Vec2::X);
+        let (base, yaw, scale) = (Vec3::new(q.x, dem.ground(q.x, q.y), q.y), (-way.x).atan2(-way.y), over(dem.canopy_height(q.x, q.y)));
+        let turn = Quat::from_rotation_y(yaw);
+        let root = std::env::var("BEVY_ASSET_ROOT").unwrap_or_else(|_| ".".into());
+        let text = std::fs::read_to_string(std::path::PathBuf::from(root).join("assets/trade_wind/journey/snag.seats")).unwrap_or_default();
+        let mut seats: Vec<(Vec3, Vec3)> = text
+            .lines()
+            .filter_map(|line| {
+                let v: Vec<f32> = line.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+                let [x, y, z, a, b] = v[..] else { return None };
+                Some((base + turn * (Vec3::new(x, y, z) * scale), turn * Vec3::new(a, 0.0, b)))
+            })
+            .collect();
+        if seats.is_empty() {
+            seats.push((base + turn * (Vec3::new(0.14, SNAG_PERCH, -5.65) * scale), turn * Vec3::NEG_Z));
+        }
+        Self { base, yaw, scale, seats }
+    }
+
+    fn prop(&self) -> Spawn {
+        Spawn::prop("snag", self.base, self.yaw, self.scale, 70)
+    }
 }
 
 /// The highest ground within `reach` of `p`.
@@ -403,23 +491,6 @@ fn beach_near(dem: &tahiti::Dem, p: Vec2, reach: f32) -> Vec3 {
                 if d < best.0 {
                     best = (d, Vec3::new(q.x, g, q.y));
                 }
-            }
-        }
-    }
-    best.1
-}
-
-/// A treetop near `p` to roost on: the canopy's top there.
-fn treetop_near(dem: &tahiti::Dem, p: Vec2, reach: f32) -> Vec3 {
-    let mut best = (0.0, Vec3::new(p.x, dem.ground(p.x, p.y) + 2.0, p.y));
-    let n = (reach / 20.0) as i32;
-    for j in -n..=n {
-        for i in -n..=n {
-            let q = p + Vec2::new(i as f32, j as f32) * 20.0;
-            let cover = dem.forest_cover(q.x, q.y);
-            let score = cover - q.distance(p) / reach * 0.5;
-            if dem.ground(q.x, q.y) > 1.0 && score > best.0 {
-                best = (score, Vec3::new(q.x, dem.ground(q.x, q.y) + dem.canopy_height(q.x, q.y) * 0.85 + 1.6, q.y));
             }
         }
     }
@@ -555,9 +626,15 @@ impl Places {
         let inland = (green - landing.xz()).normalize_or(Vec2::NEG_Y);
         let rise = landing.xz() + inland * (green.distance(landing.xz()) * 0.5).clamp(22.0, 60.0);
         let nest_tree = Vec3::new(rise.x, dem.ground(rise.x, rise.y), rise.y);
+        let off_maiao = (maiao_beach.xz() - maiao).normalize_or(Vec2::NEG_X);
+        let snags = [
+            Snag::find(dem, maiao_beach.xz() - off_maiao * 150.0, 400.0, maiao_beach.xz() + off_maiao * 400.0),
+            Snag::find(dem, at(-17.5060, -149.8580), 500.0, bay),
+            Snag::find(dem, camp.xz(), 170.0, camp.xz()),
+        ];
         Self {
             maiao_beach,
-            maiao_roost: treetop_near(dem, maiao_beach.xz() + (maiao - maiao_beach.xz()).normalize_or(Vec2::X) * 150.0, 400.0),
+            maiao_roost: snags[0].seats[0].0,
             sea_start: maiao + Vec2::new(-46_000.0, 3000.0),
             pile: maiao + Vec2::new(-9000.0, 1500.0),
             moorea_off: pass_out + Vec2::new(-2600.0, -3000.0),
@@ -565,14 +642,14 @@ impl Places {
             pass_mid: at(-17.4830, -149.8530),
             pass_in,
             bay,
-            bay_branch: treetop_near(dem, at(-17.5060, -149.8580), 500.0),
+            bay_branch: snags[1].seats[0].0,
             rotui_face: Vec3::new(face.x, dem.ground(face.x, face.y) + 60.0, face.y),
             rotui_top,
             thermal: at(-17.535, -149.835),
             ridge,
             whales: at(-17.535, -149.742),
             camp,
-            camp_roost: treetop_near(dem, camp.xz() + Vec2::new(0.0, 120.0), 400.0),
+            camp_roost: snags[2].seats[0].0,
             moorea_east: at(-17.53, -149.735),
             tahiti_west: at(-17.603, -149.640),
             ledge: ledge.1,
@@ -596,6 +673,7 @@ impl Places {
             village: Vec3::new(green.x, dem.ground(green.x, green.y), green.y),
             tahiti_top: summit,
             rocks,
+            snags,
         }
     }
 }
@@ -1161,6 +1239,7 @@ impl Ctx<'_> {
     fn next(&mut self) {
         self.j.beat += 1;
         self.j.t = 0.0;
+        self.j.rest = 0.0;
         self.j.acc = [0.0; 4];
         self.j.first = true;
         if self.j.log {
@@ -1200,6 +1279,21 @@ impl Ctx<'_> {
             Some(s) => *s = spot,
             None => self.spots.0.push(spot),
         }
+    }
+    /// She has sat on perch `id` for `seconds` of this beat.
+    fn rested(&mut self, id: u32, seconds: f32) -> bool {
+        if self.on(id) {
+            self.j.rest += self.dt;
+        }
+        self.j.rest > seconds
+    }
+    /// A roost offered: her place in the `k`th dead tree, and the flock's about her.
+    fn roost(&mut self, id: u32, k: usize) {
+        let snag = &self.p.snags[k];
+        let (at, facing) = snag.seats[0];
+        self.life.seats = snag.seats[1..].to_vec();
+        self.life.roost = true;
+        self.perch(id, at + Vec3::Y * life::PERCH_REST, facing);
     }
     fn on(&self, id: u32) -> bool {
         self.resting && self.hold == Some(id)
@@ -1309,6 +1403,7 @@ fn story(
             c.j.chapter = chapter;
             c.j.beat = 0;
             c.j.t = 0.0;
+            c.j.rest = 0.0;
             c.j.acc = [0.0; 4];
             c.j.first = true;
             c.j.settle = 2.5;
@@ -1320,6 +1415,7 @@ fn story(
             }
             enter(&mut c, chapter);
             c.j.beat = beat;
+            c.j.snap_clock = beat > 0;
             // (a test start late in the last chapter: the flock that came at its first beat)
             if chapter == 6 && beat >= 1 {
                 c.flock(c.j.flock_goal);
@@ -1416,6 +1512,11 @@ fn story(
     // The clock goes to the beat's hour, slowly enough to watch the light change
     let step = (c.j.clock_to - c.j.clock).clamp(-dt / 30.0, dt / 30.0);
     c.j.clock += step;
+    // (a test started at a later beat has that beat's light at once)
+    if c.j.snap_clock && c.j.t > 0.0 {
+        c.j.clock = c.j.clock_to;
+        c.j.snap_clock = false;
+    }
     if let Ok(mut line) = DEBUG.lock() {
         *line = format!(
             "chapter {} beat {} t {:.0}  clock {:.1}  stamina {:.0}  lift {:+.1}  flock {}/{}  canoe {:.0} m",
@@ -1463,6 +1564,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
     c.life.spawn.clear();
     c.life.flock_wanted = 0;
     c.life.roost = false;
+    c.life.seats.clear();
     c.j.dive = 0.0;
     c.j.silence = chapter == 5;
     c.spots.0.retain(|s| s.id < 10);
@@ -1501,6 +1603,7 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.life.canoe.place(p.pile + Vec2::new(-7000.0, 600.0), east);
             c.life.canoe.mode = CanoeMode::Hold;
             c.life.pile_at = Ctx::sea(p.pile, 0.0);
+            c.life.spawn.push(p.snags[0].prop());
             c.place = Some(Place::Perch(life::PERCH_MAST));
         }
         3 => {
@@ -1511,6 +1614,8 @@ fn enter(c: &mut Ctx, chapter: usize) {
             c.j.env = airs::toward(green_wind(p.bay, p.ridge), 9.0);
             c.life.canoe.place(p.moorea_off, (p.pass_out - p.moorea_off).normalize());
             c.life.canoe.mode = CanoeMode::Hold;
+            c.life.spawn.push(p.snags[1].prop());
+            c.life.spawn.push(p.snags[2].prop());
             c.place = Some(Place::Perch(life::PERCH_MAST));
             c.j.flock_goal = 3;
         }
@@ -1992,11 +2097,10 @@ fn bird_pile(c: &mut Ctx) {
             if c.first() {
                 c.j.clock_to = 17.5;
                 c.life.canoe.mode = CanoeMode::To(p.maiao_beach.xz() + (c.life.canoe.at - p.maiao_beach.xz()).normalize_or(Vec2::NEG_X) * 260.0);
-                let inland = (p.maiao_roost - p.maiao_beach).with_y(0.0);
-                c.perch(PERCH_ROOST, p.maiao_roost, -inland);
+                c.roost(PERCH_ROOST, 0);
             }
             c.go(p.maiao_roost, 80.0).act = true;
-            if c.on(PERCH_ROOST) && c.j.t > 5.0 {
+            if c.rested(PERCH_ROOST, 9.0) {
                 c.finish();
             }
         }
@@ -2039,11 +2143,10 @@ fn green_island(c: &mut Ctx) {
             if c.first() {
                 c.life.spawn.push(Spawn::new(Kind::Ray, Ctx::sea(p.bay, -0.7)).many(7, 120.0));
                 c.life.spawn.push(Spawn::new(Kind::Dolphin(0), Ctx::sea(p.pass_in, 0.0)).many(8, 30.0));
-                let to_water = (Ctx::sea(p.bay, 0.0) - p.bay_branch).with_y(0.0);
-                c.perch(PERCH_BRANCH, p.bay_branch, to_water);
+                c.roost(PERCH_BRANCH, 1);
             }
             c.go(p.bay_branch, 80.0).act = true;
-            if c.on(PERCH_BRANCH) && c.j.t > 4.0 {
+            if c.rested(PERCH_BRANCH, 7.0) {
                 c.next();
             }
         }
@@ -2120,6 +2223,7 @@ fn green_island(c: &mut Ctx) {
         _ => {
             // Dusk: the crew camps on the beach. Roost above them
             if c.first() {
+                c.ensure_flock(8);
                 // (four more white birds come in to the branch: the flock is twelve)
                 c.life.spawn.push(Spawn::new(Kind::Wild, c.p.camp_roost + Vec3::Y * 14.0).many(4, 9.0));
                 // The camp's fires on the sand: dry sand, clear of the stream that crosses the
@@ -2139,13 +2243,13 @@ fn green_island(c: &mut Ctx) {
                         }
                     }
                 }
-                c.life.roost = true;
                 c.j.clock_to = 17.5;
                 c.life.canoe.mode = CanoeMode::To(p.camp.xz() + (p.bay - p.camp.xz()).normalize_or(Vec2::NEG_Y) * 40.0);
-                c.perch(PERCH_ROOST, p.camp_roost, (p.camp - p.camp_roost).with_y(0.0));
+                c.roost(PERCH_ROOST, 2);
             }
             c.go(p.camp_roost, 80.0).act = true;
-            if c.on(PERCH_ROOST) && c.j.t > 5.0 {
+            // (until the last of them is down beside her and the fires are all there is to see by)
+            if c.rested(PERCH_ROOST, 16.0) {
                 c.finish();
             }
         }
