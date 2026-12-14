@@ -4299,6 +4299,8 @@ pub fn crown_of(path: &str) -> Vec4 {
 #[derive(Clone)]
 pub struct TreeKind {
     pub bark: Handle<bevy::pbr::experimental::meshlet::MeshletMesh>,
+    /// What is too thin to be seen from a hundred metres on, where its bark is without it ([`TWIGS_OUT`]).
+    pub twigs: Option<Handle<bevy::pbr::experimental::meshlet::MeshletMesh>>,
     pub leaves: Handle<bevy::pbr::experimental::meshlet::MeshletMesh>,
     pub bark_material: Handle<StandardMaterial>,
     pub leaf_material: Handle<StandardMaterial>,
@@ -4430,9 +4432,9 @@ struct Block {
 
 /// How a block is drawn.
 enum Drawn {
-    /// Cell by cell, near: each cell's leaves by kind, and its bark where that is drawn
-    /// ([`LEAVES_ONLY`]).
-    Cells(Vec<(Vec<Entity>, Vec<Entity>)>),
+    /// Cell by cell, near: each cell's leaves by kind, its bark where that is drawn
+    /// ([`LEAVES_ONLY`]), and its twigs where those are ([`TWIGS_OUT`]).
+    Cells(Vec<[Vec<Entity>; 3]>),
     /// As one, far off ([`WHOLE_BLOCKS`]): one entity for all its trees of a kind.
     Whole(Vec<Entity>),
     /// Not at all: it lies under the sea of cloud the camera is above ([`CloudFloor`]).
@@ -4453,10 +4455,7 @@ impl Drawn {
             }
         };
         match self {
-            Drawn::Cells(cells) => cells.iter_mut().for_each(|(leaves, bark)| {
-                all(leaves);
-                all(bark);
-            }),
+            Drawn::Cells(cells) => cells.iter_mut().flatten().for_each(all),
             Drawn::Whole(leaves) => all(leaves),
             Drawn::Hidden => {}
         }
@@ -4524,6 +4523,14 @@ const WHOLE_BLOCKS: f32 = 1000.0;
 /// ([`WHOLE_BLOCKS`], [`LEAVES_ONLY`]).
 const SMALL_IN: (f32, f32) = (600.0, 960.0);
 const BARK_IN: (f32, f32) = (520.0, 680.0);
+/// Between these distances a tree's twigs, branches less than four centimetres thick, thin out pixel by
+/// pixel: from where they are more than a pixel wide to where they are half of one. (To 95 m it cost half a
+/// millisecond more, and nothing more was seen.) (They went all at once at
+/// 35 to 45 m, and in an open crown that was seen. `TWIGS_OUT=from,to` for other distances.)
+static TWIGS_OUT: std::sync::LazyLock<(f32, f32)> = std::sync::LazyLock::new(|| {
+    let text = super::env_or("TWIGS_OUT", String::new());
+    text.split_once(',').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))).unwrap_or((28.0, 64.0))
+});
 /// Trees stand within this many metres of the camera (`TREE_RADIUS`); the canopy the terrain
 /// draws carries the forest past them.
 ///
@@ -4801,7 +4808,7 @@ pub fn stream_trees(
                 {
                     let small = kinds[kind].grown.is_some_and(|grown| matches!(grown.sort, Sort::Small | Sort::Scrub | Sort::Fern));
                     let (from, to) = if small { SMALL_IN } else { edge };
-                    MeshletFade { from, to }
+                    MeshletFade { from, to, together: false }
                 },
                 trees,
             ))
@@ -4814,14 +4821,26 @@ pub fn stream_trees(
                 MeshletMesh3d(kinds[kind].bark.clone()),
                 MeshMaterial3d(baked[kind].0.clone()),
                 MeshletWindSway(super::TREE_SWAY),
-                MeshletFade { from: BARK_IN.0, to: BARK_IN.1 },
+                MeshletFade { from: BARK_IN.0, to: BARK_IN.1, together: false },
                 trees,
             ))
             .id()
     };
+    let twigs = |commands: &mut Commands, kind: usize, trees: MeshletCell| {
+        let mesh = kinds[kind].twigs.clone()?;
+        let twigs = (
+            ChildOf(root),
+            MeshletMesh3d(mesh),
+            MeshMaterial3d(baked[kind].0.clone()),
+            MeshletWindSway(super::TREE_SWAY),
+            MeshletFade { from: TWIGS_OUT.0, to: TWIGS_OUT.1, together: true },
+            trees,
+        );
+        Some(commands.spawn(twigs).id())
+    };
     let draw = |commands: &mut Commands, trees: &BlockTrees, whole: bool| -> Drawn {
         if !whole {
-            let cells = trees.iter().map(|cell| (cell.iter().map(|(kind, t)| leaves(commands, *kind, t.clone())).collect(), Vec::new()));
+            let cells = trees.iter().map(|cell| [cell.iter().map(|(kind, t)| leaves(commands, *kind, t.clone())).collect(), Vec::new(), Vec::new()]);
             return Drawn::Cells(cells.collect());
         }
         let mut all: Vec<Vec<Transform>> = vec![Vec::new(); kinds.len()];
@@ -4867,15 +4886,21 @@ pub fn stream_trees(
             let drawn = draw(&mut commands, &block.trees, !whole);
             leaving.push((4, std::mem::replace(&mut block.drawn, drawn)));
         }
-        // Near by, the bark comes and goes with distance, cell by cell
+        // Near by, the bark comes and goes with distance, cell by cell; nearer still, the twigs
         if let Drawn::Cells(cells) = &mut block.drawn {
-            for (k, (_, wood)) in cells.iter_mut().enumerate() {
+            for (k, [_, wood, fine]) in cells.iter_mut().enumerate() {
                 let d = distance(cell_corner(*key, k), TREE_CELL);
                 if wood.is_empty() && d < LEAVES_ONLY {
                     *wood = block.trees[k].iter().map(|(kind, t)| bark(&mut commands, *kind, t.clone())).collect();
-                } else if d > LEAVES_ONLY + 60.0 {
-                    for entity in wood.drain(..) {
-                        commands.entity(entity).despawn();
+                }
+                if fine.is_empty() && d < TWIGS_OUT.1 + 25.0 {
+                    *fine = block.trees[k].iter().filter_map(|(kind, t)| twigs(&mut commands, *kind, t.clone())).collect();
+                }
+                for (drawn, reach) in [(wood, LEAVES_ONLY + 60.0), (fine, TWIGS_OUT.1 + 60.0)] {
+                    if d > reach {
+                        for entity in drawn.drain(..) {
+                            commands.entity(entity).despawn();
+                        }
                     }
                 }
             }

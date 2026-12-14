@@ -13,7 +13,7 @@ import package::{
         get_meshlet_vertex_uv,
         get_meshlet_triangle_count,
         meshlet_wind_offset,
-        MESHLET_FADE_PIECES,
+        fades_in_pieces,
         raster_instance,
         raster_meshlet,
         raster_fade,
@@ -136,7 +136,7 @@ fn resolve_vertex_output(frag_coord: vec4<f32>) -> VertexOutput {
     var vertex_1 = load_vertex(&meshlet, vertex_ids[1]);
     var vertex_2 = load_vertex(&meshlet, vertex_ids[2]);
     // (a leaf on its way out or grown for the others, as the rasterizer drew it)
-    if raster_fade(cluster) >= MESHLET_FADE_PIECES {
+    if fades_in_pieces(raster_fade(cluster)) {
         let scale = meshlet_piece_scale(raster_fade(cluster), raster_share(cluster), triangle_id >> 1u, get_meshlet_triangle_count(&meshlet) / 2u);
         let stem = get_meshlet_vertex_position(&meshlet, vertex_ids[0] & ~3u);
         vertex_0.position = stem + (vertex_0.position - stem) * scale;

@@ -38,6 +38,21 @@ pub fn waiting() -> bool {
     on() && !ROLLING.load(Ordering::Relaxed)
 }
 
+/// When the flight in progress began (`game::start_flight`).
+static FLIGHT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+pub fn flight_begins() {
+    *FLIGHT.lock().unwrap() = Some(Instant::now());
+}
+
+/// Whether a film or a still of the game may begin: the island takes longer to load on some days than
+/// on others, and pictures taken so long after the start were of the title, or of a flight whose light
+/// had not settled. `FLIGHT_SECS` (8) into the flight, where one is asked for (`GAME_START`, `JOURNEY`).
+pub fn flight_settled() -> bool {
+    let asked = crate::game::enabled() && (std::env::var_os("GAME_START").is_some() || std::env::var_os("JOURNEY").is_some());
+    !asked || FLIGHT.lock().unwrap().is_some_and(|began| began.elapsed().as_secs_f32() > env_or("FLIGHT_SECS", 8.0))
+}
+
 struct Film {
     frames: usize,
     taken: usize,
@@ -53,7 +68,13 @@ struct Film {
 }
 
 impl Film {
-    fn new(path: &str) -> (Self, Duration) {
+    /// The clock's step from frame to frame.
+    fn step() -> Duration {
+        let text = env_or("FILM", String::new());
+        Duration::from_secs_f32(1.0 / text.split(',').nth(1).and_then(|fps| fps.trim().parse::<f32>().ok()).unwrap_or(30.0))
+    }
+
+    fn new(path: &str) -> Self {
         let text = env_or("FILM", String::new());
         let mut parts = text.split(',').filter_map(|p| p.trim().parse::<f32>().ok());
         let frames = parts.next().unwrap_or(240.0) as usize;
@@ -92,8 +113,7 @@ impl Film {
                 }
             }
         });
-        let film = Self { frames, taken: 0, every, gone: 0, written, writer, waited: 0, places: String::new(), path };
-        (film, Duration::from_secs_f32(1.0 / fps))
+        Self { frames, taken: 0, every, gone: 0, written, writer, waited: 0, places: String::new(), path }
     }
 }
 
@@ -116,19 +136,36 @@ fn record(
     mut film: Local<Option<Film>>,
     cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
     origin: Res<MapOrigin>,
+    mut clock: ResMut<Time<Virtual>>,
+    mut settling: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let (Some(Phase::Ready), Some(path)) = (phase.as_deref(), &config.screenshot) else {
         return;
     };
     let started = started.get_or_insert_with(Instant::now);
-    if started.elapsed().as_secs_f32() < config.warmup_secs {
+    if started.elapsed().as_secs_f32() < config.warmup_secs || (film.is_none() && !flight_settled()) {
         return;
     }
     if film.is_none() {
-        let (new, step) = Film::new(path);
-        commands.insert_resource(TimeUpdateStrategy::ManualDuration(step));
+        // The clock to the same time in every film (`FILM_CLOCK` seconds) before the bird sets off: the
+        // wind is then at the same point of its gusts, the clouds and the waves where they were, and two
+        // films of one flight can be laid one over the other
+        *settling += 1;
+        let at = Duration::from_secs_f32(env_or("FILM_CLOCK", 200.0));
+        if *settling == 1 {
+            clock.set_max_delta(Duration::MAX);
+            commands.insert_resource(TimeUpdateStrategy::ManualDuration(at.saturating_sub(clock.elapsed())));
+            return;
+        }
+        clock.set_max_delta(Duration::from_millis(250));
+        commands.insert_resource(TimeUpdateStrategy::ManualDuration(Film::step()));
+        if *settling < 45 {
+            return;
+        }
+        let new = Film::new(path);
         ROLLING.store(true, Ordering::Relaxed);
+        info!("Film: rolling at {:.3} s.", clock.elapsed_secs());
         *film = Some(new);
         return;
     }

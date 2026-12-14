@@ -381,11 +381,14 @@ pub struct MeshletWindSway(pub f32);
 /// not drawn; over the last tenth of the way there it thins out pixel by pixel (in shadow maps
 /// cluster by cluster). The place is taken from which way the instance is turned, so that it is the
 /// same whichever entity draws it.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
-#[reflect(Component, Debug, Clone, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, Clone, PartialEq)]
 pub struct MeshletFade {
     pub from: f32,
     pub to: f32,
+    /// All of them alike instead, pixel by pixel over the whole way: for what gets too thin to be
+    /// seen, and not too small, as a tree's twigs.
+    pub together: bool,
 }
 
 /// Draws many copies of a [`MeshletMesh3d`] from one entity: a cell of instances that the GPU

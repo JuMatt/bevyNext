@@ -20,9 +20,11 @@ import package::{
         meshlet_wind_offset,
         MESHLET_FADE_NONE,
         MESHLET_FADE_PIXELS,
-        MESHLET_FADE_PIECES,
+        MESHLET_FADE_PIXELS_OUT,
+        fades_in_pieces,
         raster_instance,
         raster_meshlet,
+        raster_crown,
         raster_fade,
         raster_share,
         meshlet_piece_scale,
@@ -46,7 +48,10 @@ var<immediate> meshlet_wind_time: f32;
 
 var<workgroup> viewport_vertices: array<vec3f, 256>;
 
-/// The share of its pixels the cluster is drawn with (`MESHLET_FADE_PIXELS`).
+/// Whether the cluster is drawn on a share of its pixels (`MESHLET_FADE_PIXELS`), or on all but those
+/// (`MESHLET_FADE_PIXELS_OUT`), and that share.
+var<private> grained: bool = false;
+var<private> grain_out: bool = false;
 var<private> pixel_share: f32 = 1.0;
 /// Where the grain of that share begins, and the frame it is of (`share_has_pixel`).
 var<private> grain_anchor: vec2<f32>;
@@ -79,7 +84,7 @@ fn rasterize_cluster(
         caster_offset = share * 2.0 * view.clip_from_view[2][2];
     }
     // (a crown's surface on its way in)
-    if fade == MESHLET_FADE_PIXELS && view.clip_from_view[3][3] == 1.0 {
+    if fade == MESHLET_FADE_PIXELS && raster_crown(cluster) && view.clip_from_view[3][3] == 1.0 {
         caster_offset = MESHLET_CROWN_DEPTH * view.clip_from_view[2][2];
     }
 
@@ -91,7 +96,7 @@ fn rasterize_cluster(
         let vertex_id = local_invocation_index + i;
         if vertex_id < get_meshlet_vertex_count(&meshlet) {
             var vertex_position = get_meshlet_vertex_position(&meshlet, vertex_id);
-            if fade >= MESHLET_FADE_PIECES {
+            if fades_in_pieces(fade) {
                 // A leaf on its way out shrinks into its stem, its first point
                 let scale = meshlet_piece_scale(fade, share, vertex_id >> 2u, pieces);
                 if scale <= 0.0 { continue; }
@@ -116,8 +121,10 @@ fn rasterize_cluster(
     // Load 1 triangle's worth of vertex data per thread
     let triangle_id = local_invocation_index;
     if triangle_id >= get_meshlet_triangle_count(&meshlet) { return; }
-    if fade >= MESHLET_FADE_PIECES && meshlet_piece_scale(fade, share, triangle_id >> 1u, pieces) <= 0.0 { return; }
-    if fade == MESHLET_FADE_PIXELS {
+    if fades_in_pieces(fade) && meshlet_piece_scale(fade, share, triangle_id >> 1u, pieces) <= 0.0 { return; }
+    if fade == MESHLET_FADE_PIXELS || fade == MESHLET_FADE_PIXELS_OUT {
+        grained = true;
+        grain_out = fade == MESHLET_FADE_PIXELS_OUT;
         pixel_share = share;
         grain_frame = view.frame_count;
         if view.clip_from_view[3][3] == 1.0 {
@@ -229,7 +236,7 @@ fn rasterize_cluster(
 }
 
 fn write_visibility_buffer_pixel(x: f32, y: f32, z: f32, packed_ids: u32) {
-    if pixel_share < 1.0 && !share_has_pixel(vec2<f32>(x, y), pixel_share, grain_anchor, grain_frame) { return; }
+    if grained && share_has_pixel(vec2<f32>(x, y), pixel_share, grain_anchor, grain_frame) == grain_out { return; }
     // (what lies past the far end of a shadow map is no caster in it. Its depth is below 0, and the
     // sign's bit made that the greatest of all to the atomic below: wherever a tree crossed the
     // far plane, everything between it and the sun lost its shadow, along a line that moved with the

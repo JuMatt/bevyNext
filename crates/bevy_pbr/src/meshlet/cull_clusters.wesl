@@ -5,6 +5,8 @@ import package::meshlet::bindings::{
     MESHLET_FADE_PIECES,
     MESHLET_FADE_KEPT_PIECES,
     MESHLET_FADE_SHADE,
+    MESHLET_FADE_PIXELS_OUT,
+    MESHLET_LEAF_LEVELS_MEET,
     MESHLET_CROWN_DEPTH,
     pack_raster_cluster,
     get_aabb,
@@ -74,7 +76,7 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
     var share = 1.0;
     let code = get_aabb_child_offset(&aabb_error_offset);
     let orthographic_view = view.clip_from_view[3][3] == 1.0;
-    let casts = (code >> 29u) == MESHLET_FADE_SHADE;
+    let casts = code == (MESHLET_FADE_SHADE << 29u);
     if casts && !orthographic_view { return; }
     let crown_surface = casts || (code >> 29u) == MESHLET_FADE_PIXELS;
     if code != 0u && !casts {
@@ -82,10 +84,25 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
         let kept = fade == MESHLET_FADE_KEPT_PIECES;
         let between = vec2<f32>(f32(extractBits(code, 15u, select(14u, 12u, kept))), f32(extractBits(code, 0u, 15u))) / 2048.0;
         let tolerated = tolerated_error(lod_sphere, instance_id, constants.lod_pixel_error, lod_camera);
+        let halvings = select(fade - MESHLET_FADE_PIECES, extractBits(code, 27u, 2u), kept);
         if fade == MESHLET_FADE_PIXELS {
             share = smoothstep(between.x, between.y, tolerated);
+        } else if fade == MESHLET_FADE_SHADE {
+            // A level of single leaves: in over the one before it, out under the next
+            let left = smoothstep(between.y * MESHLET_LEAF_LEVELS_MEET, between.y, tolerated);
+            if left > 0.003 {
+                if left > 0.997 { return; }
+                fade = MESHLET_FADE_PIXELS_OUT;
+                share = left;
+            } else {
+                fade = MESHLET_FADE_PIXELS;
+                share = smoothstep(between.x * MESHLET_LEAF_LEVELS_MEET, between.x, tolerated);
+            }
+        } else if halvings == 0u && tolerated < between.x && !orthographic_view {
+            // (the same for the last of them, whose leaves begin to go once it is whole)
+            fade = MESHLET_FADE_PIXELS;
+            share = smoothstep(between.x * MESHLET_LEAF_LEVELS_MEET, between.x, tolerated);
         } else {
-            let halvings = select(fade - MESHLET_FADE_PIECES, extractBits(code, 27u, 2u), kept);
             var left = 0.0;
             if kept { left = foliage_share(tolerated, between); } else { left = loose_foliage_share(tolerated, between); }
             // (in a shadow map they stay as large as they are, and go early: what casts a crown's shade
@@ -106,6 +123,11 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
         here = instance_share(instance_id, distance(affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[3].xyz, eye));
     }
     if here < 1.0 {
+        // (a level of leaves on its way out comes in again by what is left of it)
+        if fade == MESHLET_FADE_PIXELS_OUT {
+            fade = MESHLET_FADE_PIXELS;
+            share = 1.0 - share;
+        }
         share *= here;
         fade = max(fade, MESHLET_FADE_PIXELS);
     }
@@ -195,5 +217,5 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
         }
         buffer_slot = constants.rightmost_slot - buffer_slot;
     }
-    meshlet_raster_clusters[buffer_slot] = pack_raster_cluster(instance_id, instanced_offset.offset, fade, share);
+    meshlet_raster_clusters[buffer_slot] = pack_raster_cluster(instance_id, instanced_offset.offset, fade, share, crown_surface);
 }

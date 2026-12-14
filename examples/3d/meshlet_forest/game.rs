@@ -1669,6 +1669,7 @@ fn start_flight(
     origin: Res<MapOrigin>,
     font: Res<UiFont>,
 ) {
+    crate::film::flight_begins();
     let island = island.as_ref().map(|i| Land::new(i, &origin));
     sounds.wind_volume.set(1.0);
     spawn_hud(&mut commands, &font);

@@ -101,11 +101,13 @@ fn loose_foliage_share(error: f32, thin: vec2<f32>) -> f32 {
 
 /// How much of an instance is drawn `distance` metres from the camera (`MeshletFade`): all of it
 /// nearer than its own place between the two distances, nothing from there on, pixel by pixel
-/// over the last tenth.
+/// over the last tenth; or all of them alike over the whole way.
 fn instance_share(instance_id: u32, distance: f32) -> f32 {
     let packed = meshlet_instance_uniforms[instance_id].first_vertex_index;
     if packed == 0u { return 1.0; }
     let between = unpack2x16float(packed);
+    // (`MeshletFade::together`)
+    if between.x < 0.0 { return 1.0 - smoothstep(-between.x, between.y, distance); }
     // (its own place from which way it is turned: the same wherever the render origin is, and
     // whichever entity draws it)
     let turned = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local)[0].xyz;

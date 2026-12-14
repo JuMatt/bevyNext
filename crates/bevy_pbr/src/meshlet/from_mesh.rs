@@ -197,8 +197,15 @@ fn foliage_share_error(share: f32, thin: [f32; 2], of: fn(f32, [f32; 2]) -> f32)
     high
 }
 
-/// [`fade_code`]'s kind for what only shadow maps draw ([`MeshletFoliage::shade`]).
+/// [`fade_code`]'s kind for what only shadow maps draw ([`MeshletFoliage::shade`]), with no errors
+/// beside it. With errors it is a level of detail of single leaves ([`level_fade_code`]).
 const MESHLET_FADE_SHADE: u32 = 7;
+
+/// A level of a foliage's leaves begins to come in over the one before it at this share of the error it
+/// takes over at, and is whole there, the other leaving the pixels it takes. Changed at once, a whole
+/// clump of leaves was a little lighter or darker from one frame to the next.
+/// (`MESHLET_LEAF_LEVELS_MEET` in `bindings.wesl`)
+const LEAF_LEVELS_MEET: f32 = 0.8;
 
 /// How a cluster comes and goes, for `MeshletAabbErrorOffset::child_offset`, which clusters have no
 /// other use for: 0 not at all; else what it does in the top three bits (1: comes in pixel by
@@ -207,6 +214,11 @@ const MESHLET_FADE_SHADE: u32 = 7;
 fn fade_code(kind: u32, between: [f32; 2]) -> u32 {
     let fixed = |v: f32, bits: u32| ((v * 2048.0).round() as u32).clamp(1, (1 << bits) - 1);
     (kind << 29) | (fixed(between[0], 14) << 15) | fixed(between[1], 15)
+}
+
+/// The same for a level of detail of single leaves, drawn from the error `from` to the error `until`.
+fn level_fade_code(from: f32, until: f32) -> u32 {
+    fade_code(MESHLET_FADE_SHADE, [from, until])
 }
 
 /// The same for a cluster whose pieces keep their size ([`MeshletFoliage::keep_size`]), that holds
@@ -1103,13 +1115,15 @@ fn add_leaves(
                 cull_data.push(TempMeshletCullData {
                     aabb,
                     lod_group_sphere: sphere,
-                    error: from,
+                    // (each level comes in over the one before it; a thinned level's clusters are
+                    // exchanged for half as many that hold the very same pieces)
+                    error: if halvings == 0 { from * LEAF_LEVELS_MEET } else { from },
                     fade: if thinned && foliage.keep_size {
                         kept_fade_code(halvings as u32, foliage.thin)
                     } else if thinned {
                         fade_code(2 + halvings as u32, foliage.thin)
                     } else {
-                        0
+                        level_fade_code(from, until)
                     },
                 });
                 merge_meshlets(meshlets, meshlet);

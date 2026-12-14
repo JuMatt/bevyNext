@@ -421,7 +421,9 @@ pub fn extract_meshlet_mesh_entities(
         };
         let wind = sway.map_or(Vec2::ZERO, |sway| wind_base * sway.0);
         let fade = fade.map_or(0, |fade| {
-            u32::from(half::f16::from_f32(fade.from).to_bits())
+            // (below 0: `MeshletFade::together`)
+            let from = if fade.together { -fade.from } else { fade.from };
+            u32::from(half::f16::from_f32(from).to_bits())
                 | (u32::from(half::f16::from_f32(fade.to).to_bits()) << 16)
         });
         if steady

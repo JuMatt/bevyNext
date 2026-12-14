@@ -18,9 +18,11 @@ import package::{
         meshlet_wind_offset,
         MESHLET_FADE_NONE,
         MESHLET_FADE_PIXELS,
-        MESHLET_FADE_PIECES,
+        MESHLET_FADE_PIXELS_OUT,
+        fades_in_pieces,
         raster_instance,
         raster_meshlet,
+        raster_crown,
         raster_fade,
         raster_share,
         meshlet_piece_scale,
@@ -45,7 +47,8 @@ struct VertexOutput {
     /// 1 where both faces of the instance are drawn.
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     @location(1) @interpolate(flat) two_sided: u32,
-    /// The share of its pixels the cluster is drawn with.
+    /// The share of its pixels the cluster is drawn with; below 0, that of those it is not drawn on
+    /// (`MESHLET_FADE_PIXELS_OUT`); above 1, all of them.
     @location(2) @interpolate(flat) pixel_share: f32,
 }
 
@@ -63,7 +66,7 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
     if triangle_id >= triangle_count { return dummy_vertex(); }
     // (a leaf on its way out shrinks into its stem, as in the software rasterizer)
     var scale = 1.0;
-    if fade >= MESHLET_FADE_PIECES {
+    if fades_in_pieces(fade) {
         scale = meshlet_piece_scale(fade, share, triangle_id >> 1u, triangle_count / 2u);
         if scale <= 0.0 { return dummy_vertex(); }
     }
@@ -73,7 +76,7 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
     let instance_uniform = meshlet_instance_uniforms[raster_instance(cluster)];
 
     var vertex_position = get_meshlet_vertex_position(&meshlet, vertex_id);
-    if fade >= MESHLET_FADE_PIECES {
+    if fades_in_pieces(fade) {
         let stem = get_meshlet_vertex_position(&meshlet, vertex_id & ~3u);
         vertex_position = stem + (vertex_position - stem) * scale;
     }
@@ -86,21 +89,24 @@ fn vertex(@builtin(instance_index) instance_index: u32, @builtin(vertex_index) v
     if fade == MESHLET_FADE_NONE && view.clip_from_view[3][3] == 1.0 {
         clip_position.z -= share * 2.0 * view.clip_from_view[2][2];
     }
-    if fade == MESHLET_FADE_PIXELS && view.clip_from_view[3][3] == 1.0 {
+    if fade == MESHLET_FADE_PIXELS && raster_crown(cluster) && view.clip_from_view[3][3] == 1.0 {
         clip_position.z -= MESHLET_CROWN_DEPTH * view.clip_from_view[2][2];
     }
 
+    var pixel_share = 2.0;
+    if fade == MESHLET_FADE_PIXELS { pixel_share = share; }
+    if fade == MESHLET_FADE_PIXELS_OUT { pixel_share = -share; }
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     return VertexOutput(
         clip_position,
         (cluster_id << 7u) | triangle_id,
         u32((instance_uniform.flags & MESH_FLAGS_MESHLET_TWO_SIDED_BIT) != 0u),
-        select(1.0, share, fade == MESHLET_FADE_PIXELS),
+        pixel_share,
     );
     @else
     return VertexOutput(
         clip_position,
-        select(1.0, share, fade == MESHLET_FADE_PIXELS),
+        pixel_share,
     );
 }
 
@@ -114,11 +120,11 @@ fn fragment(
     // showed theirs, lit the wrong way round, until their cluster was small enough for software
     @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
     if !is_front && vertex_output.two_sided == 0u { return; }
-    if vertex_output.pixel_share < 1.0 {
+    if vertex_output.pixel_share <= 1.0 {
         let fixed = view.clip_from_view[3][3] == 1.0;
         var anchor = vec2<f32>(0.0);
         if fixed { anchor = share_anchor(view.clip_from_world, view.viewport.zw); }
-        if !share_has_pixel(floor(vertex_output.position.xy), vertex_output.pixel_share, anchor, select(view.frame_count, SHARE_FIXED, fixed)) { return; }
+        if share_has_pixel(floor(vertex_output.position.xy), abs(vertex_output.pixel_share), anchor, select(view.frame_count, SHARE_FIXED, fixed)) == (vertex_output.pixel_share < 0.0) { return; }
     }
 
     // (not below 0, past the far end of a shadow map: see the software rasterizer)

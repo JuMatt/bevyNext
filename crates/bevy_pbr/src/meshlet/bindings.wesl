@@ -90,18 +90,33 @@ const MESHLET_FADE_NONE: u32 = 0u;
 const MESHLET_FADE_PIXELS: u32 = 1u;
 const MESHLET_FADE_PIECES: u32 = 2u;
 const MESHLET_FADE_KEPT_PIECES: u32 = 6u;
-/// What casts a crown's shade (`MeshletFoliage::shade`): in shadow maps only, and there whole.
+/// What casts a crown's shade (`MeshletFoliage::shade`): in shadow maps only, and there whole. In a
+/// cluster's code, with no errors beside it; with errors it is a level of detail of single leaves, that
+/// comes in over the one before it and leaves under the next (`level_fade_code` in `from_mesh.rs`).
 const MESHLET_FADE_SHADE: u32 = 7u;
+/// In `meshlet_raster_clusters`: the cluster leaves, and is drawn on the pixels that another one coming in
+/// with the same share does not take.
+const MESHLET_FADE_PIXELS_OUT: u32 = 7u;
+/// From which share of the error a level of leaves takes over at it comes in (`LEAF_LEVELS_MEET`).
+const MESHLET_LEAF_LEVELS_MEET: f32 = 0.8;
+/// The bit of a raster cluster's offset that marks a crown's closed surface (`MESHLET_CROWN_DEPTH`).
+const MESHLET_CROWN_BIT: u32 = 1u << 28u;
+
+/// Whether a raster cluster's kind is one of those drawn leaf by leaf.
+fn fades_in_pieces(kind: u32) -> bool {
+    return kind >= MESHLET_FADE_PIECES && kind <= MESHLET_FADE_KEPT_PIECES;
+}
 /// How far behind its outermost leaves a crown's closed surface lies in a shadow map, in metres.
 const MESHLET_CROWN_DEPTH: f32 = 0.45;
 
 /// An entry of `meshlet_raster_clusters`: a cluster of an instance, what it does (`MESHLET_FADE_`),
 /// and how far it is: the share of its pixels, or of its pieces, 1.5 times over at most.
-fn pack_raster_cluster(instance_id: u32, meshlet_id: u32, kind: u32, share: f32) -> InstancedOffset {
-    let scale = select(255.0, 170.0, kind >= MESHLET_FADE_PIECES);
+/// `crown`: it is a part of a crown's closed surface.
+fn pack_raster_cluster(instance_id: u32, meshlet_id: u32, kind: u32, share: f32, crown: bool) -> InstancedOffset {
+    let scale = select(255.0, 170.0, fades_in_pieces(kind));
     return InstancedOffset(
         instance_id | (u32(clamp(round(share * scale), 0.0, 255.0)) << 24u),
-        meshlet_id | (kind << 29u),
+        meshlet_id | (kind << 29u) | select(0u, MESHLET_CROWN_BIT, crown),
     );
 }
 
@@ -110,7 +125,11 @@ fn raster_instance(cluster: InstancedOffset) -> u32 {
 }
 
 fn raster_meshlet(cluster: InstancedOffset) -> u32 {
-    return cluster.offset & 0x1fffffffu;
+    return cluster.offset & 0x0fffffffu;
+}
+
+fn raster_crown(cluster: InstancedOffset) -> bool {
+    return (cluster.offset & MESHLET_CROWN_BIT) != 0u;
 }
 
 fn raster_fade(cluster: InstancedOffset) -> u32 {
@@ -118,7 +137,7 @@ fn raster_fade(cluster: InstancedOffset) -> u32 {
 }
 
 fn raster_share(cluster: InstancedOffset) -> f32 {
-    let scale = select(255.0, 170.0, raster_fade(cluster) >= MESHLET_FADE_PIECES);
+    let scale = select(255.0, 170.0, fades_in_pieces(raster_fade(cluster)));
     return f32(cluster.instance_id >> 24u) / scale;
 }
 

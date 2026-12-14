@@ -147,7 +147,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     pbr::experimental::meshlet::{
         MeshletAabb, MeshletBuildSettings, MeshletCell, MeshletFoliage, MeshletLeafLevel, MeshletLodSettings, MeshletMesh, MeshletMesh3d,
-        MeshletPlugin, MeshletProxy,
+        MeshletPlugin,
         MeshletTwoSided, MeshletWind, MeshletWindSway,
         MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
     },
@@ -692,18 +692,21 @@ struct TreeMeshes {
     variants: Vec<(Handle<MeshletMesh>, Handle<MeshletMesh>)>,
     /// The bounding box of each variant's leaves, in tree units: its crown.
     crowns: Vec<MeshletAabb>,
+    /// A grown tree's twigs, which its bark is without.
+    twigs: Vec<Option<Handle<MeshletMesh>>>,
 }
 
-type TreeVariant = (Handle<MeshletMesh>, Handle<MeshletMesh>, MeshletAabb);
+type TreeVariant = (Handle<MeshletMesh>, Handle<MeshletMesh>, MeshletAabb, Option<Handle<MeshletMesh>>);
 
 impl TreeMeshes {
     fn new(done: Vec<Option<TreeVariant>>) -> Self {
-        let (variants, crowns) = done
-            .into_iter()
-            .flatten()
-            .map(|(bark, leaves, crown)| ((bark, leaves), crown))
-            .unzip();
-        Self { variants, crowns }
+        let mut trees = Self { variants: Vec::new(), crowns: Vec::new(), twigs: Vec::new() };
+        for (bark, leaves, crown, twigs) in done.into_iter().flatten() {
+            trees.variants.push((bark, leaves));
+            trees.crowns.push(crown);
+            trees.twigs.push(twigs);
+        }
+        trees
     }
 }
 
@@ -1724,16 +1727,19 @@ fn setup(
     let mut pending = Vec::new();
     let mut done = Vec::new();
     for (index, tree) in config.tree_paths.iter().enumerate() {
-        let [bark, leaves] = [bark_part(tree), leaf_part(tree)].map(|part| {
+        let cached = |part: &str| {
             File::open(config.cache_path_for(tree, part))
                 .ok()
                 .and_then(|f| MeshletMesh::read_from(&mut BufReader::new(f)).ok())
-        });
-        if let (Some(bark), Some(leaves)) = (bark, leaves) {
+        };
+        let [bark, leaves] = [bark_part(tree), leaf_part(tree)].map(cached);
+        let grown = grown_name(tree).is_some();
+        let twigs = grown.then(|| cached(GROWN_TWIGS)).flatten();
+        if let (Some(bark), Some(leaves), true) = (bark, leaves, twigs.is_some() || !grown) {
             info!("Loaded the cached meshlet meshes of {tree}.");
             report_tree(&bark, &leaves);
             let crown = leaves.aabb();
-            done.push(Some((meshlets.add(bark), meshlets.add(leaves), crown)));
+            done.push(Some((meshlets.add(bark), meshlets.add(leaves), crown, twigs.map(|twigs| meshlets.add(twigs)))));
         } else {
             info!("No meshlet cache yet for {tree}, loading it to bake it.");
             pending.push((index, asset_server.load(tree.clone())));
@@ -2041,15 +2047,9 @@ fn bake_when_loaded(
         info!("Building the {part} cluster hierarchy, this is the slow step...");
         let meshlet_mesh = if part == FOLIAGE_PART {
             grown_foliage(grown.unwrap())
-        } else if part == GROWN_BARK {
-            // (its twigs are three quarters of its triangles, and thinner than a pixel from thirty
-            // metres on: from there its trunk, limbs and branches stand in for all of it)
-            let stout = grown_file(grown.unwrap(), "stout");
-            let stout = u32::from_le_bytes(stout[..4].try_into().unwrap()) as usize * 3;
-            let limbs = Soup { indices: soup.indices[..stout].to_vec(), positions: soup.positions.clone(), normals: soup.normals.clone(), uvs: soup.uvs.clone() }.into_mesh();
-            MeshletMesh::from_mesh_with_proxy(
+        } else if part == GROWN_BARK || part == GROWN_TWIGS {
+            MeshletMesh::from_mesh_with(
                 &soup.into_mesh(),
-                Some(MeshletProxy { mesh: &limbs, mesh_error: 0.03, error: 0.07, error_scale: 1.0, simplify: 0.0 }),
                 MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR,
                 MeshletBuildSettings { drop_small_pieces: true, no_voxels: true, ..default() },
             )
@@ -2081,6 +2081,18 @@ fn bake_when_loaded(
         }
         meshlet_mesh
     };
+    // (a grown tree's twigs apart from its trunk, limbs and branches: they are three quarters of its
+    // wood's triangles, and thinner than a pixel from thirty metres on, where they thin out)
+    let (bark, twigs) = match grown {
+        Some(name) => {
+            let stout = grown_file(name, "stout");
+            let stout = u32::from_le_bytes(stout[..4].try_into().unwrap()) as usize * 3;
+            let part = |indices: &[u32]| Soup { indices: indices.to_vec(), positions: bark.positions.clone(), normals: bark.normals.clone(), uvs: bark.uvs.clone() };
+            (part(&bark.indices[..stout]), Some(part(&bark.indices[stout..])))
+        }
+        None => (bark, None),
+    };
+    let twigs = twigs.map(|twigs| bake(GROWN_TWIGS, twigs));
     let bark = bake(bark_part(&tree), bark);
     // (a grown tree's leaves know how deep in the crown they are)
     let leaves = bake(leaf_part(&tree), if grown.is_some() { Soup::default() } else { leaves.shade_as_crown() });
@@ -2091,7 +2103,7 @@ fn bake_when_loaded(
     };
     pending.retain(|(i, _)| *i != index);
     let crown = leaves.aabb();
-    done[index] = Some((meshlets.add(bark), meshlets.add(leaves), crown));
+    done[index] = Some((meshlets.add(bark), meshlets.add(leaves), crown, twigs.map(|twigs| meshlets.add(twigs))));
     if pending.is_empty() {
         commands.insert_resource(TreeMeshes::new(core::mem::take(done)));
         *phase = Phase::Ready;
@@ -2526,10 +2538,11 @@ fn grown_name(path: &str) -> Option<&str> {
 
 /// The part a tree's leaves are cached as: a grown plant's foliage is built in its own way (the
 /// number goes up whenever that changes what it gives).
-const FOLIAGE_PART: &str = "foliage12";
+const FOLIAGE_PART: &str = "foliage13";
 
-/// The same for its wood.
-const GROWN_BARK: &str = "wood4";
+/// The same for its wood: the trunk, limbs and branches, and what is thinner than four centimetres.
+const GROWN_BARK: &str = "wood5";
+const GROWN_TWIGS: &str = "twigs1";
 
 fn bark_part(tree: &str) -> &'static str {
     if grown_name(tree).is_some() { GROWN_BARK } else { "bark" }
@@ -2928,6 +2941,7 @@ fn plant_forest(
             .enumerate()
             .map(|(index, ((bark, leaves), (bark_material, leaf_material)))| tahiti::TreeKind {
                 bark: bark.clone(),
+                twigs: tree.twigs.get(index).cloned().flatten(),
                 leaves: leaves.clone(),
                 bark_material: bark_material.clone(),
                 leaf_material: leaf_material.clone(),
@@ -3001,6 +3015,7 @@ fn plant_forest(
                 .expect("a palm's trunk converts to a meshlet mesh");
             kinds.push(tahiti::TreeKind {
                 bark: meshlets.add(trunk),
+                twigs: None,
                 leaves: meshlets.add(palms::foliage(seed)),
                 bark_material: trunk_material.clone(),
                 leaf_material: frond_material.clone(),
@@ -3355,12 +3370,21 @@ fn run_sweep(
                     }
                 }
             }
-            if elapsed > config.warmup_secs && sweep.frame_ms.is_empty() {
+            // (from when a flight that was asked for is well on its way)
+            static BEGUN: std::sync::Mutex<Option<f32>> = std::sync::Mutex::new(None);
+            let begun = {
+                let mut begun = BEGUN.lock().unwrap();
+                if begun.is_none() && elapsed > config.warmup_secs && film::flight_settled() {
+                    *begun = Some(elapsed);
+                }
+                begun.unwrap_or(f32::INFINITY)
+            };
+            if elapsed >= begun && sweep.frame_ms.is_empty() {
                 sweep.frame_ms.push(0.0);
                 commands
                     .spawn(still())
                     .observe(save_to_disk(path.clone()));
-            } else if elapsed > config.warmup_secs {
+            } else if elapsed >= begun {
                 // Frame times after the still, reported on exit
                 sweep.frame_ms.push(time.delta_secs() * 1000.0);
                 // `FRAMES=N`: also save the N frames after the still, as <path>_<k>.png, to
@@ -3381,11 +3405,11 @@ fn run_sweep(
             let strip_text = env_or("STILLS", String::new());
             let mut strip_parts = strip_text.split(',').filter_map(|v| v.trim().parse::<f32>().ok());
             let (strip_count, strip_gap) = (strip_parts.next().unwrap_or(0.0) as usize, strip_parts.next().unwrap_or(1.0));
-            if *strip < strip_count && elapsed > config.warmup_secs + strip_gap * (*strip + 1) as f32 {
+            if *strip < strip_count && elapsed > begun + strip_gap * (*strip + 1) as f32 {
                 *strip += 1;
                 commands.spawn(still()).observe(save_to_disk(path.replace(".png", &format!("_s{}.png", *strip))));
             }
-            if elapsed > config.warmup_secs + config.settle_secs.max(strip_count as f32 * strip_gap + 1.0) {
+            if elapsed > begun + config.settle_secs.max(strip_count as f32 * strip_gap + 1.0) {
                 let times = &sweep.frame_ms[1..];
                 if !times.is_empty() {
                     let mean = times.iter().sum::<f32>() / times.len() as f32;
