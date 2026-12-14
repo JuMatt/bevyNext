@@ -5,15 +5,20 @@ The design is the user's "Trade Wind — The Tern and the Canoe: Journey Design"
 no fail state. This file says how that design is realised in `examples/3d/meshlet_forest`, and
 where the build is thinner than the design. It is the reference for anyone continuing the work.
 
-## State of the game and what remains: 13 December 2026
+## State of the game and what remains: 14 December 2026
 
-**Read this first.** The user paused the work here, early in the afternoon. The sections after this
-one are the history: what was built, how, and what was measured. Where one of them disagrees with
-this one, this one is right.
+**Read this first.** The sections after this one are the history: what was built, how, and what was
+measured. Where one of them disagrees with this one, this one is right. On the evening of the 13th the
+user asked to "finish the tree transition then work on virtual shadow maps and voxel global illumination.
+but make sure i can revert to current render", to compare them on look and frame rate, and to be able to
+switch them on and off: all built ("The light, three ways"). On the 14th, having seen the comparison: "just
+make those new render feature default when i launch the game", and before that: "forget about the story for
+now. i just care about the free flight mode". So the story's part of the list below waits.
 
 **Everything is saved.** This repository: branch `trade-wind-0.20`, pushed to the user's fork. The
 water library, `../bevy_fft`: branch `trade-wind`, committed on this machine only (84a752d). The
-game does not build without it.
+game does not build without it. The tag `trade-wind-before-vsm-gi`, in both, is the render as it was
+before the lighting was touched.
 
 To play (the prebuilt program is up to date):
 
@@ -29,39 +34,71 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
 | Part | State | Judged from |
 |---|---|---|
 | Free flight, midday and sunset | Done: grown forest and palms, clouds, lagoons, the light of both hours | The user's own flights ("it look better for sure already") |
-| Trees | Remade on 13 December after the user's "bit blocky in their shape": leaves with their own outlines, crowns of separate leaves out to 170 m, grown from their branches | The user: "shape is ok". Their light and what changes as one flies: task 1 |
-| Near camera in free flight | Built: D-pad down or C, a row in the options, remembered | Its view, in a still. Not the button, its hint or its row |
+| Trees | Remade on 13 December after the user's "bit blocky in their shape": leaves with their own outlines, crowns of separate leaves out to 170 m, grown from their branches. Since the 14th one level of leaves dissolves into the next and twigs thin out | The user: "shape is ok". What changes as one flies: recorded flights |
+| The light | Virtual shadow maps and light from voxels, on from the start since the 14th; the light before them still there, each with its switch | Stills and recorded flights of both; the user flies with it now |
+| Near camera in free flight | Built: D-pad down or C, a row in the options, remembered | Its view, the C key and its row, in tests. Not the button or its hint |
 | Dolphins | New model and motion. The water answers them: ripples, splashes, foam, breath; seen from above they waver with the surface. Seven pods in free flight | Films |
 | The atoll (Tetiaroa) | Quality pass done: one ring of reef and motus, its lagoon floor, its birds | Stills and recorded flights |
 | Sea to the north | 3 km more, in the world and on the menu's map | Stills |
 | Prologue, chapters 1, 4 and 5 | Reworked on 13 December | Stills and film strips, flown by the autopilot |
 | Chapter 6 | In the middle of its pass: the wave at Teahupo'o and the canoe's way in beside it are there | Film strips |
-| Chapters 2 and 3, the epilogue | Built from 8 to 10 December. Since then only chapter 2's boil of fish, the lens of chapter 3's reveal and that chapter's start were worked on | Old stills, from before the new trees, clouds and water |
-| Interface | Built | Stills of 10 December |
+| Chapters 2 and 3, the epilogue | Built from 8 to 10 December. Since then only chapter 2's boil of fish, the lens of chapter 3's reveal and that chapter's start were worked on | Old stills, from before the new trees, clouds and water; one of each on the 14th, some twenty seconds in |
+| Interface | Built | Stills of 10 December; the options again on the 14th, with keys pressed by a test |
 | Sound and music | All synthesised | Measurements. Nobody has listened to any of it |
+
+### The light, three ways
+
+| | What it is | Switch |
+|---|---|---|
+| The old light | Two near shadow cascades and two held ones, the forest's shade traced over the map past them; a sky share and one bounce of the sun baked for each 30 m of land; light between near things on the screen (`ssgi.rs`) | Both options off |
+| Virtual shadow maps | One sharp map of the sun's shadows, of which only the parts in the picture are kept (fork change 38 in `TRADE_WIND.md`). It takes the place of the cascades for the land and the plants | On from the start. V, SHADOWS in the options, `VSM=0` |
+| Light from voxels | A map of what stands within 1.5 km, filled from the plants as they stand; each voxel sends 64 rays: how much of the sky it sees and where, and what the sunlit land and trees send it (`voxel_light.rs`, `trade_wind_voxels.wesl`). It takes the place of what is baked | On from the start. G, BOUNCE LIGHT in the options, `VOXELS=0` |
+
+T shows a line that says which are on and how long a frame takes. They can be switched at any moment in
+flight. What the options have is kept; what V and G have changed, to compare, is for that flight. `VSM=0` and
+`VOXELS=0` force the old light for a run, and a comparison has to say so now.
+
+Milliseconds a frame on an M2 Pro, 900p to 1440p with motion blur, each flight flown twice in each way (the two
+within half a millisecond):
+
+| | Old light | Virtual shadows | Voxels | Both |
+|---|---|---|---|---|
+| Hillside, midday, 60 km/h | 28.7 | 24.9 | 28.9 | 25.6 |
+| West coast, 130 km/h | 43.7 | 42.9 | 44.5 | 43.7 |
+| Into Moorea's forest, 130 km/h | 32.5 | 30.6 | 33.0 | 31.5 |
+| From the sea to the land, 200 km/h | 42.6 | 40.9 | 43.5 | 41.7 |
+| Hillside, sunset | 31.4 | 29.3 | 31.6 | 30.1 |
+| Standing still, mean of ten views | 40.2 | 39.2 | 40.6 | 39.7 |
+
+Both together cost most right beside a crown (2 to 2.7 ms more than the old light) and save most in a valley (4 at
+midday, 6 at sunset). Voxels cost 0.32 ms for each tile whose probes send rays, four in a frame while the camera
+gets to new ground, and nothing once it stands still.
+
+Look, measured on the hillside at midday: how dark the darkest 2, 5, 10, 25, 50 and 75 % of the forest are beside its
+sunlit leaves. With both the six lie within 6 % of the user's photograph on average, the old light's a third off (its
+darkest parts twice as light). Steadiness, on films of the slow flight (`pops.py`, % of the picture a second): midday
+2.4 with the old light, 2.8 with both; sunset 0.6 and 0.1.
+
+What is not there: the bird, the canoe and the other ordinary meshes cast their shadows through the
+cascades in either case, and get the voxels' light only if their material is the island's. A voxel knows no
+rock or trunk, only foliage and the ground. In the story, where an hour goes by in forty seconds, the voxels'
+bounce is some twenty seconds behind the sun.
+
+Found on the way, and mended in every mode:
+
+- The ground between the trees was black on slopes 600 to 1,450 m away (small plants go from 600 m on, and it
+  was drawn as them only from 950), in sunlit gaps and on walls too steep for shrubs.
+- Whenever the world's origin moved, every nine kilometres of flight, the cumulus could stand in another place
+  for one frame, and the crowns round the camera in the sun. `ORIGIN_FLIP=45` in a film shows that kind of fault:
+  it should count no more pops than the same flight without it.
+- The hour chosen for a free flight was set when the flight had begun, and all that follows the sun caught up in
+  front of the player. It is set behind the takeoff card now (`free_hour`), and the voxels have their light before the
+  card goes. `KEYS` walks through the menu as a player does: such things do not show in a flight a test starts.
 
 ### What remains, in this order
 
-1. **The trees, to finish** (paused by the user on 13 December, evening, to try them). The user on their
-   new shape, crowns grown from their branches (`branches`, `tufts`, `leafy_shoots` in
-   `grow_trees.py`) in place of heaps of balls: "shape is ok, make sure color and shadows are ok too
-   and no pop in or jarring transition".
-   - Colour and light, done: within 5 % of the old trees at midday and 3 % at sunset, near and far.
-     Leaves in a crown's hollows get light passed on by others (`daylight`), and within 62 to 125 m of
-     the camera the shadow maps alone judge the sun (`NEAR_SUN` in `trade_wind_tree.wesl`): it was
-     taken twice, and trees grew darker as one came near.
-   - Shadows, done: what casts a crown's shade is a surface of its own that only shadow maps draw
-     (`MeshletFoliage::shade`), the same at every distance.
-   - Changes of detail (`pops.py`, % of the picture a second, old trees and new): slow at sunset 0.92,
-     0.58; high over the forest 0.68, 0.76; slow at midday 2.1, 2.5; fast and low at midday 21 to 23,
-     33.5. Part of the last is one crown passing before another; part is real: 45 to 60 m away a clump
-     of leaves goes to its simplest form at once and is 1 to 5 % lighter. To do: make the two forms
-     equally light, or let one come in over the other.
-   - To look at: a tree's branches under 4 cm thick all go at once at 35 to 45 m (`MeshletProxy`, error
-     0.07). Wood is under 1 % of the picture there, but in the open crowns it can be seen.
-   - Not looked at yet: the shrubs up high; the far canopy past 2.2 km beside the new trees.
-   - The old ones: `grow_trees.py` as it was at 0d5834bf7 makes them again, with the engine and the
-     example of that commit.
+1. **Free flight, after what the user finds in it** with the new light on. Once they are sure of it, what only the
+   old light needs can go, or stay as the way for slower machines. (2 to 7 are the story, and wait.)
 2. **Chapter 6, the pass.**
    - *Her look back at the canoe beside the breaking wave comes too late.* It is the one image this
      chapter is for. On the autopilot the wave breaks best 30 to 45 seconds into beat 4; the view
@@ -98,17 +135,18 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
    an M2 Pro at 720p to 900p, upscaled to 1440p. At 900p most views take 20 to 37 ms. Over it: fast
    flight along the lagoon and the coast (about 50 ms), the summit and the dive through the cloud
    (46 to 61 ms). The new leaves cost a forest view about 3 ms (30 to 33).
-11. **`TRADE_WIND.md`.** Its list of what the fork changes in Bevy stops before this week. To add: loose
-    leaves (`loose_foliage_share`, `LOOSE_LEAF_GROWTH`), a crown's core levels (`core_coarser`),
-    `no_voxels`, leaves in shadow maps, the crowns' depth offset (`MESHLET_CROWN_DEPTH`), the shadow
-    maps' depth kept in a buffer, `shadow_caster_height`, the far plane of the shadow maps, the
-    inverse of the view matrix, `FRAMES_AHEAD`.
+    In chapter 5 the sun runs, and each time it has gone a little way all that it lights is worked out
+    again on the other threads (`relief.rs`, `canopy_shade.rs`, the bake): for some five seconds in ten
+    single frames take 100 to 160 ms. In every mode. It is not for want of a core (`threads.rs`, which
+    also has what is to be gained by keeping those threads off the fast ones: 2 ms and more): three textures
+    of 117 MB each go over in one frame. The branch `trade-wind-sun-bake` (on this machine only) hands them over a
+    few rows at a time and keeps the other hour's for free flight. It compiles and has never been run.
 
 ### Only a person can judge
 
 - Every sound and the music.
 - How it flies: the swell, the surf chain, the flare, the hover.
-- Every button and key, the near camera's first of all: no test can press one.
+- Every button of the gamepad, the near camera's first of all: no test can press one. (Keys can be: `KEYS`)
 
 ### Waiting for the user's word
 
@@ -142,10 +180,8 @@ across the mountains at the eye's own height. On hold by the user's word: a path
 free flight's two hours. Kept on purpose: `assets/trade_wind/islands_before_north_sea` (427 MB), the
 map before its northern sea; delete it once the new one is accepted.
 
-A still with the interface on it cannot be taken while the window is covered or the screen locked.
-Tried on 13 December and taken out again: `IsDefaultUiCamera` on the camera that draws
-`MetalFxImages::shown`, with the window's scale factor on its target. Every picture was black, with
-the interface or without it. The Mac was locked for at least some of them, so the cause is not known.
+A still with the interface on it: `STILL_IMAGE=1 STILL_UI=1`, with the screen locked as well (14 December;
+the day before every such picture had come out black).
 
 ## The design was updated on 8 December 2026: what was still to build then
 
@@ -1146,3 +1182,23 @@ Added on 12 and 13 December:
 - `WAVE_AGE=seconds`: the wave at Teahupo'o held at that age.
 - `JOURNEY_FLASH_HOLD=1` to `3`: one of the prologue's flashes held.
 - `FRAMES_AHEAD=n` (2): how far the game may run ahead of the GPU.
+
+Added on 14 December:
+
+- `VSM=1`, `VOXELS=1` (or 0): virtual shadow maps, light from voxels, whatever the options say. `LIGHT_LINE=1`:
+  the line T shows. `LIGHT_SWITCH=seconds`: goes through the four ways in flight, so long in each.
+- `VSM_PIXELS` (1), `VSM_SMEAR` (0.08), `VSM_ERROR` (3), `VSM_PAGES` (1536), `VSM_REFRESH=4,4,4,12,...`,
+  `VSM_BEHIND` (0.35): what virtual shadows may cost. `VIRTUAL_SHADOW_COUNTS=1` logs their pages and clusters. `VOXEL_JOBS` (4): tiles of
+  voxels that send rays in a frame; `VOXEL_LOG=1`: how far each level is.
+- `KEYS=V@30,G@40.5,ESC@44`: presses those keys at those seconds, by the names the options have for them (and
+  UP, DOWN, LEFT, RIGHT, W, A, S, D).
+- `STILL_UI=1` (with `STILL_IMAGE=1`): the interface on the still.
+- `EYE=x,+2.4,z,yaw`: so many metres over the ground. `EYE=beach:x,+2.4,z,yaw`: on the beach nearest to there, the
+  yaw turned from the way along the shore with the sea on the right.
+- `FRAME_LOG=1`: the mean and the longest frame of every second. `FRAME_TIMES=1`: each of the last sixty.
+- `BACKGROUND_THREADS=1` or `2`: the threads that plant, trace and bake yield to the two that draw.
+- `MESHLET_SPLIT=1`: each stage of the meshlets' and the virtual shadows' work a pass of its own, named, for a GPU
+  trace. `TWIGS_OUT=from,to`: the metres between which twigs thin out.
+- A film begins eight seconds into its flight and at the same moment of the game's clock every time, so two
+  films of one flight can be laid over each other: `against.py film reference` says how far one is from the
+  other, and how much of the picture jumps in each.

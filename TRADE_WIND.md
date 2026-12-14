@@ -213,13 +213,13 @@ Tahiti view costs about 1.6 ms (19.8 to 21.4 ms, including the larger window).
 | Per-tree coarse-to-fine culling with occlusion and screen error | Done (upstream cluster renderer, steps 2 above) |
 | Voxel levels inside each tree | Done (this fork) |
 | Cells of trees, culled and streamed as units | Done (this fork, `MeshletCell`) |
-| Coarsest-level shortcut | Not started |
+| Coarsest-level shortcut | Done (fork change 19) |
 | HLOD voxel proxies for forest patches | Bench: `HLOD` with `CELL` (see "Forest-patch proxies") |
 | Terrain as clusters, so it can occlude | Bench only: `HILLS` + `TERRAIN=clusters`, one meshlet mesh, no streaming |
-| Virtual shadow maps | Not started; Bevy has none. Interim: staggered far cascades (fork change 8) |
+| Virtual shadow maps | Done (fork change 38); a resource turns them on, and the game does. Without them: near cascades, far ones held for hundreds of frames, and the forest's shade traced over the map |
 | Screen-space shadows | Bevy ships contact shadows (needs a depth prepass); not wired into the bench |
-| Near-field GI | Bevy's ambient occlusion is already a visibility bitmask; the bounce-light gather is missing |
-| Far-field voxel clipmap GI, cooked opacity volumes | Not started |
+| Near-field GI | Done: `ssgi.rs`, within six metres |
+| Far-field voxel clipmap GI, cooked opacity volumes | Done for the island, and on in the game: `examples/3d/meshlet_forest/voxel_light.rs` (probes over the ground in five levels, their opacity from the plants' own leaves). Without it: a sky share and one bounce baked for each 30 m of land |
 | AgX | In Bevy and used by the bench (`LOOK`); the contrast control and ratio preservation are missing |
 | Volumetric clouds, water | Bench: raymarched cumulus (`assets/shaders/trade_wind_clouds.wesl`); on the island, height-field cumulus capping the peaks. Water on the island: `bevy_fft` FFT ocean plus breakers and foam (see "The `tahiti` layout"). No cloud shadows on the ground |
 | Sky scattering, volumetric fog, screen-space reflections | Atmosphere wired into the bench (`SKY`); its sky-driven lighting costs 2.6 ms, so a constant ambient is the default. Volumetric fog and SSR not wired in |
@@ -362,6 +362,75 @@ Tahiti view costs about 1.6 ms (19.8 to 21.4 ms, including the larger window).
     left wgpu to infer the `vertex` and `fragment` entry points; with the island terrain's
     extended material wgpu found more than one fragment entry point and refused the pipeline,
     so no depth prepass (AO, TAA, reflections) worked on the island.
+
+Added from 12 to 14 December 2026:
+
+23. **Foliage that goes over into a crown** (`MeshletMesh::from_foliage`, `MeshletFoliage`,
+    `MeshletLeafLevel` in `from_mesh.rs`). Leaves in levels of detail near by, then fewer and larger
+    ones (`thin`, `foliage_share`; `loose_foliage_share` where they grow as the others go,
+    `LOOSE_LEAF_GROWTH`), then the crown's closed surface, which comes in pixel by pixel before the
+    last leaf goes. A core seen between the leaves has levels of its own (`core_coarser`). Every
+    change is tied to the error tolerated at that distance, so there is no moment at which it happens.
+24. **Leaf levels that dissolve** (14 December). From four fifths of the error at which one level of
+    leaves ends to all of it both are drawn, each with the pixels the other leaves out
+    (`MESHLET_LEAF_LEVELS_MEET`, `MESHLET_FADE_PIXELS_OUT`). The kind of fade stands in the top three bits
+    of a cluster's `child_offset`.
+25. **A surface of its own for a crown's shade** (`MeshletFoliage::shade`). Only shadow views draw it, so
+    the shade is the same whichever leaves are still there. `MESHLET_CROWN_DEPTH`: how far it and the
+    crown's surface are put behind the leaves.
+26. **Instances that come and go with distance** (`MeshletFade`): each at its own distance between two,
+    over the last tenth pixel by pixel, by a grain fixed to the world (`share_has_pixel`); or all alike
+    over the whole way (`together`), for twigs.
+27. **`MeshletBuildSettings`, `MeshletProxy`**: one voxel proxy for both sides of a two-sided mesh, small
+    pieces dropped where they are thinner than a voxel, no voxels at all (`no_voxels`), a stand-in for
+    the coarse end.
+28. **Far cascades that are held** (`HeldShadowCascades` in `bevy_light`): a square round the camera,
+    whichever way it looks, drawn again once in hundreds of frames. `MeshletLodSettings`:
+    `shadow_camera_cascades` (how many cascades are judged by the camera's pixels as well) and
+    `shadow_caster_height` (cells from which nothing that tall can shade the map are left out: under a
+    low sun a cascade is a column of forest kilometres long).
+29. **Shadow views keep their depth in a buffer** where the picture's is in one: texture atomics cost an
+    M2 some ten times as much. A caster past a shadow map's far plane has a depth below zero, whose sign
+    bit made it the greatest of all and wiped the shadows before it: left out now.
+30. **Orthographic views are culled by occlusion** (`near_plane_w` in `cull_shared.wesl`): the near plane
+    was worked out from the wrong matrix, and every box of a shadow view counted as crossing it.
+    Upstream has the same.
+31. **A view's work in a handful of compute passes** (`visibility_buffer_raster_node.rs`,
+    `empty_queue.wesl`, `downsample_depth_in_pass`): a tiled GPU stands idle some 65 us between two, and
+    there were forty a view. 39.9 to 35.4 ms. `MESHLET_SPLIT=1` gives each stage its own, named, for a
+    GPU trace; `MESHLET_COUNTS=1` logs each view's clusters.
+32. **Cells that have not changed are not looked at** (`instance_manager.rs`): 10 ms a frame with 50,000.
+    A cell keeps the material slot it had while no view sees it, and one that streams in has it from its
+    first frame (it flashed with another material's texture). A new entity's previous transform is its
+    own, not none.
+33. **GPU address faults**: the culling lists are never written past their end; views with nothing to
+    draw give up last frame's resources; a mesh with morph targets but no weights yet reads none.
+34. **A world larger than single precision** (`WorldOrigin`, `globals.origin`): the map coordinates of
+    the point drawn at the origin, which the example moves with the camera. Whatever is kept from frame to
+    frame has to come along in that one frame: the shadow cascades that are not drawn in it
+    (`origin::shift_cascades`), and every material that holds the origin, changed before
+    `AssetEventSystems` runs or it is a frame late.
+35. **The air as a camera sees it** (`AtmosphereSettings::aerial_view_onset`, `_reach`, `_saturation`,
+    `_horizon`), and no less of a thing's light let through than the sea's own air would.
+36. **`PbrInput::directional_shadow_far`**: a shadow kept in some other way that takes over from the
+    cascades, with how far it does. The example gives it the forest's shade traced over the map
+    (`canopy_shade.rs`).
+37. **One inverse of the camera's matrix** (`view/mod.rs`): this frame's and the last one's were inverted
+    in two ways, which far from the origin gave a still camera motion vectors.
+38. **Virtual shadow maps** (`meshlet/virtual_shadows.rs`, `virtual_shadow_*.wesl`,
+    `render/virtual_shadows.rs`, `render/virtual_shadow_types.wesl`, `shadows.wesl`; resource
+    `VirtualShadowMaps`, off unless enabled). Nine levels of 4096 x 4096 texels, 1.6 cm to 4 m each, in
+    pages of 128; only the pages the picture's pixels fall in are kept (1,536 places, 96 MB). One walk
+    culls for all levels at once, and only what touches a page to be drawn; what the page showed the
+    last time hides what is behind it. A near level is drawn again every fourth frame, as its leaves
+    sway, a far page once in up to 600. A texel is as wide as a pixel where it is seen, or, for what the
+    camera flies past, a twelfth of how far that runs across the picture in a thirtieth of a second
+    (`smear`): finer shade is lost in the blur, and cost 4 ms in low flight. Casters are as detailed as the
+    level's texels ask, and far up the way to the sun as coarse as their shade is soft where it falls
+    (four times fewer clusters under a low sun). Soft edges by the sun's size, from six looks for what
+    stands before a point and eight taps. The shafts in the air read them too. Ordinary meshes keep to the
+    cascades, and both are multiplied. As the sun moves, the near levels follow whenever they are drawn,
+    the far ones one at a time.
 
 ### Forest-patch proxies (HLOD), in the bench
 
