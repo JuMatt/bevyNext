@@ -8,7 +8,7 @@ import package::render::{
 };
 
 import package::render::virtual_shadow_types::{
-    LEVELS, PAGES, PAGE, SIDE, PAGE_TEXELS, texel_size, level_at, table_slot, texel_slot,
+    LEVELS, PAGES, PAGE, SIDE, PAGE_TEXELS, AIR_LEVEL, texel_size, level_at, table_slot, texel_slot,
 };
 
 import bevy_render::{
@@ -259,26 +259,27 @@ fn fetch_virtual_shadow(position: vec3<f32>, surface_normal: vec3<f32>, frag_coo
     let noise = fract(52.9829189 * fract(0.06711056 * shifted.x + 0.00583715 * shifted.y));
     let wanted = level_at(distance(position, (*params).eye.xyz), (*params).detail.x);
     let first = u32(wanted) + u32(noise < smoothstep(0.55, 0.95, fract(wanted)));
-    let to_light = vec3<f32>((*params).light_from_world[0].z, (*params).light_from_world[1].z, (*params).light_from_world[2].z);
 
     for (var level = first; level < LEVELS; level++) {
         let size = texel_size(level);
+        let turn = (*params).light_from_world[level];
+        let to_light = vec3<f32>(turn[0].z, turn[1].z, turn[2].z);
         let shifted_to = position + surface_normal * size * 1.2 + to_light * size * 1.0;
-        let p = ((*params).light_from_world * vec4<f32>(shifted_to, 1.0)).xyz;
+        let p = (turn * vec4<f32>(shifted_to, 1.0)).xyz;
         let at = (p.xy - (*params).windows[level].xy) / size;
         if any(at < vec2<f32>(1.0)) || any(at >= vec2<f32>(f32(SIDE) - 1.0)) { continue; }
         let page = (*params).corners[level].xy + vec2<i32>(vec2<u32>(at) / PAGE);
         if view_bindings::virtual_shadows.table[table_slot(level, page)].x == 0u { continue; }
-        let depth = p.z * (*params).depth.x + (*params).depth.y;
+        let depth = p.z * (*params).depth.x + (*params).windows[level].z;
 
         // What stands before it: how far off, on average
         let widest = clamp((*params).detail.z * (*params).depth.z / size, 1.5, 28.0);
-        let turn = noise * PI_2;
+        let round = noise * PI_2;
         var off = 0.0;
         var found = 0.0;
         const SEEK: i32 = 6;
         for (var i = 0; i < SEEK; i++) {
-            let a = turn + f32(i) * 2.3999632;
+            let a = round + f32(i) * 2.3999632;
             let q = at + vec2<f32>(cos(a), sin(a)) * sqrt((f32(i) + 0.5) / f32(SEEK)) * widest;
             let there = virtual_shadow_texel(level, vec2<i32>(floor(q)));
             if there > depth {
@@ -292,11 +293,25 @@ fn fetch_virtual_shadow(position: vec3<f32>, surface_normal: vec3<f32>, frag_coo
         var lit = 0.0;
         const TAPS: i32 = 8;
         for (var i = 0; i < TAPS; i++) {
-            let a = turn + 1.1 + f32(i) * 2.3999632;
+            let a = round + 1.1 + f32(i) * 2.3999632;
             let q = at + vec2<f32>(cos(a), sin(a)) * sqrt((f32(i) + noise) / f32(TAPS)) * soft;
             lit += f32(virtual_shadow_texel(level, vec2<i32>(floor(q))) <= depth);
         }
         return lit / f32(TAPS);
+    }
+    return 1.0;
+}
+
+/// The same for a point of the air, by one look at a coarse level: whether it lies in the sun.
+fn fetch_virtual_shadow_in_air(position: vec3<f32>) -> f32 {
+    let params = &view_bindings::virtual_shadows.params;
+    for (var level = AIR_LEVEL; level < LEVELS; level++) {
+        let p = ((*params).light_from_world[level] * vec4<f32>(position, 1.0)).xyz;
+        let at = (p.xy - (*params).windows[level].xy) / texel_size(level);
+        if any(at < vec2<f32>(1.0)) || any(at >= vec2<f32>(f32(SIDE) - 1.0)) { continue; }
+        let page = (*params).corners[level].xy + vec2<i32>(vec2<u32>(at) / PAGE);
+        if view_bindings::virtual_shadows.table[table_slot(level, page)].x == 0u { continue; }
+        return f32(virtual_shadow_texel(level, vec2<i32>(floor(at))) <= p.z * (*params).depth.x + (*params).windows[level].z);
     }
     return 1.0;
 }

@@ -11,17 +11,22 @@ const SIDE: u32 = 4096u;
 const PAGE_TEXELS: u32 = 16384u;
 /// Metres a texel of the finest level.
 const FINEST: f32 = 0.015625;
+/// The level the air in front of the camera is shaded from (a texel: 25 cm), and to how far off.
+const AIR_LEVEL: u32 = 4u;
+const AIR_REACH: f32 = 700.0;
 
 struct VirtualShadowParams {
-    /// From the world to the light's own space: x and y across it, z towards it, in metres.
-    light_from_world: mat4x4<f32>,
-    /// Where each level's window has its corner there (xy).
+    /// From the world to the light's own space: x and y across it, z towards it, in metres. For each level as the
+    /// light stood when it was drawn: as the sun moves the levels follow in turn.
+    light_from_world: array<mat4x4<f32>, LEVELS>,
+    /// Where each level's window has its corner there (xy); what is added to the light's z for a depth, once it
+    /// is scaled (z); 1 if nothing there is of it holds any longer, the light having turned (w).
     windows: array<vec4<f32>, LEVELS>,
     /// And the number of the page in that corner, counted from a point fixed to the map (xy).
     corners: array<vec4<i32>, LEVELS>,
-    /// The light's z to a depth between 0 and 1, the larger the nearer to the light: times x, plus y. z: how far
-    /// off what casts shade is looked for, in metres; w: how far behind something a thing must be to be left out
-    /// (what stood there when the page was drawn last has swayed since).
+    /// The light's z to a depth between 0 and 1, the larger the nearer to the light: times x, and what its level
+    /// adds. z: how far off what casts shade is looked for, in metres; w: how far behind something a
+    /// thing must be to be left out (what stood there when the page was drawn last has swayed since).
     depth: vec4<f32>,
     /// The camera's place.
     eye: vec4<f32>,
@@ -31,8 +36,8 @@ struct VirtualShadowParams {
     /// Of each level, how many frames a page is kept before it is drawn again (x).
     refresh: array<vec4<u32>, LEVELS>,
     frame: u32,
-    /// 1: nothing of what there is holds any longer (the light has turned).
-    reset: u32,
+    /// 1 while the air in front of the camera is shaded as well (`volumetric_fog.wesl`).
+    air: u32,
     /// Pages there is memory for.
     pool_pages: u32,
     /// How many pages at most are drawn again in a frame for their age.

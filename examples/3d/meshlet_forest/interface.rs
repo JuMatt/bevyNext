@@ -335,6 +335,8 @@ pub(super) fn load_options() -> (GameSettings, Bindings) {
             "music_level" => s.music_level = number.unwrap_or(7).min(10) as u8,
             "sfx_level" => s.sfx_level = number.unwrap_or(10).min(10) as u8,
             "render_height" => s.render_height = number.filter(|h| [720, 900, 1080].contains(h)).unwrap_or(720),
+            "virtual_shadows" => s.virtual_shadows = on,
+            "voxel_light" => s.voxel_light = on,
             "aid_stamina" => s.aid_stamina = on,
             "aid_lift" => s.aid_lift = on,
             "aid_answers" => s.aid_answers = on,
@@ -391,6 +393,7 @@ pub(super) fn load_options() -> (GameSettings, Bindings) {
     {
         s.render_height = height;
     }
+    light_switches::from_variables(&mut s);
     (s, b)
 }
 
@@ -405,6 +408,8 @@ fn options_text(s: &GameSettings, b: &Bindings) -> String {
     put("music_level", s.music_level.to_string());
     put("sfx_level", s.sfx_level.to_string());
     put("render_height", s.render_height.to_string());
+    put("virtual_shadows", flag(s.virtual_shadows));
+    put("voxel_light", flag(s.voxel_light));
     put("aid_stamina", flag(s.aid_stamina));
     put("aid_lift", flag(s.aid_lift));
     put("aid_answers", flag(s.aid_answers));
@@ -441,7 +446,7 @@ pub(super) fn save_options(settings: Res<GameSettings>, bindings: Res<Bindings>,
     if *before == text {
         return;
     }
-    if std::env::var("GAME_AIDS").is_err() && std::env::var("RENDER_SWITCH").is_err() {
+    if std::env::var("GAME_AIDS").is_err() && std::env::var("RENDER_SWITCH").is_err() && std::env::var("LIGHT_SWITCH").is_err() {
         let path = options_path();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -498,6 +503,13 @@ pub(super) struct MenuNav {
     armed: bool,
 }
 
+impl MenuNav {
+    /// Whether the next key pressed is for a binding.
+    pub(super) fn waits_for_a_key(&self) -> bool {
+        self.listening.is_some()
+    }
+}
+
 impl Default for MenuNav {
     fn default() -> Self {
         Self { options_from: Screen::Menu, from: Screen::Menu, listening: None, armed: false }
@@ -547,9 +559,9 @@ pub(super) struct MenuWorld<'w> {
 
 const NUMERALS: [&str; 6] = ["I", "II", "III", "IV", "V", "VI"];
 /// The options: where the right column starts, and the rows before which a heading stands.
-const OPTIONS_RIGHT: usize = 9;
-const OPTIONS_HEADS: [(usize, &str); 5] = [(0, "PICTURE"), (3, "SOUND"), (6, "CONTROLS"), (9, "FLIGHT AIDS"), (13, "ACCESSIBILITY")];
-const OPTIONS_CONTROLS: usize = 8;
+const OPTIONS_RIGHT: usize = 11;
+const OPTIONS_HEADS: [(usize, &str); 5] = [(0, "PICTURE"), (5, "SOUND"), (8, "CONTROLS"), (11, "FLIGHT AIDS"), (15, "ACCESSIBILITY")];
+const OPTIONS_CONTROLS: usize = 10;
 /// The controls screen: its first rows are the two sticks, then the actions.
 const CONTROLS_ACTIONS: usize = 2;
 
@@ -572,6 +584,8 @@ fn menu_items(screen: Screen, c: &Ctx) -> Vec<Item> {
             valued("MOTION BLUR", on(s.motion_blur)),
             valued("DISPLAY", if s.fullscreen { "FULL SCREEN" } else { "WINDOW" }),
             valued("RENDERED AT", format!("{} P", s.render_height)),
+            valued("SHADOWS", if s.virtual_shadows { "VIRTUAL" } else { "MAPS" }),
+            valued("BOUNCE LIGHT", if s.voxel_light { "VOXELS" } else { "BAKED" }),
             valued("MUSIC", ["OFF", "ISLAND STRUM", "LAGOON", "DRIFT"][s.music as usize % 4]),
             Item { label: "MUSIC VOLUME".into(), level: Some(s.music_level), ..default() },
             Item { label: "EFFECTS VOLUME".into(), level: Some(s.sfx_level), ..default() },
@@ -1112,21 +1126,23 @@ fn change_option(s: &mut GameSettings, i: usize, step: i32, wrap: bool) {
             let at = heights.iter().position(|h| *h >= s.render_height).unwrap_or(0) as i32;
             s.render_height = heights[(at + step).rem_euclid(3) as usize];
         }
-        3 => s.music = (s.music as i32 + step).rem_euclid(4) as u8,
-        4 => s.music_level = level(s.music_level),
-        5 => s.sfx_level = level(s.sfx_level),
-        6 => s.invert_pitch = !s.invert_pitch,
-        7 => s.mouse_flight = !s.mouse_flight,
-        9 => s.aid_stamina = !s.aid_stamina,
-        10 => s.aid_lift = !s.aid_lift,
-        11 => s.aid_answers = !s.aid_answers,
-        12 => s.prompts_always = !s.prompts_always,
-        13 => s.captions = !s.captions,
-        14 => s.flap_toggle = !s.flap_toggle,
-        15 => s.assist_level = !s.assist_level,
-        16 => s.calm_passes = !s.calm_passes,
-        17 => s.calm_camera = !s.calm_camera,
-        18 => s.camera_near = !s.camera_near,
+        3 => s.virtual_shadows = !s.virtual_shadows,
+        4 => s.voxel_light = !s.voxel_light,
+        5 => s.music = (s.music as i32 + step).rem_euclid(4) as u8,
+        6 => s.music_level = level(s.music_level),
+        7 => s.sfx_level = level(s.sfx_level),
+        8 => s.invert_pitch = !s.invert_pitch,
+        9 => s.mouse_flight = !s.mouse_flight,
+        11 => s.aid_stamina = !s.aid_stamina,
+        12 => s.aid_lift = !s.aid_lift,
+        13 => s.aid_answers = !s.aid_answers,
+        14 => s.prompts_always = !s.prompts_always,
+        15 => s.captions = !s.captions,
+        16 => s.flap_toggle = !s.flap_toggle,
+        17 => s.assist_level = !s.assist_level,
+        18 => s.calm_passes = !s.calm_passes,
+        19 => s.calm_camera = !s.calm_camera,
+        20 => s.camera_near = !s.camera_near,
         _ => {}
     }
 }

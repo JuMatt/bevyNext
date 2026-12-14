@@ -1,7 +1,7 @@
 //! Virtual shadow maps: which pages the picture needs, and where they are kept (`virtual_shadows.rs`).
 
 import package::render::virtual_shadow_types::{
-    LEVELS, PAGES, PAGE, PAGE_TEXELS, HIDDEN, VirtualShadows, texel_size, level_at, page_tag, table_slot, hidden_start,
+    LEVELS, PAGES, PAGE, PAGE_TEXELS, HIDDEN, AIR_LEVEL, AIR_REACH, VirtualShadows, texel_size, level_at, page_tag, table_slot, hidden_start,
 };
 import bevy_render::view::View;
 
@@ -53,9 +53,10 @@ fn need(level: u32, page: vec2<u32>) {
     if (atomicLoad(&masks[word]) & bit) == 0u { atomicOr(&masks[word], bit); }
 }
 
-/// The page of `first` or of the first coarser level whose window has `at` (in the light's space).
-fn need_at(first: u32, at: vec2<f32>) {
+/// The page of `first` or of the first coarser level whose window has `world`.
+fn need_at(first: u32, world: vec3<f32>) {
     for (var level = first; level < LEVELS; level++) {
+        let at = (shadows.params.light_from_world[level] * vec4<f32>(world, 1.0)).xy;
         let p = (at - shadows.params.windows[level].xy) / (texel_size(level) * f32(PAGE));
         if any(p < vec2<f32>(0.0)) || any(p >= vec2<f32>(f32(PAGES))) { continue; }
         let page = vec2<u32>(p);
@@ -85,10 +86,17 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = view.world_from_clip * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     let world = p.xyz / p.w;
     let level = level_at(distance(world, shadows.params.eye.xyz), shadows.params.detail.x);
-    let at = (shadows.params.light_from_world * vec4<f32>(world, 1.0)).xy;
-    need_at(u32(level), at);
+    need_at(u32(level), world);
     // (from half way to the next on, some of the pixels are shaded by that one: `fetch_virtual_shadow`)
-    if fract(level) > 0.5 { need_at(u32(level) + 1u, at); }
+    if fract(level) > 0.5 { need_at(u32(level) + 1u, world); }
+    // And the air on the way there, where the sun's shafts are drawn: a point on one ray in many, another each
+    // frame, in a level coarse enough for few pages
+    if shadows.params.air != 0u && all((pixel & vec2<u32>(7u)) == vec2<u32>(shadows.params.frame & 1u)) {
+        let n = fract(52.9829189 * fract(dot(vec2<f32>(pixel) + 5.588238 * f32(shadows.params.frame & 63u), vec2<f32>(0.06711056, 0.00583715))));
+        let way = world - shadows.params.eye.xyz;
+        let far = length(way);
+        need_at(AIR_LEVEL, shadows.params.eye.xyz + way / far * min(far, AIR_REACH) * n);
+    }
 }
 
 fn let_go(place: u32) {
@@ -108,7 +116,7 @@ fn release(@builtin(global_invocation_id) id: vec3<u32>) {
         // (how many pages from the window's corner, whatever the number wraps at)
         let corner = vec2<u32>(shadows.params.corners[level].xy);
         let apart = (vec2<u32>(place.tag & 0xffffu, place.tag >> 16u) - corner) & vec2<u32>(0xffffu);
-        if shadows.params.reset != 0u || any(apart >= vec2<u32>(PAGES)) {
+        if shadows.params.windows[level].w > 0.5 || any(apart >= vec2<u32>(PAGES)) {
             let_go(n);
         } else if (atomicLoad(&masks[level * PAGES + apart.y]) & (1u << apart.x)) != 0u {
             places[n].used = shadows.params.frame;

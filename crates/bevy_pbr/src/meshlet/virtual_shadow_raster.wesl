@@ -71,8 +71,8 @@ fn put(place: i32, at: vec2<u32>, z: f32) {
 
 /// Of a level: texels and depth from the world.
 fn to_texels(level: u32, world: vec3<f32>) -> vec3<f32> {
-    let at = (shadows.params.light_from_world * vec4<f32>(world, 1.0)).xyz;
-    return vec3<f32>((at.xy - shadows.params.windows[level].xy) / texel_size(level), at.z * shadows.params.depth.x + shadows.params.depth.y);
+    let at = (shadows.params.light_from_world[level] * vec4<f32>(world, 1.0)).xyz;
+    return vec3<f32>((at.xy - shadows.params.windows[level].xy) / texel_size(level), at.z * shadows.params.depth.x + shadows.params.windows[level].z);
 }
 
 /// Where the grain of what is drawn on a share of its texels begins: it stays on the ground as the window moves.

@@ -56,8 +56,8 @@ const DEPTH_RANGE: f64 = 65_536.0;
 /// The middle of that range moves with the camera by steps of this: everything is then drawn anew.
 const DEPTH_STEP: f64 = 16_384.0;
 
-/// How far the sun may turn before the maps follow, as a cosine (a fifteenth of a degree).
-const HELD: f32 = 0.999_999_3;
+/// How far the sun may turn before the maps follow, as a cosine (a thirtieth of a degree).
+const HELD: f32 = 0.999_999_8;
 
 /// Where in the buffer of arguments each stage's are, in bytes (`virtual_shadow_arguments.wesl`).
 const CLEAR_ARGUMENTS: u64 = 0;
@@ -331,8 +331,8 @@ pub struct VirtualShadows {
     /// A bit a cell of instances, set where it casts no shade.
     hidden: StorageBuffer<Vec<u32>>,
     frame: u32,
-    /// Which way the light comes from, and the middle of the depths, for the pages there are.
-    light: Option<(Mat3, f64)>,
+    /// Which light the pages of each level were drawn for.
+    lights: [Option<Held>; VIRTUAL_SHADOW_LEVELS],
     settings: VirtualShadowMaps,
     cell_count: u32,
     depth: u32,
@@ -346,6 +346,16 @@ impl VirtualShadows {
     pub fn in_use(&self) -> bool {
         self.view.is_some()
     }
+}
+
+/// The light a level is drawn for.
+#[derive(Clone, Copy)]
+struct Held {
+    world_from_light: Mat3,
+    /// The middle of its depths.
+    middle: f64,
+    /// The frame it was taken in.
+    since: u32,
 }
 
 struct BindGroups {
@@ -409,54 +419,75 @@ pub fn prepare_virtual_shadows(
         info!("Virtual shadow maps: {pool_pages} pages, {} MB.", (4 * PAGE_TEXELS * pool_pages as u64) >> 20);
     }
 
-    // The light's space: the map turned towards the sun, about a point fixed to the map. (The sun as it
-    // was, until it has moved far enough to be seen to)
-    let turn = Mat3::from(light.transform.affine().matrix3);
-    let held = shadows.light.filter(|(held, _)| held.z_axis.dot(turn.z_axis) > HELD).map(|(held, _)| held);
-    let world_from_light = held.unwrap_or(turn);
-    let light_from_world = DMat3::from_cols_array(&world_from_light.transpose().to_cols_array().map(f64::from));
-    let origin = origin.map_or(DVec3::ZERO, |origin| DVec3::new(origin.0.x as f64, 0.0, origin.0.y as f64));
-    let moved = light_from_world * origin;
-    let eye = view.world_from_view.translation();
-    let eye_there = light_from_world * eye.as_dvec3() + moved;
-    let middle = match shadows.light {
-        Some((_, middle)) if held.is_some() && (eye_there.z - middle).abs() < DEPTH_STEP => middle,
-        _ => (eye_there.z / DEPTH_STEP).round() * DEPTH_STEP,
-    };
-    let reset = fresh || !was_on || held.is_none() || shadows.light.is_none_or(|(_, was)| was != middle) || shadows.settings != *settings;
-    shadows.light = Some((world_from_light, middle));
+    if fresh || !was_on || shadows.settings != *settings {
+        shadows.lights = [None; VIRTUAL_SHADOW_LEVELS];
+    }
     shadows.settings = *settings;
     shadows.frame = shadows.frame.wrapping_add(1);
+    let frame = shadows.frame;
 
     let mut params = VirtualShadowParams {
-        light_from_world: Mat4::from_mat3(world_from_light.transpose()),
-        depth: Vec4::new(
-            (1.0 / DEPTH_RANGE) as f32,
-            ((moved.z - middle) / DEPTH_RANGE + 0.5) as f32,
-            settings.softest,
-            settings.behind,
-        ),
-        eye: eye.extend(1.0),
+        depth: Vec4::new((1.0 / DEPTH_RANGE) as f32, 0.0, settings.softest, settings.behind),
+        eye: view.world_from_view.translation().extend(1.0),
         detail: Vec4::new(
             settings.pixels_per_texel * 2.0 / (view.clip_from_view.y_axis.y * view.viewport.w as f32),
             settings.error_texels,
             settings.sun_radius,
             1.0,
         ),
-        frame: shadows.frame,
-        reset: reset as u32,
+        frame,
+        air: light.volumetric as u32,
         pool_pages,
         budget: settings.budget,
         ..default()
     };
+    let turn = Mat3::from(light.transform.affine().matrix3);
+    let origin = origin.map_or(DVec3::ZERO, |origin| DVec3::new(origin.0.x as f64, 0.0, origin.0.y as f64));
+    let eye = view.world_from_view.translation().as_dvec3();
+    let mut far_one_turned = false;
     for level in 0..VIRTUAL_SHADOW_LEVELS {
+        let refresh = settings.refresh[level].max(1);
+        // The light's space: the map turned towards the sun, about a point fixed to it. As the sun moves a
+        // near level follows it whenever it is drawn again; the far ones one after the other, a second and a
+        // half apart
+        let there = |world_from_light: &Mat3| {
+            let light_from_world = DMat3::from_cols_array(&world_from_light.transpose().to_cols_array().map(f64::from));
+            let moved = light_from_world * origin;
+            (moved, light_from_world * eye + moved)
+        };
+        let held = shadows.lights[level].filter(|held: &Held| {
+            let turned = held.world_from_light.z_axis.dot(turn.z_axis) < HELD;
+            let follows = turned
+                && if refresh <= 16 {
+                    (frame + level as u32).is_multiple_of(refresh)
+                } else {
+                    !far_one_turned && frame.wrapping_sub(held.since) > 45
+                };
+            far_one_turned |= follows && refresh > 16;
+            !follows && (there(&held.world_from_light).1.z - held.middle).abs() < DEPTH_STEP
+        });
+        let reset = held.is_none();
+        let held = held.unwrap_or_else(|| Held {
+            world_from_light: turn,
+            middle: (there(&turn).1.z / DEPTH_STEP).round() * DEPTH_STEP,
+            since: frame,
+        });
+        shadows.lights[level] = Some(held);
+
+        let (moved, eye_there) = there(&held.world_from_light);
         let page = VIRTUAL_SHADOW_FINEST as f64 * (1u64 << level) as f64 * VIRTUAL_SHADOW_PAGE as f64;
         let half = VIRTUAL_SHADOW_PAGES as f64 / 2.0;
         let corner = [eye_there.x, eye_there.y].map(|at| (at / page).round() - half);
+        params.light_from_world[level] = Mat4::from_mat3(held.world_from_light.transpose());
         // (from the world's origin, where the GPU counts from, not the map's)
-        params.windows[level] = Vec4::new((corner[0] * page - moved.x) as f32, (corner[1] * page - moved.y) as f32, 0.0, 0.0);
+        params.windows[level] = Vec4::new(
+            (corner[0] * page - moved.x) as f32,
+            (corner[1] * page - moved.y) as f32,
+            ((moved.z - held.middle) / DEPTH_RANGE + 0.5) as f32,
+            reset as u32 as f32,
+        );
         params.corners[level] = IVec4::new(corner[0] as i32, corner[1] as i32, 0, 0);
-        params.refresh[level] = UVec4::splat(settings.refresh[level].max(1));
+        params.refresh[level] = UVec4::splat(refresh);
     }
     queue.write_buffer(&buffers.state, 0, &params.bytes());
 

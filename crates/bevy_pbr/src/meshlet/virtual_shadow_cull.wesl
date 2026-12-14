@@ -89,8 +89,8 @@ struct Box {
     reach: vec3<f32>,
 }
 
-fn across_light(middle: vec3<f32>, half: vec3<f32>) -> Box {
-    let turn = shadows.params.light_from_world;
+fn across_light(level: u32, middle: vec3<f32>, half: vec3<f32>) -> Box {
+    let turn = shadows.params.light_from_world[level];
     return Box(
         (turn * vec4<f32>(middle, 1.0)).xyz,
         abs(turn[0].xyz) * half.x + abs(turn[1].xyz) * half.y + abs(turn[2].xyz) * half.z,
@@ -124,7 +124,7 @@ fn behind(level: u32, box: Box) -> bool {
     var step = 0u;
     while step < 5u && any((b >> vec2<u32>(3u + step)) - (a >> vec2<u32>(3u + step)) > vec2<u32>(3u)) { step++; }
     if step > 4u { return false; }
-    let nearest = (box.middle.z + box.reach.z + shadows.params.depth.w) * shadows.params.depth.x + shadows.params.depth.y;
+    let nearest = (box.middle.z + box.reach.z + shadows.params.depth.w) * shadows.params.depth.x + shadows.params.windows[level].z;
     let first = a >> vec2<u32>(3u + step);
     let end = b >> vec2<u32>(3u + step);
     let side = 16u >> step;
@@ -155,9 +155,10 @@ fn scale_of(world_from_local: mat4x4<f32>) -> f32 {
 }
 
 /// An instance's box of its own space, with room for the wind, across the light.
-fn instance_box(world_from_local: mat4x4<f32>, aabb: MeshletAabb, instance: u32) -> Box {
+fn instance_box(level: u32, world_from_local: mat4x4<f32>, aabb: MeshletAabb, instance: u32) -> Box {
     let half = aabb.half_extent + vec3<f32>(bitcast<f32>(instances[instance].tag));
     return across_light(
+        level,
         (world_from_local * vec4<f32>(aabb.center, 1.0)).xyz,
         abs(world_from_local[0].xyz) * half.x + abs(world_from_local[1].xyz) * half.y + abs(world_from_local[2].xyz) * half.z,
     );
@@ -183,7 +184,7 @@ fn cull_cells(@builtin(global_invocation_id) id: vec3<u32>) {
     if cell_id >= constants.cell_count { return; }
     if (cell_hidden[cell_id >> 5u] & (1u << (cell_id & 31u))) != 0u { return; }
     let cell = cells[cell_id];
-    if !touches(level, across_light(cell.center, cell.half_extent)) { return; }
+    if !touches(level, across_light(level, cell.center, cell.half_extent)) { return; }
     let count = (cell.instance_count + MESHLET_CELL_CHUNK_SIZE - 1u) / MESHLET_CELL_CHUNK_SIZE;
     let first = atomicAdd(&counts[CHUNKS], count);
     for (var i = first; i < min(first + count, chunk_slots); i++) {
@@ -202,7 +203,7 @@ fn cull_instances(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
     let instance = cell.first_instance + offset;
     let world_from_local = affine3_to_square(instances[instance].world_from_local);
     let aabb = instance_aabbs[instance];
-    let box = instance_box(world_from_local, aabb, instance);
+    let box = instance_box(level, world_from_local, aabb, instance);
     // (what is hardly a texel wide shades nothing)
     if max(box.reach.x, box.reach.y) < texel_size(level) * 0.75 { return; }
     if !touches(level, box) || instance_share(instance, world_from_local) <= 0.0 || behind(level, box) { return; }
@@ -256,7 +257,7 @@ fn cull_nodes(@builtin(global_invocation_id) id: vec3<u32>) {
     var group = (*node).aabbs[child];
     // (what comes of it is coarse enough already)
     if unseen(get_aabb_error(&group), scale, level) { return; }
-    let box = instance_box(world_from_local, get_aabb(&group), instance);
+    let box = instance_box(level, world_from_local, get_aabb(&group), instance);
     if !touches(level, box) || behind(level, box) { return; }
     let first = get_aabb_child_offset(&group);
     if count == 255u {
@@ -279,7 +280,7 @@ fn cull_clusters(@builtin(global_invocation_id) id: vec3<u32>) {
     var data = cull_data[entry.y].aabb;
     let error = get_aabb_error(&data);
     if !unseen(error, scale, level) { return; }
-    let box = instance_box(world_from_local, get_aabb(&data), instance);
+    let box = instance_box(level, world_from_local, get_aabb(&data), instance);
     if !touches(level, box) || behind(level, box) { return; }
 
     // How much of it there is: as `cull_clusters.wesl` has it for a shadow map

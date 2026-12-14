@@ -35,7 +35,9 @@ import package::render::shadow_sampling::{
     sample_shadow_map,
     SPOT_SHADOW_TEXEL_SIZE
 };
-import package::render::shadows::{get_cascade_index, world_to_directional_light_local};
+import package::render::shadows::{
+    fetch_virtual_shadow_in_air, get_cascade_index, virtual_shadows_in_use, world_to_directional_light_local,
+};
 import package::render::utils::interleaved_gradient_noise;
 import package::render::view_transformations::{
     direction_view_to_world,
@@ -295,6 +297,10 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
                 let array_index = i32((*light).depth_texture_base_index + cascade_index);
                 local_light_attenuation =
                     sample_shadow_map_hardware(light_local.xy, light_local.z, array_index);
+                // (what is drawn as meshlets is in there, and not in the cascades)
+                if light_index == 0u && virtual_shadows_in_use() && local_light_attenuation > 0.0 {
+                    local_light_attenuation *= fetch_virtual_shadow_in_air(P_world);
+                }
             }
 
             if (local_light_attenuation != 0.0) {

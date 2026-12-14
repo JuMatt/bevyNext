@@ -77,7 +77,7 @@ impl Default for VirtualShadowMaps {
 /// `VirtualShadowParams` in `virtual_shadow_types.wesl`.
 #[derive(ShaderType, Clone, Copy, Default, Debug)]
 pub struct VirtualShadowParams {
-    pub light_from_world: Mat4,
+    pub light_from_world: [Mat4; VIRTUAL_SHADOW_LEVELS],
     pub windows: [Vec4; VIRTUAL_SHADOW_LEVELS],
     pub corners: [IVec4; VIRTUAL_SHADOW_LEVELS],
     pub depth: Vec4,
@@ -85,7 +85,7 @@ pub struct VirtualShadowParams {
     pub detail: Vec4,
     pub refresh: [UVec4; VIRTUAL_SHADOW_LEVELS],
     pub frame: u32,
-    pub reset: u32,
+    pub air: u32,
     pub pool_pages: u32,
     pub budget: u32,
 }

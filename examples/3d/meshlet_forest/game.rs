@@ -43,6 +43,9 @@ mod journey_life;
 /// The interface (design section 16): menus, options, bindings, the pause's arc, photo mode.
 #[path = "interface.rs"]
 mod interface;
+/// Today's lighting or the new, switched while flying.
+#[path = "light_switches.rs"]
+mod light_switches;
 pub use interface::Captions;
 use interface::{MenuRoot, UiFont};
 
@@ -183,6 +186,11 @@ pub struct GameSettings {
     /// The height the world is rendered at, in pixels (720, 900 or 1080), before the upscale
     /// to the window's 1440.
     pub render_height: u32,
+    /// Virtual shadow maps for the sun, in place of the cascades and the forest's traced shade
+    /// ([`light_switches`]).
+    pub virtual_shadows: bool,
+    /// Light from voxels round the camera, in place of the baked bounce ([`light_switches`]).
+    pub voxel_light: bool,
     /// Aids, each off unless asked for (design section 16): a thin arc under the bird for its
     /// stamina (drawn by `interface::overlay`), faint streaks in rising air, ticks at the
     /// screen's edge towards each answer to a call.
@@ -217,6 +225,8 @@ impl Default for GameSettings {
             music_level: 7,
             sfx_level: 10,
             render_height: 720,
+            virtual_shadows: false,
+            voxel_light: false,
             aid_stamina: false,
             aid_lift: false,
             aid_answers: false,
@@ -622,6 +632,7 @@ impl Plugin for GamePlugin {
             .init_resource::<PerchSpots>()
             .init_resource::<CameraCue>()
             .add_plugins(journey::JourneyPlugin)
+            .add_systems(Update, (light_switches::switch, light_switches::apply).chain())
             .add_audio_source::<sounds::Wind>()
             .add_audio_source::<sounds::Music>()
             .add_audio_source::<sounds::BirdCall>()
