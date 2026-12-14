@@ -1,9 +1,10 @@
-//! Two ways of lighting the island, to be compared while flying: today's, and virtual shadow maps and
-//! light from voxels in their place, each on its own.
+//! Two ways of lighting the island, to be compared while flying: virtual shadow maps and light from voxels, with
+//! which the game starts, and shadow maps and baked light in their place, each on its own.
 //!
 //! - In the options, under PICTURE: SHADOWS and BOUNCE LIGHT. They are kept with the other options.
 //! - Keys, at any time: V the shadows, G the bounce light, T a line that says which are on and how long a
-//!   frame takes. (A change shows that line for a few seconds.)
+//!   frame takes. (A change shows that line for a few seconds.) What the keys have changed is not kept: the next
+//!   start has what the options have.
 //! - `VSM=1`, `VOXELS=1` (or 0) for a run, whatever the options say; `LIGHT_LINE=1`: the line.
 //!   `LIGHT_SWITCH=seconds` goes through the four ways, so long in each.
 
@@ -87,13 +88,19 @@ pub(super) fn press_for_a_test(
 }
 
 /// Hands the options on to the renderer.
-pub(super) fn apply(settings: Res<GameSettings>, mut shadows: ResMut<VirtualShadowMaps>, mut voxels: ResMut<VoxelLight>) {
+pub(super) fn apply(
+    settings: Res<GameSettings>,
+    screen: Res<State<Screen>>,
+    mut shadows: ResMut<VirtualShadowMaps>,
+    mut voxels: ResMut<VoxelLight>,
+) {
     if shadows.enabled != settings.virtual_shadows {
         shadows.enabled = settings.virtual_shadows;
     }
     if voxels.enabled != settings.voxel_light {
         voxels.enabled = settings.voxel_light;
     }
+    voxels.unseen = matches!(screen.get(), Screen::Loading | Screen::Takeoff);
 }
 
 /// The keys, and the line.

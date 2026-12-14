@@ -877,8 +877,13 @@ const FREE_MIDDAY_CLOCK: f32 = 14.0;
 /// the hour has it, the sky's light, the clouds' and the island's lighting bakes after it (each
 /// hour its own: `SunBake` keeps the other to swap back at once); the bench's sunset kept to
 /// come back to. (The journey's own free flight, after the credits, has its skies for it.)
+///
+/// It is put there as the takeoff card comes up, for all that follows the sun to be ready behind it: the
+/// shade of the land and of the forest, the shadow maps, the light from voxels. (Put there when the flight
+/// had begun, they caught up with it in front of the player, the far ones after half a minute)
 fn free_hour(
     flight: Res<Flight>,
+    screen: Res<State<Screen>>,
     mut lights: Query<(&mut Transform, &mut DirectionalLight), Without<Camera3d>>,
     mut bake: ResMut<tahiti::SunBake>,
     mut refresh: ResMut<crate::sky_light::SkyLightRefresh>,
@@ -886,7 +891,8 @@ fn free_hour(
     mut state: Local<(Option<bool>, Option<(Transform, f32)>)>,
 ) {
     let (applied, bench) = &mut *state;
-    let free = flight.active == Some(Mode::Free);
+    let taking_off = *screen.get() == Screen::Takeoff && flight.pending == Some(Mode::Free);
+    let free = taking_off || flight.active == Some(Mode::Free);
     // While the title is up, midday's bakes are made ready (see `SunBake::ahead`)
     bake.ahead = flight.active.is_none().then(|| {
         let towards = sun_at(FREE_MIDDAY_CLOCK).0;

@@ -335,8 +335,8 @@ pub(super) fn load_options() -> (GameSettings, Bindings) {
             "music_level" => s.music_level = number.unwrap_or(7).min(10) as u8,
             "sfx_level" => s.sfx_level = number.unwrap_or(10).min(10) as u8,
             "render_height" => s.render_height = number.filter(|h| [720, 900, 1080].contains(h)).unwrap_or(720),
-            "virtual_shadows" => s.virtual_shadows = on,
-            "voxel_light" => s.voxel_light = on,
+            "start_virtual_shadows" => s.lights_at_start.0 = on,
+            "start_voxel_light" => s.lights_at_start.1 = on,
             "aid_stamina" => s.aid_stamina = on,
             "aid_lift" => s.aid_lift = on,
             "aid_answers" => s.aid_answers = on,
@@ -393,6 +393,7 @@ pub(super) fn load_options() -> (GameSettings, Bindings) {
     {
         s.render_height = height;
     }
+    (s.virtual_shadows, s.voxel_light) = s.lights_at_start;
     light_switches::from_variables(&mut s);
     (s, b)
 }
@@ -408,8 +409,8 @@ fn options_text(s: &GameSettings, b: &Bindings) -> String {
     put("music_level", s.music_level.to_string());
     put("sfx_level", s.sfx_level.to_string());
     put("render_height", s.render_height.to_string());
-    put("virtual_shadows", flag(s.virtual_shadows));
-    put("voxel_light", flag(s.voxel_light));
+    put("start_virtual_shadows", flag(s.lights_at_start.0));
+    put("start_voxel_light", flag(s.lights_at_start.1));
     put("aid_stamina", flag(s.aid_stamina));
     put("aid_lift", flag(s.aid_lift));
     put("aid_answers", flag(s.aid_answers));
@@ -1127,8 +1128,14 @@ fn change_option(s: &mut GameSettings, i: usize, step: i32, wrap: bool) {
             let at = heights.iter().position(|h| *h >= s.render_height).unwrap_or(0) as i32;
             s.render_height = heights[(at + step).rem_euclid(3) as usize];
         }
-        3 => s.virtual_shadows = !s.virtual_shadows,
-        4 => s.voxel_light = !s.voxel_light,
+        3 => {
+            s.virtual_shadows = !s.virtual_shadows;
+            s.lights_at_start.0 = s.virtual_shadows;
+        }
+        4 => {
+            s.voxel_light = !s.voxel_light;
+            s.lights_at_start.1 = s.voxel_light;
+        }
         5 => s.music = (s.music as i32 + step).rem_euclid(4) as u8,
         6 => s.music_level = level(s.music_level),
         7 => s.sfx_level = level(s.sfx_level),

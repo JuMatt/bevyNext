@@ -191,6 +191,9 @@ pub struct GameSettings {
     pub virtual_shadows: bool,
     /// Light from voxels round the camera, in place of the baked bounce ([`light_switches`]).
     pub voxel_light: bool,
+    /// What the two are when the game starts: on, unless the options have it otherwise. This is what is kept;
+    /// the keys that change them in flight, to compare, are for that flight.
+    pub lights_at_start: (bool, bool),
     /// Aids, each off unless asked for (design section 16): a thin arc under the bird for its
     /// stamina (drawn by `interface::overlay`), faint streaks in rising air, ticks at the
     /// screen's edge towards each answer to a call.
@@ -225,8 +228,9 @@ impl Default for GameSettings {
             music_level: 7,
             sfx_level: 10,
             render_height: 720,
-            virtual_shadows: false,
-            voxel_light: false,
+            virtual_shadows: true,
+            voxel_light: true,
+            lights_at_start: (true, true),
             aid_stamina: false,
             aid_lift: false,
             aid_answers: false,

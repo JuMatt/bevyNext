@@ -78,10 +78,13 @@ const LOW: f32 = -100.0;
 const RANGE: f32 = 2500.0;
 /// The densest foliage a voxel can hold, as what it takes of a ray over a metre (the rest to the power e).
 const DENSEST: f32 = 0.8;
-/// Tiles filled at once, and the most whose probes send rays in a frame: so many while the camera gets to new
-/// ground, hundreds being new (elsewhere four, `VOXEL_JOBS`, at 0.3 ms each on an M2 Pro).
+/// Tiles filled at once.
 const AT_ONCE: usize = 5;
-const JOBS: usize = 8;
+/// The most whose probes send rays in a frame: so many behind a loading screen, where nobody sees how long a frame
+/// takes; `MANY` while the camera gets to new ground, hundreds being new; else four (`VOXEL_JOBS`), at 0.3 ms each
+/// on an M2 Pro. (The shader has the same: `Work::jobs`.)
+const JOBS: usize = 32;
+const MANY: usize = 8;
 /// Rounds of eight rays until a probe has sent them all.
 const ROUNDS: u32 = 8;
 
@@ -90,6 +93,8 @@ const ROUNDS: u32 = 8;
 const SHOWN: u32 = 8;
 /// Frames in which a tile comes in.
 const COMES_IN: u16 = 16;
+/// How far the sun goes at once when another hour is chosen, at the least: the cosine of five degrees.
+const ANOTHER_HOUR: f32 = 0.9962;
 
 type Key = (usize, i32, i32);
 
@@ -324,6 +329,8 @@ struct Turn {
 pub struct VoxelLight {
     /// Whether the materials use it (`light_switches.rs`).
     pub enabled: bool,
+    /// Whether a loading screen hides the picture (`light_switches.rs`).
+    pub unseen: bool,
     crowns: Option<Arc<Vec<Option<Crown>>>>,
     shown: HashMap<usize, Key>,
     tasks: Vec<(Key, Task<Tile>)>,
@@ -342,6 +349,7 @@ pub struct VoxelLight {
 #[derive(Resource, Default)]
 struct Probes {
     enabled: bool,
+    unseen: bool,
     /// Whether the textures say so.
     said: Option<bool>,
     filled: Vec<Tile>,
@@ -401,6 +409,7 @@ impl Plugin for VoxelLightPlugin {
             .add_systems(bevy::render::ExtractSchedule, |mut main: ResMut<MainWorld>, mut probes: ResMut<Probes>| {
                 if let Some(mut light) = main.get_resource_mut::<VoxelLight>() {
                     probes.enabled = light.enabled;
+                    probes.unseen = light.unseen;
                     probes.eye = light.eye;
                     probes.sun = light.sun;
                     probes.filled.append(&mut light.filled);
@@ -541,6 +550,17 @@ fn write_tiles(mut probes: ResMut<Probes>, images: Res<RenderAssets<GpuImage>>, 
     };
     probes.shown.resize(LEVELS * (TILES * TILES) as usize, 0);
     let before = probes.shown.clone();
+    // The sun is elsewhere all at once, another hour having been chosen: what the tiles hold is the light of the one
+    // before. They are as new, and what is baked stands in for them. (A sun that moves by little steps is followed,
+    // the old light shown until the new one is there: `prepare_jobs`)
+    if probes.sun.dot(probes.sun_before) < ANOTHER_HOUR {
+        probes.sun_before = probes.sun;
+        probes.jobs.clear();
+        for (&slot, (_, turn)) in &mut probes.tiles {
+            *turn = Turn::default();
+            probes.shown[slot] = 0;
+        }
+    }
     for slot in probes.emptied.drain(..) {
         let (level, x, y) = place(slot);
         probes.tiles.remove(&slot);
@@ -710,8 +730,11 @@ fn prepare_jobs(
             info!("Voxels at {now:.0} s: {} waiting; by level, tiles/whole/again/more: {}; sun {:.4}, eye {}", waiting.len(), levels.join("  "), probes.sun, probes.eye);
         }
     }
-    // (at first, when there are hundreds, more of them at a time)
-    let most = if waiting.iter().filter(|(again, ..)| !again).count() > 60 { JOBS } else { *MOST };
+    let most = match waiting.iter().filter(|(again, ..)| !again).count() {
+        _ if probes.unseen => JOBS,
+        61.. => MANY,
+        _ => *MOST,
+    };
     for &(_, _, _, slot) in waiting.iter().take(most) {
         probes.jobs.push(probes.tiles[&slot]);
     }

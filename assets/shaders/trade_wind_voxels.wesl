@@ -4,7 +4,7 @@
 
 struct Work {
     /// A tile whose probes have their turn: its level, its first column (x, z), and the round.
-    jobs: array<vec4<i32>, 8>,
+    jobs: array<vec4<i32>, 32>,
     /// Towards the sun.
     sun: vec4<f32>,
     /// The camera's place on the map (x, z).
