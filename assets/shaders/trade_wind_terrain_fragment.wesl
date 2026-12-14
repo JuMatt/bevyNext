@@ -24,6 +24,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import super::trade_wind_land::{relief_at, cloud_shade, stand_tone, foam_walls, canopy_shade, voxel_light, VoxelLight};
+import bevy_fft::water::shore::{shore_at, shore_lap, shore_ragged};
 @if(!PREPASS_PIPELINE)
 import super::trade_wind_land::{leaf_light, sent_by_the_sunlit};
 
@@ -628,6 +629,9 @@ const FOREST_GRADE: vec3<f32> = vec3<f32>(1.15, 0.62, 0.95);
 @group(constants::MATERIAL_BIND_GROUP) @binding(138) var voxel_ground: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(139) var voxel_sunlit: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(140) var voxel_sky: texture_3d<f32>;
+/// The land as the sea meets it, round the eye (`shore_map` in `tahiti.rs`): the sea's shader has it too.
+@group(constants::MATERIAL_BIND_GROUP) @binding(141) var shore_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(142) var<uniform> shore_rect: vec4<f32>;
 /// The tiles' sides in metres.
 const TILE_METRES: array<f32, 7> = array<f32, 7>(9.0, 7.5, 9.0, 5.0, 5.0, 192.0, 48.0);
 const BROAD: i32 = 0;
@@ -1016,6 +1020,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // (the sea floor: from just under the water's edge down)
     let sea_floor = 1.0 - smoothstep(-0.9, -0.15, in.world_position.y);
     var sand_w = 0.0;
+    // Where the sea has its own edge on the sand (`shore.wesl`), and whether it is over this point now
+    var by_the_sea = 0.0;
+    var under_it = 0.0;
     if sand_share > 0.02 {
         let p = in.world_position.xz;
         // The same position from a point near the camera, exact to a fraction of a grain (see
@@ -1061,8 +1068,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // (by how hard the sea breaks on this shore: the vertex colour's alpha, see `Dem::surf`)
         let surf = clamp(in.color.a, 0.22, 1.0);
         let sw = vec4<f32>(sw_raw.x * surf, sw_raw.y, sw_raw.z, sw_raw.w * mix(0.45, 1.0, surf));
-        let soaked = 1.0 - smoothstep(sw.w - 0.01, sw.w + 0.07, height + (value_noise(p / 1.3) - 0.5) * 0.06);
-        let wet = max(soaked, 0.45 * (1.0 - smoothstep(0.5, 1.7, height)));
+        var soaked = 1.0 - smoothstep(sw.w - 0.01, sw.w + 0.07, height + (value_noise(p / 1.3) - 0.5) * 0.06);
+        var damp = 0.45 * (1.0 - smoothstep(0.5, 1.7, height));
+        // Close by the sea itself runs up the sand (`shore.wesl`): wet as far as its waves get, the farthest of them a
+        // little further, in the tongues they run up in; and where one has just drawn back, a film that soon drains
+        let shore = shore_at(shore_map, shore_rect, p, view.world_position);
+        var film = 0.0;
+        var under = 0.0;
+        if shore.near > 0.0 && shore.inland < 12.0 {
+            let m = p + map_origin.xy;
+            let lap = shore_lap(m, shore, globals.time);
+            let ragged = shore_ragged(m, lap.reach);
+            let reached = lap.reach * 1.15 + 0.08 + ragged * 1.2;
+            soaked = mix(soaked, 1.0 - smoothstep(reached - 0.05, reached + 0.3 + 0.25 * lap.reach, shore.inland), shore.near);
+            damp = mix(damp, 0.55 * (1.0 - smoothstep(reached - 0.1, reached + 0.9 + 1.5 * shore.surf, shore.inland + (value_noise(p / 0.7) - 0.5) * 0.3)), shore.near);
+            // (most right behind the edge as it draws back; the sand it comes up over again has drained a little)
+            let drawn = smoothstep(0.2, 0.34, lap.phase) * (1.0 - smoothstep(0.82, 1.0, lap.phase));
+            film = (1.0 - smoothstep(0.0, 0.1 + 1.1 * lap.reach, shore.inland - lap.edge - ragged)) * mix(0.55, 1.0, drawn) * shore.near;
+            // (under the water itself it has no shine of its own: that is the water's)
+            under = (1.0 - smoothstep(-0.05, 0.0, shore.inland - lap.edge - ragged)) * shore.near;
+            by_the_sea = shore.near;
+            under_it = under;
+        }
+        let wet = max(soaked, damp);
         // (water fills the dimples and packs the grains: wet sand is smooth)
         slope *= mix(1.0, 0.25, wet);
 
@@ -1075,7 +1103,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let g0 = grain(vec2<i32>(floor(pf / size)));
         let g1 = grain(vec2<i32>(floor(pf / (size * 2.0))) + vec2<i32>(7919, 104729));
         // (single grains read to about 5 m; the glitter to about 90)
-        let fine = (1.0 - smoothstep(0.004, 0.03, px)) * (1.0 - soaked);
+        let fine = (1.0 - smoothstep(0.004, 0.03, px)) * (1.0 - mix(1.0, mix(0.5, 0.9, under), shore.near) * soaked);
         let glitter = (1.0 - smoothstep(0.02, 0.08, px)) * (1.0 - wet);
         let tilt = mix(g0.yz, g1.yz, blend) - 0.5;
         let pick = mix(g0.x, g1.x, blend);
@@ -1166,7 +1194,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             froth = saturate(froth + foam_lace(left * 0.45, walls) * running);
         }
         // (the swash is for close by: from afar it was a white rim round every beach)
-        let near_swash = 1.0 - smoothstep(250.0, 650.0, distance);
+        // (and not close to, where the sea draws its own: see above)
+        // (nor, seen from further off, where the sea only laps)
+        let near_swash = (1.0 - smoothstep(250.0, 650.0, distance)) * (1.0 - shore.near) * smoothstep(0.4, 0.85, surf);
         sheet *= near_swash;
         froth *= near_swash;
         slope *= 1.0 - 0.85 * max(sheet, froth);
@@ -1179,11 +1209,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let sand_colour = mix(albedo * mix(1.0, 0.48, max(wet, sheet)), vec3<f32>(0.92, 0.94, 0.95), froth);
         pbr_input.material.base_color = vec4<f32>(mix(pbr_input.material.base_color.rgb, sand_colour, w), 1.0);
         // (the sheen of just-wetted sand dulls as it drains, until the next wave)
-        let drained = mix(0.22, 0.42, smoothstep(0.3, 1.0, sw.z));
-        var rough = mix(mix(max(arm.g, 0.85), drained, soaked * 0.9 + wet * 0.1), 0.22, facet);
+        let drained = mix(mix(0.22, 0.42, smoothstep(0.3, 1.0, sw.z)), mix(0.6, 0.16, film), shore.near);
+        // (sand shines once water stands in it, not by halves: in between it is dark and dull)
+        let shines = mix(soaked * 0.9 + wet * 0.1, smoothstep(0.7, 1.0, soaked) * smoothstep(0.1, 0.6, film) * (1.0 - under), shore.near);
+        var rough = mix(mix(max(arm.g, 0.85), drained, shines), 0.22, facet);
         rough = mix(mix(rough, 0.07, sheet), 0.75, froth);
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, rough, w);
-        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(mix(0.35, 0.9, facet)), w);
+        // (and where it goes from dull to shining it mirrors little of either: a half-dull shine caught the sun in a
+        // bright rim round the wet sand)
+        let halfway = 4.0 * shines * (1.0 - shines) * shore.near;
+        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(mix(0.35 * (1.0 - max(0.6 * halfway, 0.9 * under)), 0.9, facet)), w);
         pbr_input.diffuse_occlusion *= vec3<f32>(mix(1.0, arm.r * (1.0 - 0.3 * dug), w));
     }
 
@@ -1364,7 +1399,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Under the sea, no glint: the water lies against the bed, so wet sand and silt are matte
     // there (the sea's own surface reflects). Glossy, they mirrored the low sun, and the water
     // showed that glint as a glowing green patch off the beach
-    let submerged = 1.0 - smoothstep(-0.4, 0.05, in.world_position.y);
+    // (by the height; by the water itself where it draws back below that and leaves the sand shining)
+    let submerged = mix(1.0 - smoothstep(-0.4, 0.05, in.world_position.y), under_it / max(by_the_sea, 1e-3), by_the_sea);
     pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.95, submerged);
     pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.0), submerged);
     // And it is lit as a bed under water: the sun's beam bent down by the surface (41 degrees above

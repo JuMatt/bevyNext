@@ -619,7 +619,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let surf = 0.22 + 0.78 * reef_open;
     // (the shore's little waves are for close by: from afar they drew a white line round every
     // beach, as if a surf broke on each)
-    let near_shore = 1.0 - smoothstep(250.0, 650.0, distance);
+    // (and over the FFT sea not close to either: this is a flat sheet over the water, and stood on the sand as white
+    // slivers. There the water has its own edge and foam, `water_edge` in `bevy_fft`)
+    // (and only where the sea does break on the shore: on a lagoon's quiet beaches it was a white rim, in pieces, that
+    // was not there any more from near by)
+    let near_shore = (1.0 - smoothstep(250.0, 650.0, distance)) * select(1.0, smoothstep(110.0, 190.0, distance) * smoothstep(0.3, 0.8, reef_open), waves.w > 0.5);
     let density = saturate((max(coming, afloat) * (0.75 + 0.5 * streaks) + crest) * surf * exp(-max(off, 0.0) * (1.0 - surf) / 2.0)) * near_shore;
     // (thin foam in the small cells only: in the large ones it was a net of long veins)
     let shore = mix(density, foam_lace(density, mix(walls_fine, min(walls, walls_fine), smoothstep(0.3, 0.7, density))) * (0.8 + 0.2 * tear) * mix(scraps, 1.0, smoothstep(0.25, 0.6, density)), lace_near);

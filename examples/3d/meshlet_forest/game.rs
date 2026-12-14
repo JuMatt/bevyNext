@@ -1792,6 +1792,10 @@ fn start_flight(
     }
     if flight.on_foot {
         if let Some(land) = island.as_ref() {
+            if let Some((at, pitch)) = walk::at_the_edge(*land, transform.translation.xz()) {
+                (transform.translation.x, transform.translation.z) = (at.x, at.y);
+                transform.rotate_local_x(pitch);
+            }
             transform.translation.y = land.ground(transform.translation.x, transform.translation.z);
         }
         walker.stand(&transform, None);

@@ -53,6 +53,7 @@ impl Walker {
         *self = Self {
             feet: at.translation,
             yaw: way.x.atan2(-way.z),
+            pitch: if down_from.is_none() { way.y.clamp(-1.0, 1.0).asin() } else { 0.0 },
             down: down_from.map(|from| (from, 0.0, (1.0 + from.translation.distance(at.translation) / 120.0).min(3.5))),
             ..default()
         };
@@ -143,6 +144,26 @@ pub(super) fn on_the_beach(dem: &tahiti::Dem, kinds: &[tahiti::TreeKind], near: 
     let (_, at, look) = best.unwrap_or((0.0, first, (to - first).normalize_or(Vec2::X)));
     info!("On foot: from the beach at {at:.0} (map).");
     Some(Transform::from_xyz(at.x, dem.ground(at.x, at.y), at.y).looking_to(Vec3::new(look.x, 0.0, look.y), Vec3::Y))
+}
+
+/// For tests, `WALK_EDGE=height[,pitch]`: the place nearest to `at` (render coordinates) whose ground is `height`
+/// metres over the sea, along which way its shore falls, and how many degrees up to look.
+pub(super) fn at_the_edge(land: Land, at: Vec2) -> Option<(Vec2, f32)> {
+    let asked = std::env::var("WALK_EDGE").ok()?;
+    let mut asked = asked.split(',').filter_map(|v| v.trim().parse::<f32>().ok());
+    let (height, pitch) = (asked.next()?, asked.next().unwrap_or(0.0));
+    let found = (0..60_000).map(|k| at + Vec2::from_angle(k as f32 * 2.399_963) * (k as f32 / 60_000.0).sqrt() * 90.0).find(|p| (land.ground(p.x, p.y) - height).abs() < 0.015)?;
+    let fall = Vec2::new(land.ground(found.x + 0.5, found.y) - land.ground(found.x - 0.5, found.y), land.ground(found.x, found.y + 0.5) - land.ground(found.x, found.y - 0.5));
+    let up = fall.normalize_or_zero();
+    let map = found + land.o;
+    info!(
+        "WALK_EDGE: at {map:.1} (map), {:.2} m over the sea, rising {:.2} towards {:.0} degrees, surf {:.2}.",
+        land.ground(found.x, found.y),
+        fall.length(),
+        up.x.atan2(-up.y).to_degrees(),
+        land.dem.surf(map.x, map.y)
+    );
+    Some((found, pitch.to_radians()))
 }
 
 pub(super) fn on_foot(flight: Res<Flight>) -> bool {

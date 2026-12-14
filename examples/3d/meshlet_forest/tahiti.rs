@@ -510,6 +510,24 @@ impl Dem {
         self.land_ground(x, z, spacing)
     }
 
+    /// Where `x`, `z` lies about the still water's edge, by the sums [`Dem::ground_at`] lays the beach out with: a
+    /// measure that is 0 on the edge and grows inland, about a metre a metre, and how much the ground rises there for
+    /// each metre of it.
+    fn about_the_edge(&self, x: f32, z: f32, spacing: f32) -> [f32; 2] {
+        let wobble = (fbm(x / 45.0 + 17.0, z / 45.0 - 3.0, 3)) * 14.0 + fbm(x / 11.0, z / 11.0, 2) * 4.0;
+        let signed = self.inland_distance(x, z) - self.coast_distance(x, z) + wobble;
+        if signed.abs() > 70.0 {
+            return [signed, 0.1];
+        }
+        let sea = -self.sea_depth(x, z).max(0.4);
+        let land = (if self.model(x, z) > 0.5 { self.land_ground(x, z, spacing) } else { 0.6 }).max(0.4);
+        // (the share of the way from the sea floor to the land at which it is level with the sea; and where along
+        // the sixteen metres of beach that share is reached)
+        let share = -sea / (land - sea);
+        let t = 0.5 - ((1.0 - 2.0 * share).asin() / 3.0).sin();
+        [signed - (16.0 * t - 8.0), (land - sea) * 6.0 * t * (1.0 - t) / 16.0]
+    }
+
     /// The ground on land (see [`Dem::ground`]).
     fn land_ground(&self, x: f32, z: f32, spacing: f32) -> f32 {
         // How much of relief `wavelength` metres across a mesh of this spacing keeps: all of
@@ -2084,11 +2102,73 @@ impl DrawnGround {
     }
 }
 
+/// The land of the fine patch as the sea meets it, for the water's shader and the sand's: at each of its points how high
+/// the ground is, how many metres inland of the still water's edge the point lies, how hard the sea breaks there (0 to 1)
+/// and how steep the beach is at the water (`shore.wesl` in `bevy_fft`). None where there is no shore.
+fn shore_map(dem: &Dem, origin: Vec2, points: &[Ground]) -> Option<Image> {
+    let row = PATCH_QUADS + 1;
+    let step = PATCH_SIZE / PATCH_QUADS as f32;
+    let mut places = vec![[0.0f32; 2]; row * row];
+    let rows = row.div_ceil(PATCH_THREADS);
+    std::thread::scope(|scope| {
+        for (t, part) in places.chunks_mut(rows * row).enumerate() {
+            scope.spawn(move || {
+                for (k, place) in part.iter_mut().enumerate() {
+                    let p = origin + Vec2::new((k % row) as f32, (t * rows + k / row) as f32) * step;
+                    *place = dem.about_the_edge(p.x, p.y, step);
+                }
+            });
+        }
+    });
+    // (the coast comes from cells of thirty metres and turns corners where they meet: the water goes round them)
+    let mut evened = vec![0.0f32; row * row];
+    for _ in 0..3 {
+        for (k, out) in evened.iter_mut().enumerate() {
+            let (i, j) = (k % row, k / row);
+            *out = (places[j * row + i.saturating_sub(1)][0] + 2.0 * places[k][0] + places[j * row + (i + 1).min(row - 1)][0]) * 0.25;
+        }
+        for (k, place) in places.iter_mut().enumerate() {
+            let (i, j) = (k % row, k / row);
+            place[0] = (evened[j.saturating_sub(1) * row + i] + 2.0 * evened[k] + evened[(j + 1).min(row - 1) * row + i]) * 0.25;
+        }
+    }
+    let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
+    for place in &places {
+        (lowest, highest) = (lowest.min(place[0]), highest.max(place[0]));
+    }
+    if lowest > 4.0 || highest < -30.0 {
+        return None;
+    }
+    // (two maps side by side: that of the places, and on its right which way goes inland from each)
+    let mut data = vec![[0.0f32; 4]; 2 * row * row];
+    for (k, place) in places.iter().enumerate() {
+        let (i, j) = (k % row, k / row);
+        let at = |i: usize, j: usize| places[j * row + i][0];
+        let (left, right, before, after) = (i.saturating_sub(1), (i + 1).min(row - 1), j.saturating_sub(1), (j + 1).min(row - 1));
+        let way = Vec2::new((at(right, j) - at(left, j)) / (right - left) as f32, (at(i, after) - at(i, before)) / (after - before) as f32) / step;
+        // (true metres: the measure grows faster where the shore's wobble runs with it, slower where against it)
+        let pace = way.length().clamp(0.4, 2.5);
+        let p = origin + Vec2::new(i as f32, j as f32) * step;
+        let surf = if place[0].abs() < 60.0 { (dem.surf(p.x, p.y) - 0.22) / 0.78 } else { 0.0 };
+        let up = way.normalize_or(Vec2::X);
+        data[j * 2 * row + i] = [points[k].at.y - points[k].canopy, place[0] / pace, surf, place[1] * pace];
+        data[j * 2 * row + row + i] = [up.x, up.y, 0.0, 0.0];
+    }
+    Some(Image::new(
+        Extent3d { width: 2 * row as u32, height: row as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data.iter().flatten().flat_map(|v| v.to_le_bytes()).collect(),
+        TextureFormat::Rgba32Float,
+        RenderAssetUsages::RENDER_WORLD,
+    ))
+}
+
 /// The fine patch: the full surface at a metre's spacing, and the chunks' under it, which it has
 /// become by some hundred metres from the camera.
-fn patch_mesh(dem: &Dem, origin: Vec2) -> Mesh {
+fn patch_mesh(dem: &Dem, origin: Vec2) -> (Mesh, Option<Image>) {
     let step = Vec2::splat(PATCH_SIZE / PATCH_QUADS as f32);
     let mut fine = ground_points(dem, origin, step, PATCH_QUADS + 1, PATCH_THREADS, &|x, z| surface(dem, x, z, 0, step.x));
+    let shore = shore_map(dem, origin, &fine);
     let lattice = Lattice::new(dem, origin);
     let mut next = Vec::with_capacity(fine.len());
     for (k, point) in fine.iter_mut().enumerate() {
@@ -2101,7 +2181,7 @@ fn patch_mesh(dem: &Dem, origin: Vec2) -> Mesh {
         coarse.at.y += lift;
         next.push(coarse);
     }
-    grid_mesh(&fine, &next, PATCH_QUADS, step, true)
+    (grid_mesh(&fine, &next, PATCH_QUADS, step, true), shore)
 }
 
 /// A point of the terrain as a mesh draws it.
@@ -2406,6 +2486,12 @@ pub struct TerrainExtension {
     pub voxel_sunlit: Handle<Image>,
     #[texture(140, dimension = "3d")]
     pub voxel_sky: Handle<Image>,
+    /// The land as the sea meets it ([`shore_map`]), and where it lies: x, z of its first point, metres between them,
+    /// how many along a side (0: there is none).
+    #[texture(141, sample_type = "float", filterable = false)]
+    pub shore_map: Option<Handle<Image>>,
+    #[uniform(142)]
+    pub shore_rect: Vec4,
     /// What the bird left in the sand ([`SandMarks`]).
     #[uniform(125)]
     pub marks: SandMarkList,
@@ -2690,7 +2776,9 @@ struct Patch {
     entity: Entity,
     /// North-west corner of the patch shown, if any.
     shown: Option<Vec2>,
-    pending: Option<(Vec2, std::sync::Mutex<std::sync::mpsc::Receiver<Mesh>>)>,
+    pending: Option<(Vec2, std::sync::Mutex<std::sync::mpsc::Receiver<(Mesh, Option<Image>)>>)>,
+    /// The map of its shore, if it has one.
+    shore: Option<Handle<Image>>,
     /// Where the camera was last, and how far it goes a frame.
     eye: Vec2,
     pace: Vec2,
@@ -2945,6 +3033,36 @@ fn list_falls(dem: &Dem) {
     }
 }
 
+/// `SURF_LIST=1`: the beaches the sea breaks hardest on, two kilometres apart at the least, and where to stand to look along
+/// them (`GAME_POSE` on foot).
+fn list_surf(dem: &Dem) {
+    let half = dem.half_extent();
+    let mut beaches: Vec<(f32, Vec2, f32)> = Vec::new();
+    for j in (2..dem.height - 2).step_by(3) {
+        for i in (2..dem.width - 2).step_by(3) {
+            let k = j * dem.width + i;
+            if dem.data[k] > 0.5 || dem.coast[k] > 45.0 {
+                continue;
+            }
+            let at = Vec2::new((i as f32 + 0.5) * dem.east - half.x, (j as f32 + 0.5) * dem.south - half.y);
+            let surf = dem.surf(at.x, at.y);
+            if surf > 0.5 {
+                let d = |q: Vec2| dem.inland_distance(q.x, q.y) - dem.coast_distance(q.x, q.y);
+                let up = Vec2::new(d(at + Vec2::X * 40.0) - d(at - Vec2::X * 40.0), d(at + Vec2::Y * 40.0) - d(at - Vec2::Y * 40.0)).normalize_or(Vec2::X);
+                beaches.push((surf, at, up.y.atan2(up.x).to_degrees()));
+            }
+        }
+    }
+    beaches.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut kept: Vec<Vec2> = Vec::new();
+    for (surf, at, yaw) in beaches {
+        if kept.iter().all(|k| k.distance(at) > 2000.0) && kept.len() < 24 {
+            kept.push(at);
+            info!("SURF_LIST: surf {surf:.2}: GAME_POSE={:.0},0,{:.0},{:.0} ({:.2} m of beach sand there)", at.x, at.y, yaw.rem_euclid(360.0), dem.sand(at.x, at.y));
+        }
+    }
+}
+
 /// A river's ribbon: its water surface from bank to bank, a little past the water's edge so
 /// the banks hide its border.
 fn river_mesh(dem: &Dem, river: &rivers::River) -> Option<(Mesh, Vec3)> {
@@ -3035,6 +3153,9 @@ fn spawn_rivers(
 ) {
     use bevy::camera::visibility::VisibilityRange;
     let material = materials.add(RiverMaterial::new());
+    if std::env::var("SURF_LIST").is_ok() {
+        list_surf(dem);
+    }
     if std::env::var("FALLS_LIST").is_ok() {
         list_falls(dem);
     }
@@ -3853,6 +3974,8 @@ pub fn spawn(
             bake,
             bounce,
             patch: NO_PATCH,
+            shore_map: None,
+            shore_rect: Vec4::ZERO,
             mud_albedo: sediment[0].clone(),
             mud_normal: sediment[1].clone(),
             gravel_albedo: sediment[2].clone(),
@@ -4008,6 +4131,7 @@ if fft_ocean() {
             .id(),
         shown: None,
         pending: None,
+        shore: None,
         eye: Vec2::ZERO,
         pace: Vec2::ZERO,
     };
@@ -4023,7 +4147,9 @@ fn update_patch(
     eye: Vec3,
     offset: Vec2,
     meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
     materials: &mut Assets<TerrainMaterial>,
+    waters: &mut Assets<bevy_fft::prelude::WaterSurfaceMaterial>,
 ) {
     let dem = island.dem.clone();
     let above = if std::env::var("PATCH").is_ok_and(|v| v == "0") {
@@ -4040,19 +4166,38 @@ fn update_patch(
             material.extension.patch = rect;
         }
     };
+    // What the sea and the sand are told of the shore: where its map lies, in render coordinates
+    let set_shore = |materials: &mut Assets<TerrainMaterial>, waters: &mut Assets<bevy_fft::prelude::WaterSurfaceMaterial>, handle: &Handle<TerrainMaterial>, shore: Option<(&Handle<Image>, Vec2)>| {
+        let rect = shore.map_or(Vec4::ZERO, |(_, at)| (at - offset).extend(PATCH_SIZE / PATCH_QUADS as f32).extend(PATCH_QUADS as f32 + 1.0));
+        let map = shore.map(|(map, _)| map.clone());
+        if materials.get(handle).is_some_and(|m| m.extension.shore_rect != rect || m.extension.shore_map != map)
+            && let Some(mut material) = materials.get_mut(handle)
+        {
+            (material.extension.shore_rect, material.extension.shore_map) = (rect, map.clone());
+        }
+        let stale: Vec<_> = waters.iter().filter(|(_, m)| m.extension.shore_rect != rect || m.extension.shore_map != map).map(|(id, _)| id).collect();
+        for id in stale {
+            if let Some(mut material) = waters.get_mut(id) {
+                (material.extension.shore_rect, material.extension.shore_map) = (rect, map.clone());
+            }
+        }
+    };
     if above > 220.0 {
         if island.patch.shown.take().is_some() {
             commands.entity(island.patch.entity).insert(Visibility::Hidden);
             set_rect(materials, &island.material, NO_PATCH);
+            island.patch.shore = None;
+            set_shore(materials, waters, &island.material, None);
         }
         return;
     }
     // A finished build replaces the patch shown
     if let Some((origin, made)) = &mut island.patch.pending
-        && let Ok(mesh) = made.get_mut().unwrap().try_recv()
+        && let Ok((mesh, shore)) = made.get_mut().unwrap().try_recv()
     {
         let origin = *origin;
         island.patch.pending = None;
+        island.patch.shore = shore.map(|map| images.add(map));
         if stream_log() {
             info!("STREAM_LOG: patch moved to {origin}");
         }
@@ -4076,6 +4221,8 @@ fn update_patch(
             &island.material,
             Vec4::new(origin.x + inner, origin.y + inner, origin.x + PATCH_SIZE - inner, origin.y + PATCH_SIZE - inner),
         );
+        let shore = island.patch.shore.clone();
+        set_shore(materials, waters, &island.material, shore.as_ref().map(|map| (map, origin)));
     }
     // (laid out round where the camera will be when it is ready: it goes on meanwhile)
     let gone = eye.xz() - island.patch.eye;
@@ -4248,8 +4395,10 @@ pub fn stream_terrain(
     island: Option<ResMut<Island>>,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut shown: Query<&mut Mesh3d>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
+    mut waters: ResMut<Assets<bevy_fft::prelude::WaterSurfaceMaterial>>,
     origin: Res<MapOrigin>,
 ) {
     let (Some(mut island), Some(camera)) = (island, cameras.iter().next()) else {
@@ -4257,7 +4406,7 @@ pub fn stream_terrain(
     };
     // (the map is asked in map coordinates: see `origin.rs`)
     let eye = origin.map(camera.translation());
-    update_patch(&mut commands, &mut island, eye, origin.offset, &mut meshes, &mut materials);
+    update_patch(&mut commands, &mut island, eye, origin.offset, &mut meshes, &mut images, &mut materials, &mut waters);
     let pool = AsyncComputeTaskPool::get();
     let dem = island.dem.clone();
     let half_chunk = Vec2::new(CHUNK as f32 * dem.east, CHUNK as f32 * dem.south) * 0.5;
