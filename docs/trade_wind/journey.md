@@ -98,30 +98,32 @@ Found on the way, and mended in every mode:
 ### In the middle of it: the evening of 14 December
 
 The user flew with the new light and the nearer camera ("right stick is fixed by the way") and asked for four things.
-Then: "dont worry about performance for now, just do the imrprovments", and a little later: "ok pause the work for now".
-So this is unfinished, saved as it stood (a commit marked WIP here and one in `../bevy_fft`: they need each other).
-The program at the usual place is the one before it, which the user had flown; the unfinished one lies beside it,
-`target/release/examples/meshlet_forest_next`.
+Then: "dont worry about performance for now, just do the imrprovments". Paused by them twice since; this is where it stands.
+The program at the usual place has all of it (the version before, which they had flown, is
+`target/release/examples/meshlet_forest_before`). The commits here and in `../bevy_fft` need each other.
 
-1. **On foot** (`walk.rs`; "a walking mode starting on papette beach, first person view, so i can check up close the
+1. **On foot: done** (`walk.rs`; "a walking mode starting on papette beach, first person view, so i can check up close the
    map and explore the forest"). Free flight with nobody in the air (`Flight::on_foot`): ON FOOT in the title's
-   list, trunks that stand in the way, swimming, and Square or F down from a flight and up again. Seen: stills of its
-   start on the beach, at midday. Not tried yet: walking itself, the trunks, the water, the button, the menu.
-   To do: the start stands right behind a leaning palm (`on_the_beach` should look for an open view); the rocks do not
-   stand in the way. `GAME_START=walk`, with `STICKS` for its hands.
+   list, with the hour; Square or F down from a flight and up again. Trunks, boulders and logs stand in the way, deep water is
+   swum. Tried: a filmed walk, the menu, taking off with F. Not tried: coming down with F, swimming along, the pad's buttons.
+   For it the wood was lit from the inside: light that comes down through the crowns (`voxel_light` in
+   `trade_wind_land.wesl`), eyes that open for the shade (`walk::adapt`, `day_grade`), crowns overhead without their dark core
+   (`MeshletLodSettings::open_crowns`). What could be better there: the ground under the trees is rather bare.
    Three of the first starts on foot ran at two frames a second for as long as they lasted (530 ms, the GPU's),
-   only ever with virtual shadows on; the ten after them at 33 ms, with the same program. Not explained.
-2. **The water's glitter** ("when i fly fast near it, it kinda move, feel like relative to the camera ... also the effect
-   is a bit too strong overall"). Found: the sparks stood in rings and sectors round the camera; ripples a hand long were
-   drawn sharp while the sea goes by more than a metre a frame; the motion blur had the sea bed's motion, not the
-   sea's; and the sun's road had a bright stretch, a dull one and a bright one at fixed distances from the eye.
-   Done, all in the two WIP commits: sparks in nets that lie on the sea; ripples averaged over what a pixel sees while a frame
-   lasts (`WaterSurfaceUniform::passing`), what is lost of them widening the sun's reflection; the blur by the
-   whole picture's motion. Fast flight at midday looks right but for the sun's own patch. To do: that patch
-   is a flat cream where the light meets its cap (`FACET_LIGHT`, `most` in `sun_road`), slow flight has lost its glitter
-   to it as well, and sunset has not been looked at. `SEA_FRAME`, `SEA_SPARKS`, `SEA_SUN` try other amounts without a build.
+   only ever with virtual shadows on; some twenty since at 33 to 43 ms. Not explained.
+2. **The water's glitter: most of it** ("when i fly fast near it, it kinda move, feel like relative to the camera ... also the
+   effect is a bit too strong overall"). Found: the sparks stood in rings and sectors round the camera; ripples a hand long
+   were drawn sharp while the sea goes by more than a metre a frame; the motion blur had the sea bed's motion, not the
+   sea's; and the sun's road had a bright stretch, a dull one and a bright one at fixed distances from the eye. Now: sparks in
+   nets that lie on the sea; ripples averaged over what a pixel sees while a frame lasts
+   (`WaterSurfaceUniform::passing`), what is lost of them widening the sun's reflection; the blur by the whole picture's
+   motion; brightness eased off (`sun_road`). Films at midday, 8 m over the sea: no white left (it was 1 % of the sea), it flickers
+   35 % of its brightness at 130 km/h where it was 46. To do: at speed the sun's own patch is still a rather flat cream
+   (`most` and `near_by` in `sun_road`; try it lower, `SEA_SUN=0.6`); sunset and higher flights not looked at.
+   `SEA_FRAME`, `SEA_SPARKS`, `SEA_SUN` try other amounts without a build. Films: `GAME_AUTO=8,130` towards the sun.
 3. **Mountains up close** ("terrain and texture change a lot wen flying real close to it, and the change is visible in real
-   timen ... look sometimes just better from afar than up close"). Not begun.
+   timen ... look sometimes just better from afar than up close"). Not begun. (Seen from the lagoon off Papeete: two summits
+   with thin hooks of rock on top)
 4. **Trees from some 200 m** ("look too blocky, they dont relay the feel of a real tree seen from that distance, its subtle").
    Not begun. Find the real distance first.
 
