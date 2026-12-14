@@ -38,6 +38,7 @@ use bevy_render::{
 };
 use bevy_shader::ShaderDefVal;
 use bevy_utils::default;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 const ROWS: u32 = VIRTUAL_SHADOW_LEVELS as u32 * VIRTUAL_SHADOW_PAGES;
 const PAGE_TEXELS: u64 = (VIRTUAL_SHADOW_PAGE * VIRTUAL_SHADOW_PAGE) as u64;
@@ -333,6 +334,10 @@ pub struct VirtualShadows {
     frame: u32,
     /// Which light the pages of each level were drawn for.
     lights: [Option<Held>; VIRTUAL_SHADOW_LEVELS],
+    /// Levels whose pages are to be let go, until a frame was drawn that did so: one that is not drawn (the
+    /// window is hidden) does not.
+    owed: [bool; VIRTUAL_SHADOW_LEVELS],
+    done: AtomicBool,
     settings: VirtualShadowMaps,
     cell_count: u32,
     depth: u32,
@@ -423,6 +428,9 @@ pub fn prepare_virtual_shadows(
         shadows.lights = [None; VIRTUAL_SHADOW_LEVELS];
     }
     shadows.settings = *settings;
+    if shadows.done.swap(false, Ordering::Relaxed) {
+        shadows.owed = [false; VIRTUAL_SHADOW_LEVELS];
+    }
     shadows.frame = shadows.frame.wrapping_add(1);
     let frame = shadows.frame;
 
@@ -466,7 +474,7 @@ pub fn prepare_virtual_shadows(
             far_one_turned |= follows && refresh > 16;
             !follows && (there(&held.world_from_light).1.z - held.middle).abs() < DEPTH_STEP
         });
-        let reset = held.is_none();
+        shadows.owed[level] |= held.is_none();
         let held = held.unwrap_or_else(|| Held {
             world_from_light: turn,
             middle: (there(&turn).1.z / DEPTH_STEP).round() * DEPTH_STEP,
@@ -484,7 +492,7 @@ pub fn prepare_virtual_shadows(
             (corner[0] * page - moved.x) as f32,
             (corner[1] * page - moved.y) as f32,
             ((moved.z - held.middle) / DEPTH_RANGE + 0.5) as f32,
-            reset as u32 as f32,
+            shadows.owed[level] as u32 as f32,
         );
         params.corners[level] = IVec4::new(corner[0] as i32, corner[1] as i32, 0, 0);
         params.refresh[level] = UVec4::splat(refresh);
@@ -683,6 +691,7 @@ pub fn virtual_shadow_passes(
             }
         };
     }
+    shadows.done.store(true, Ordering::Relaxed);
     let size = resources.view_size;
     pass.set_bind_group(0, &groups.pages, &[view_offset.offset]);
     pass.set_pipeline(begin);

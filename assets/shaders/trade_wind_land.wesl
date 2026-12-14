@@ -142,12 +142,14 @@ fn voxel_light(p: vec3<f32>, n: vec3<f32>, ground: texture_2d_array<f32>, sunlit
     var left = 1.0;
     for (var i = 0; i < 5; i++) {
         let reach = VOXEL_SPACING[i] * VOXEL_REACH;
-        let w = left * (1.0 - smoothstep(reach * 0.7, reach, far));
+        var w = left * (1.0 - smoothstep(reach * 0.7, reach, far));
+        if w <= 0.0 { continue; }
+        // (how far its tile is shown: one that has no light yet leaves the place to the next level)
+        let tile = vec2<i32>(floor(p.xz / (VOXEL_SPACING[i] * 16.0))) & vec2<i32>(7);
+        w *= textureLoad(ground, tile + vec2<i32>(8, i * 8), 5, 0).r;
         if w <= 0.0 { continue; }
         let uv = p.xz / (VOXEL_SPACING[i] * 128.0);
         let foot = textureSampleLevel(ground, wrap, uv, i, 0.0).r;
-        // (a tile that is not there yet: the next level's)
-        if foot <= 0.0 { continue; }
         let layer = clamp((p.y - foot * 2500.0 + 100.0) / 2.5, 0.5, 15.5);
         let at = vec3<f32>(uv, (f32(i) * 16.0 + layer) / 80.0);
         light += w * textureSampleLevel(sunlit, wrap, at, 0.0);

@@ -14,7 +14,9 @@
 //! On the graphics card each voxel is a probe as well (`trade_wind_voxels.wesl`): sixty-four rays go out from
 //! it, eight at a time, and what they find is averaged. A few tiles have their turn each frame, until all have
 //! had theirs; then nothing more is done until the camera gets to new ground, or the sun has moved, or a map
-//! the rays look things up in has changed (`Changed`). What is kept of it are the share of the sky,
+//! the rays look things up in has changed (`Changed`). A tile is shown once it and those round it have their
+//! light, and comes in over half a second in place of the next coarser level, or of what is baked. What is kept
+//! of it are the share of the sky,
 //! and where from (a first-order spherical harmonic), and the light of the sun from what it falls on. The
 //! materials look it up (`voxel_light` in `trade_wind_land.wesl`).
 //!
@@ -41,10 +43,13 @@ use bevy::{
     },
     tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task},
 };
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 /// How high each column's ground is (a layer a level; one more whose first texel says whether the light is in
-/// use).
+/// use, and further ones how far each tile is shown: `SHOWN`).
 pub const GROUND: Handle<Image> = uuid_handle!("8b0c3f5a-3e0f-4b8e-9d54-1f3f4c0a7e21");
 /// Its colour.
 const FLOOR: Handle<Image> = uuid_handle!("8b0c3f5a-3e0f-4b8e-9d54-1f3f4c0a7e22");
@@ -77,6 +82,12 @@ const AT_ONCE: usize = 5;
 const JOBS: usize = 8;
 /// Rounds of eight rays until a probe has sent them all.
 const ROUNDS: u32 = 8;
+
+/// Where the last layer of `GROUND` has how far each tile is shown: eight by eight texels a level, one level
+/// under the other. (`voxel_light` in `trade_wind_land.wesl`)
+const SHOWN: u32 = 8;
+/// Frames in which a tile comes in.
+const COMES_IN: u16 = 16;
 
 type Key = (usize, i32, i32);
 
@@ -299,7 +310,7 @@ pub struct Changed(pub Vec<Rect>);
 struct Turn {
     /// Rounds sent of those they are at.
     round: u32,
-    /// Whether they have sent them all before: what is shown is kept until they have again.
+    /// Whether they have sent them all before: there is light to show, and it is kept until they have again.
     again: bool,
     /// Whether they are to once they are through.
     more: bool,
@@ -336,9 +347,13 @@ struct Probes {
     sun: Vec3,
     sun_before: Vec3,
     tiles: HashMap<usize, (Key, Turn)>,
+    /// How far each slot's tile is shown, in `COMES_IN` steps.
+    shown: Vec<u16>,
     /// Whether all have had their light once (for the log).
     whole: bool,
     jobs: Vec<(Key, Turn)>,
+    /// Whether the frame that `jobs` is of was drawn: one that is not (the window is hidden) sends no rays.
+    sent: AtomicBool,
     found: Option<Buffer>,
     uniform: Option<Buffer>,
     bind_group: Option<BindGroup>,
@@ -518,9 +533,12 @@ fn write_tiles(mut probes: ResMut<Probes>, images: Res<RenderAssets<GpuImage>>, 
         let (level, at) = (slot / (TILES * TILES) as usize, slot % (TILES * TILES) as usize);
         (level, (at % TILES as usize * TILE) as u32, (at / TILES as usize * TILE) as u32)
     };
+    probes.shown.resize(LEVELS * (TILES * TILES) as usize, 0);
+    let before = probes.shown.clone();
     for slot in probes.emptied.drain(..) {
         let (level, x, y) = place(slot);
         probes.tiles.remove(&slot);
+        probes.shown[slot] = 0;
         write(ground, Origin3d { x, y, z: level as u32 }, [TILE, TILE, 1], bytemuck::cast_slice(&[0u16; TILE * TILE]), TILE * 2);
     }
     for tile in probes.filled.drain(..) {
@@ -530,14 +548,36 @@ fn write_tiles(mut probes: ResMut<Probes>, images: Res<RenderAssets<GpuImage>>, 
         write(floor, Origin3d { x, y, z: level as u32 }, [TILE, TILE, 1], &tile.floor, TILE * 4);
         write(matter, Origin3d { x, y, z: (level * LAYERS) as u32 }, [TILE, TILE, LAYERS], &tile.matter, TILE * 4);
         probes.tiles.insert(slot, (tile.key, Turn::default()));
+        probes.shown[slot] = 0;
+    }
+    // A tile comes in once it has its light, and those round it theirs: a surface by its edge gets some of both
+    let within = |(level, x, z): Key| {
+        let centre = (probes.eye / size(level)).floor();
+        (x - centre.x as i32).abs() <= REACH && (z - centre.y as i32).abs() <= REACH
+    };
+    let has_light = |key: Key| !within(key) || probes.tiles.get(&slot(key)).is_some_and(|(k, turn)| *k == key && (turn.again || turn.round == ROUNDS));
+    for (&slot, &((level, x, z), _)) in &probes.tiles {
+        let shown = &mut probes.shown[slot];
+        if *shown < COMES_IN && (-1..=1).all(|dz| (-1..=1).all(|dx| has_light((level, x + dx, z + dz)))) && has_light((level, x, z)) {
+            *shown += 1;
+        }
+    }
+    if probes.shown != before {
+        let texels: Vec<u16> = probes.shown.iter().map(|&k| (k as u32 * 65_535 / COMES_IN as u32) as u16).collect();
+        write(
+            ground,
+            Origin3d { x: SHOWN, y: 0, z: LEVELS as u32 },
+            [TILES as usize, TILES as usize * LEVELS, 1],
+            bytemuck::cast_slice(&texels),
+            TILES as usize * 2,
+        );
     }
 }
 
 /// `Work` in `trade_wind_voxels.wesl`.
 #[derive(ShaderType, Clone, Copy, Default)]
 struct Work {
-    /// Each tile whose probes send rays: its level, its first column (x, z), and the round (and 16, if what
-    /// they found before is to be shown until they have sent them all).
+    /// Each tile whose probes send rays: its level, its first column (x, z), and the round.
     jobs: [IVec4; JOBS],
     sun: Vec4,
     eye: Vec4,
@@ -589,7 +629,12 @@ fn prepare_jobs(
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
 ) {
     let probes = &mut *probes;
-    probes.jobs.clear();
+    let sent = probes.sent.swap(false, Ordering::Relaxed);
+    for (key, turn) in probes.jobs.drain(..) {
+        if let Some((_, now)) = probes.tiles.get_mut(&slot(key)).filter(|(k, now)| sent && *k == key && now.round == turn.round) {
+            now.round += 1;
+        }
+    }
     probes.bind_group = None;
     let Some(pipeline) = pipeline.filter(|_| probes.enabled) else { return };
     if cache.get_compute_pipeline(pipeline.trace).is_none() {
@@ -616,7 +661,7 @@ fn prepare_jobs(
         }
     }
     static MOST: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| env_or("VOXEL_JOBS", 4usize).clamp(1, JOBS));
-    // Those that have nothing to show yet first, the farthest along and the nearer levels before the others; a
+    // Those that have nothing to show yet first, the coarse levels before the others, which they stand in for; a
     // tile waits until those round it are there, for its rays to find what stands on them
     let within = |(level, x, z): Key| {
         let centre = (probes.eye / size(level)).floor();
@@ -630,7 +675,7 @@ fn prepare_jobs(
             let (level, x, z) = *key;
             turn.round < ROUNDS && within(*key) && (turn.round > 0 || (-1..=1).all(|dz| (-1..=1).all(|dx| there((level, x + dx, z + dz)))))
         })
-        .map(|(&slot, (key, turn))| (turn.again, turn.round == 0, key.0 as u32, slot))
+        .map(|(&slot, (key, turn))| (turn.again, turn.round == 0, (LEVELS - key.0) as u32, slot))
         .collect();
     waiting.sort_unstable();
     let whole = (TILES - 1).pow(2) as usize * LEVELS;
@@ -638,12 +683,25 @@ fn prepare_jobs(
         probes.whole = true;
         info!("Voxels: every probe has its light.");
     }
+    // `VOXEL_LOG=1`: how far each level is, every three seconds
+    static LOG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| env_or("VOXEL_LOG", 0u8) != 0);
+    if *LOG {
+        static NEXT: std::sync::Mutex<(f32, Option<std::time::Instant>, [u32; LEVELS])> = std::sync::Mutex::new((0.0, None, [0; LEVELS]));
+        let mut next = NEXT.lock().unwrap();
+        let now = next.1.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f32();
+        if now > next.0 {
+            next.0 = now + 3.0;
+            let count = |level: usize, f: &dyn Fn(&Turn) -> bool| probes.tiles.values().filter(|(key, turn)| key.0 == level && within(*key) && f(turn)).count();
+            let levels: Vec<String> = (0..LEVELS)
+                .map(|l| format!("{}/{}/{}/{}", count(l, &|_| true), count(l, &|t| t.round == ROUNDS), count(l, &|t| t.again), count(l, &|t| t.more)))
+                .collect();
+            info!("Voxels at {now:.0} s: {} waiting; by level, tiles/whole/again/more: {}; sun {:.4}, eye {}", waiting.len(), levels.join("  "), probes.sun, probes.eye);
+        }
+    }
     // (at first, when there are hundreds, more of them at a time)
     let most = if waiting.len() > 60 { JOBS } else { *MOST };
     for &(_, _, _, slot) in waiting.iter().take(most) {
-        let (key, turn) = probes.tiles.get_mut(&slot).unwrap();
-        probes.jobs.push((*key, *turn));
-        turn.round += 1;
+        probes.jobs.push(probes.tiles[&slot]);
     }
     if probes.jobs.is_empty() {
         return;
@@ -664,7 +722,7 @@ fn prepare_jobs(
     };
     let mut work = Work { sun: probes.sun.extend(0.0), eye: probes.eye.extend(0.0).extend(0.0), ..default() };
     for (job, ((level, x, z), turn)) in work.jobs.iter_mut().zip(&probes.jobs) {
-        *job = IVec4::new(*level as i32, x * TILE as i32, z * TILE as i32, turn.round as i32 + if turn.again { 16 } else { 0 });
+        *job = IVec4::new(*level as i32, x * TILE as i32, z * TILE as i32, turn.round as i32);
     }
     let mut bytes = bevy::render::render_resource::encase::UniformBuffer::new(Vec::new());
     bytes.write(&work).expect("the work can be laid out");
@@ -713,4 +771,5 @@ fn trace(probes: Res<Probes>, pipeline: Option<Res<VoxelPipeline>>, cache: Res<P
     pass.set_bind_group(0, bind_group, &[]);
     // (a workgroup is 4 x 4 x 4 probes, a tile 16 x 16 x 16)
     pass.dispatch_workgroups(4, 4, 4 * probes.jobs.len() as u32);
+    probes.sent.store(true, Ordering::Relaxed);
 }

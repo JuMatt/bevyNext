@@ -417,6 +417,10 @@ pub fn setup(
     ));
     if let Some(shown) = shown {
         display.insert(RenderTarget::Image(shown.into()));
+        // `STILL_UI=1`: with the interface on it, as the window would have it
+        if crate::env_or("STILL_UI", 0u8) != 0 {
+            display.insert(bevy::ui::IsDefaultUiCamera);
+        }
     }
     // (a unit square, scaled to the picture's size in `fit_window`)
     commands.spawn((

@@ -3,8 +3,7 @@
 // of what they find: how much of the sky is seen and where, and how much light the sunlit land and trees send.
 
 struct Work {
-    /// A tile whose probes have their turn: its level, its first column (x, z), and the round; 16 more if what
-    /// is shown stays until the last.
+    /// A tile whose probes have their turn: its level, its first column (x, z), and the round.
     jobs: array<vec4<i32>, 8>,
     /// Towards the sun.
     sun: vec4<f32>,
@@ -115,7 +114,7 @@ fn trace(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) 
     var hidden = 0.0;
     for (var ray = 0u; ray < RAYS; ray++) {
         // (a spiral from pole to pole, every eighth of its points a round)
-        let n = f32(ray * 8u + (u32(job.w & 15) * 5u) % 8u) + 0.5;
+        let n = f32(ray * 8u + (u32(job.w) * 5u) % 8u) + 0.5;
         let up = 1.0 - 2.0 * n / WAYS;
         let round = n * 2.3999632;
         let direction = vec3<f32>(cos(round) * sqrt(1.0 - up * up), up, sin(round) * sqrt(1.0 - up * up));
@@ -165,7 +164,7 @@ fn trace(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) 
         way += through * direction;
     }
     let at_slot = ((level * u32(LAYERS) + cell.z) * 128u + slot.y) * 128u + slot.x;
-    let round = job.w & 15;
+    let round = job.w;
     var light = vec4<f32>(sunlit, sky);
     var seen = vec4<f32>(way, hidden);
     if round > 0 {
@@ -174,9 +173,9 @@ fn trace(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) 
     }
     found[at_slot * 2u] = light;
     found[at_slot * 2u + 1u] = seen;
-    // (a probe that has light to show keeps it until all its rays are back)
-    if job.w >= 16 && round < 7 { return; }
-    let one = 1.0 / (f32(RAYS) * f32(round + 1));
+    // (what is shown is kept until all its rays are back)
+    if round < 7 { return; }
+    let one = 1.0 / WAYS;
     textureStore(sunlit_map, place, light * one);
     textureStore(sky_map, place, seen * one);
 }

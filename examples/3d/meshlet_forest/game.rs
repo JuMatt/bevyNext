@@ -633,6 +633,10 @@ impl Plugin for GamePlugin {
             .init_resource::<CameraCue>()
             .add_plugins(journey::JourneyPlugin)
             .add_systems(Update, (light_switches::switch, light_switches::apply).chain())
+            .add_systems(
+                PreUpdate,
+                light_switches::press_for_a_test.before(bevy::input::InputSystems).run_if(|| std::env::var_os("KEYS").is_some()),
+            )
             .add_audio_source::<sounds::Wind>()
             .add_audio_source::<sounds::Music>()
             .add_audio_source::<sounds::BirdCall>()

@@ -121,7 +121,7 @@ const ACTIONS: [(&str, &str); 9] = [
 const LAYOUTS: [&str; 4] = ["STANDARD", "ONE HAND, RIGHT", "ONE HAND, LEFT", "YOUR OWN"];
 
 /// The keys that can be bound, and their names. (The arrows and W, A, S, D bank and pitch.)
-const KEYS: [(KeyCode, &str); 50] = [
+pub(super) const KEYS: [(KeyCode, &str); 50] = [
     (KeyCode::Space, "SPACE"),
     (KeyCode::ShiftLeft, "SHIFT"),
     (KeyCode::ControlLeft, "CTRL"),
@@ -446,7 +446,8 @@ pub(super) fn save_options(settings: Res<GameSettings>, bindings: Res<Bindings>,
     if *before == text {
         return;
     }
-    if std::env::var("GAME_AIDS").is_err() && std::env::var("RENDER_SWITCH").is_err() && std::env::var("LIGHT_SWITCH").is_err() {
+    // (a test leaves the player's options as they are)
+    if !["SCREENSHOT", "FILM", "KEYS", "GAME_AIDS", "RENDER_SWITCH", "LIGHT_SWITCH"].iter().any(|name| std::env::var_os(name).is_some()) {
         let path = options_path();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
