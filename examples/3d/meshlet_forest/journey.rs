@@ -3819,6 +3819,7 @@ fn swell_state(
     surfaces: Query<&MeshMaterial3d<bevy_fft::prelude::WaterSurfaceMaterial>, With<bevy_fft::prelude::WaterSurfaceTag>>,
     mut materials: ResMut<Assets<bevy_fft::prelude::WaterSurfaceMaterial>>,
     cameras: Query<&Transform, With<Camera3d>>,
+    (mut eye_was, mut going): (Local<Option<Vec2>>, Local<Vec2>),
 ) {
     use std::f32::consts::TAU;
     let dt = time.delta_secs().min(0.05);
@@ -3837,6 +3838,19 @@ fn swell_state(
     if let Ok(eye) = cameras.single() {
         swell.eye = origin.map(eye.translation).xz();
     }
+    // How fast the eye goes over the sea, evened out: what is finer than the way it goes in a frame is no shape
+    // any more but a flicker (`WaterSurfaceUniform::passing`). (Put somewhere else, it has not gone there)
+    let gone = eye_was.replace(swell.eye).map_or(Vec2::ZERO, |was| swell.eye - was);
+    if time.delta_secs() > 1e-4 {
+        let speed = gone / time.delta_secs();
+        if speed.length() < 300.0 {
+            *going = going.lerp(speed, 1.0 - (-6.0 * dt).exp());
+        }
+    }
+    // (`SEA_FRAME`: how long a frame is taken to last, seconds; `SEA_SPARKS`, `SEA_SUN`: how much the sun's road
+    // sparkles and how bright it gets)
+    static ROAD: std::sync::LazyLock<[f32; 3]> = std::sync::LazyLock::new(|| [env_or("SEA_FRAME", 0.036), env_or("SEA_SPARKS", 1.0), env_or("SEA_SUN", 1.0)]);
+    let passing = (*going * ROAD[0]).extend(ROAD[1]).extend(ROAD[2]);
     swell.phase = (swell.phase - swell.k() * swell.speed * dt).rem_euclid(TAU);
     swell.group = (swell.group - 0.011 * swell.speed * 0.5 * dt).rem_euclid(TAU);
     // The waves breaking on the reefs: small, with the swell (`REEF_WAVES=amplitude`)
@@ -3857,6 +3871,7 @@ fn swell_state(
             let gale = if journey { j.sky_now.rain * ((j.env.wind_speed - 8.0) / 5.0).clamp(0.0, 1.0) } else { 0.0 };
             let way = j.env.wind_to.normalize_or(Vec2::X);
             settings.gale = Vec4::new(way.x, way.y, gale, 0.0);
+            settings.passing = passing;
         }
     }
 }

@@ -59,7 +59,7 @@ pub const FOAM_MAP: Handle<Image> = uuid_handle!("0b7c2a46-6f0e-4c0d-8a55-2f7c1d
 fn foam_map() -> Image {
     let side = WATER_FOAM_TEXTURE_SIZE as usize;
     let mut level = grown("sea_foam.bin", side).unwrap_or_else(|| {
-        foam_texture_image(WATER_FOAM_TEXTURE_SIZE).data.unwrap_or_default().iter().step_by(4).copied().collect()
+        foam_texture_image(WATER_FOAM_TEXTURE_SIZE).data.unwrap_or_default().iter().step_by(4).take(side * side).copied().collect()
     });
     let (mut data, mut size, mut mips) = (Vec::new(), side, 0);
     loop {
@@ -93,12 +93,25 @@ fn foam_map() -> Image {
     image
 }
 
+/// `SEA_LOG=1`: how steep the waves of each of the sea's cascades are, once (mean square slope).
+fn steepness(cascades: Query<(&bevy_fft::prelude::OceanCascade, &bevy_fft::ocean::OceanSlopeVariance)>, mut told: Local<bool>) {
+    if !*told && cascades.iter().count() >= 4 {
+        *told = true;
+        for (cascade, slopes) in &cascades {
+            info!("Sea: cascade {}: mean square slope {:.4}.", cascade.index, slopes.0);
+        }
+    }
+}
+
 /// `SEA_LIGHT=0`: the sea as its shader has it.
 pub struct SeaPlugin;
 
 impl Plugin for SeaPlugin {
     fn build(&self, app: &mut App) {
         app.world_mut().resource_mut::<Assets<Image>>().insert(FOAM_MAP.id(), foam_map()).expect("a handle of its own");
+        if env_or("SEA_LOG", 0u8) != 0 {
+            app.add_systems(Update, steepness);
+        }
         if env_or("SEA_LIGHT", 1u8) == 0 {
             return;
         }

@@ -31,6 +31,7 @@ use bevy::{
     },
     diagnostic::FrameCount,
     pbr::RenderSkySystems,
+    post_process::motion_blur::{motion_blur, MotionBlurVectors},
     prelude::*,
     shader::ShaderRef,
     sprite_render::{Material2d, Material2dPlugin, MeshMaterial2d},
@@ -154,7 +155,9 @@ fn prepare_motion(
                 view_formats: &[],
             },
         );
-        commands.entity(entity).insert(CompleteMotion(texture));
+        // (the motion blur goes by it too: by the prepass's alone the sea, however fast it went by, was as sharp
+        // as if it stood still)
+        commands.entity(entity).insert((MotionBlurVectors(texture.default_view.clone()), CompleteMotion(texture)));
     }
 }
 
@@ -349,6 +352,7 @@ impl Plugin for MetalFxPlugin {
                     .in_set(Core3dSystems::PostProcess)
                     .after(RenderSkySystems)
                     .after(Core3dSystems::MainPass)
+                    .before(motion_blur)
                     .before(tonemapping),
             )
             .add_systems(

@@ -39,6 +39,8 @@ mod chase;
 use chase::chase_camera;
 mod wave;
 mod dolphins;
+/// On foot: the island through a walker's eyes.
+mod walk;
 #[path = "perched.rs"]
 mod perched;
 #[path = "journey_life.rs"]
@@ -255,6 +257,8 @@ impl Default for GameSettings {
 struct Flight {
     active: Option<Mode>,
     pending: Option<Mode>,
+    /// Free flight with nobody in the air: a walker, on the ground (`walk.rs`).
+    on_foot: bool,
 }
 
 /// This frame's controls, from the gamepad or the keyboard, with presses edge-detected.
@@ -452,6 +456,9 @@ fn shift_game(mut shifted: MessageReader<OriginShifted>, mut course: Option<ResM
             for spot in &mut course.spots {
                 spot.1.translation -= d;
             }
+            for spot in &mut course.shores {
+                spot.1.translation -= d;
+            }
             for ring in &mut course.rings {
                 ring.0 -= d;
             }
@@ -601,6 +608,8 @@ struct Course {
     /// map they are shown on (world rectangle: min x, min z, width, depth).
     spots: Vec<(String, Transform)>,
     spot: usize,
+    /// Where a walk begins, as the spots: where the feet stand.
+    shores: Vec<(String, Transform)>,
     map: Handle<Image>,
     map_rect: Vec4,
     rings: Vec<(Vec3, Vec3)>,
@@ -642,6 +651,8 @@ impl Plugin for GamePlugin {
             .init_resource::<PerchSpots>()
             .init_resource::<CameraCue>()
             .init_resource::<chase::Chase>()
+            .init_resource::<walk::Walker>()
+            .add_systems(Update, walk::hold_the_mouse)
             .add_plugins(journey::JourneyPlugin)
             .add_systems(Update, (light_switches::switch, light_switches::apply).chain())
             .add_systems(
@@ -683,7 +694,18 @@ impl Plugin for GamePlugin {
         .add_systems(OnExit(Screen::Playing), (despawn::<Hud>, quiet, interface::photo_off))
         .add_systems(
             Update,
-            (near_or_far, fly, autopilot, rig_bird, animate_bird, bird_clips, water_trail, chase_camera, rings, hud, interface::overlay, interface::photo_mode, interface::pause)
+            (
+                walk::up_or_down,
+                (near_or_far, fly, autopilot).chain().run_if(not(walk::on_foot)),
+                walk::walk.run_if(walk::on_foot),
+                (rig_bird, animate_bird, bird_clips).chain(),
+                (water_trail, chase_camera).chain().run_if(not(walk::on_foot)),
+                rings,
+                hud,
+                interface::overlay,
+                interface::photo_mode,
+                interface::pause,
+            )
                 .chain()
                 .after(read_controls)
                 .run_if(in_state(Screen::Playing)),
@@ -929,9 +951,9 @@ fn read_controls(
     let playing = *screen.get() == Screen::Playing;
     let dt = time.delta_secs().clamp(0.001, 0.05);
     let mut mouse_stick = c.mouse_stick * (-1.2 * dt).exp();
-    if mouse.pressed(MouseButton::Right) {
+    if mouse.pressed(MouseButton::Right) && !flight.on_foot {
         look += Vec2::new(motion.delta.x * 0.004 / (2.2 * dt), -motion.delta.y * 0.004 / (1.4 * dt)).clamp_length_max(6.0);
-    } else if settings.mouse_flight && playing {
+    } else if settings.mouse_flight && playing && !flight.on_foot {
         mouse_stick = (mouse_stick + Vec2::new(motion.delta.x, -motion.delta.y) / 220.0).clamp_length_max(1.0);
     }
     if !(settings.mouse_flight && playing) {
@@ -1377,6 +1399,9 @@ fn build_course(
         return;
     }
     let (mut spots, map, map_rect) = spots_and_map(dem, tracks[0].start, &mut images);
+    // (a walk begins on the beach nearest to Papeete, towards Moorea)
+    let (papeete, moorea) = (dem.world_at(-17.5370, -149.5760), dem.world_at(-17.535, -149.83));
+    let mut shores: Vec<(String, Transform)> = walk::on_the_beach(dem, papeete, moorea).map(|at| ("Papeete, the beach".to_string(), at)).into_iter().collect();
     // Found on the map, kept where they are drawn (see `Land`)
     let o = origin.vec3();
     for track in &mut tracks {
@@ -1385,7 +1410,7 @@ fn build_course(
             ring.0 -= o;
         }
     }
-    for spot in &mut spots {
+    for spot in spots.iter_mut().chain(&mut shores) {
         spot.1.translation -= o;
     }
     let (rings, start) = (tracks[0].rings.clone(), tracks[0].start);
@@ -1394,6 +1419,7 @@ fn build_course(
         current: 0,
         spots,
         spot: 0,
+        shores,
         map,
         map_rect,
         rings,
@@ -1421,6 +1447,7 @@ fn build_course(
     // `GAME_START=free` or `time` (`GAME_TRACK` its index): straight into a flight
     match env_or("GAME_START", String::new()).as_str() {
         "free" => flight.pending = Some(Mode::Free),
+        "walk" => (flight.pending, flight.on_foot) = (Some(Mode::Free), true),
         "time" => flight.pending = Some(Mode::TimeAttack),
         _ => {}
     }
@@ -1439,6 +1466,11 @@ fn build_course(
 }
 
 impl Course {
+    /// Where one can start: in the air, or on foot.
+    fn starts(&self, on_foot: bool) -> &[(String, Transform)] {
+        if on_foot { &self.shores } else { &self.spots }
+    }
+
     /// Makes track `i` the one flown.
     fn select(&mut self, i: usize) {
         let i = i.min(self.tracks.len() - 1);
@@ -1449,9 +1481,10 @@ impl Course {
     }
 }
 
-/// Where a flight of `mode` starts: the picked spot, or the time attack track's start.
-fn flight_start(mode: Mode, course: &Course) -> Transform {
+/// Where a flight of `mode` starts: the picked spot, or the time attack track's start. A walk: where its feet stand.
+fn flight_start(mode: Mode, on_foot: bool, course: &Course) -> Transform {
     match mode {
+        Mode::Free if on_foot => course.shores.get(course.spot).or(course.shores.first()).map_or(course.start, |s| s.1),
         Mode::Free => course.spots.get(course.spot).map_or(course.start, |s| s.1),
         Mode::TimeAttack | Mode::Journey => course.start,
     }
@@ -1474,11 +1507,12 @@ fn spawn_takeoff(
     let (Some(mode), Some(course)) = (flight.pending, course) else {
         return;
     };
-    let start = flight_start(mode, &course);
+    let start = flight_start(mode, flight.on_foot, &course);
     if let Ok(mut camera) = cameras.single_mut() {
-        *camera = chase::from_the_start(&start);
+        *camera = if flight.on_foot { start.with_translation(start.translation + Vec3::Y * 1.7) } else { chase::from_the_start(&start) };
     }
     let place = match mode {
+        Mode::Free if flight.on_foot => course.shores.get(course.spot).map_or(String::new(), |s| s.0.clone()),
         Mode::Free => course.spots.get(course.spot).map_or(String::new(), |s| s.0.clone()),
         Mode::TimeAttack => course.tracks.get(course.current).map_or(String::new(), |t| t.name.clone()),
         Mode::Journey => String::new(),
@@ -1708,7 +1742,7 @@ fn start_flight(
     mut materials: ResMut<Assets<StandardMaterial>>,
     origin: Res<MapOrigin>,
     font: Res<UiFont>,
-    mut chase: ResMut<chase::Chase>,
+    (mut chase, mut walker): (ResMut<chase::Chase>, ResMut<walk::Walker>),
 ) {
     crate::film::flight_begins();
     let island = island.as_ref().map(|i| Land::new(i, &origin));
@@ -1741,7 +1775,7 @@ fn start_flight(
     {
         course.spot = i.min(course.spots.len().saturating_sub(1));
     }
-    *transform = flight_start(mode, &course);
+    *transform = flight_start(mode, flight.on_foot, &course);
     // `GAME_POSE=x,y,z,yaw[,pitch]`: start there (map coordinates), heading `yaw` degrees (0
     // north, 90 east), level or climbing `pitch` degrees
     if let Ok(pose) = std::env::var("GAME_POSE") {
@@ -1752,6 +1786,17 @@ fn start_flight(
             transform.translation = origin.render(Vec3::new(v[0], v[1], v[2]));
             transform.look_to(Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()), Vec3::Y);
         }
+    }
+    if flight.on_foot {
+        if let Some(land) = island.as_ref() {
+            transform.translation.y = land.ground(transform.translation.x, transform.translation.z);
+        }
+        walker.stand(&transform, None);
+        *visibility = Visibility::Hidden;
+        if let Ok(mut camera) = cameras.single_mut() {
+            *camera = walker.view();
+        }
+        return;
     }
     // `GAME_SKIM=1`: start skimming the sea (to look at the water trail)
     if env_or("GAME_SKIM", 0u8) != 0 {
@@ -2745,7 +2790,7 @@ fn clock(seconds: f32) -> String {
 
 fn hud(
     (time, controls, bindings): (Res<Time>, Res<Controls>, Res<interface::Bindings>),
-    mut told: Local<(f32, bool, bool)>,
+    mut told: Local<(f32, bool, bool, bool)>,
     flight: Res<Flight>,
     course: Option<Res<Course>>,
     birds: Query<(&Bird, &Transform)>,
@@ -2778,7 +2823,29 @@ fn hud(
         );
     }
     // (the camera's button, for the first seconds of free flight until it has been used)
+    if told.3 != flight.on_foot {
+        *told = (0.0, told.1, told.2, flight.on_foot);
+    }
     told.0 += time.delta_secs();
+    let change = interface::on_both(&bindings, interface::PERCH, controls.playstation);
+    if flight.on_foot {
+        // (nothing over the view but, at first, what there is to do)
+        line = if told.0 < 14.0 && controls.pad_last {
+            let jump = if controls.playstation { "CROSS" } else { "A" };
+            format!("LEFT STICK   WALK\nRIGHT STICK   LOOK\nTRIGGERS   RUN\n{jump}   JUMP\n{change}   FLY FROM HERE")
+        } else if told.0 < 14.0 {
+            format!("WASD   WALK\nMOUSE   LOOK\nSHIFT   RUN\nSPACE   JUMP\n{change}   FLY FROM HERE")
+        } else {
+            String::new()
+        };
+        for mut tx in &mut text {
+            tx.0 = line.clone();
+        }
+        for mut tx in &mut centre {
+            tx.0 = String::new();
+        }
+        return;
+    }
     told.1 |= controls.camera;
     told.2 |= controls.behind;
     if flight.active == Some(Mode::Free) && told.0 < 14.0 {
@@ -2794,6 +2861,7 @@ fn hud(
                 "\nRIGHT MOUSE BUTTON   AROUND THE BIRD, MIDDLE ONE   BEHIND HER AGAIN".to_string()
             });
         }
+        line.push_str(&format!("\n{change}   ON FOOT FROM HERE"));
     }
     match bird.perch {
         Perch::Resting { .. } => line.push_str("\nTRIANGLE, L   TAKE OFF"),

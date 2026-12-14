@@ -651,7 +651,8 @@ fn menu_items(screen: Screen, c: &Ctx) -> Vec<Item> {
             items
         }
         Screen::Spots => {
-            let mut items: Vec<Item> = c.course.map(|c| c.spots.iter().map(|s| item(&s.0.to_uppercase())).collect()).unwrap_or_default();
+            let on_foot = c.flight.on_foot;
+            let mut items: Vec<Item> = c.course.map(|c| c.starts(on_foot).iter().map(|s| item(&s.0.to_uppercase())).collect()).unwrap_or_default();
             // (the hour free flight is flown at, each with its own light: picked here, it stays)
             items.push(item(if journey::free_midday() { "TIME OF DAY   MIDDAY" } else { "TIME OF DAY   SUNSET" }));
             items.push(item("BACK"));
@@ -673,7 +674,7 @@ fn menu_items(screen: Screen, c: &Ctx) -> Vec<Item> {
             } else {
                 items.push(item("BEGIN"));
             }
-            items.extend(["CHAPTERS", "FREE FLIGHT", "TIME ATTACK", "OPTIONS", "QUIT"].map(item));
+            items.extend(["CHAPTERS", "FREE FLIGHT", "ON FOOT", "TIME ATTACK", "OPTIONS", "QUIT"].map(item));
             items
         }
     }
@@ -857,7 +858,7 @@ pub(super) fn spawn_menu(
         Screen::Options => ("OPTIONS".to_string(), String::new()),
         Screen::Controls => ("BUTTONS AND KEYS".to_string(), String::new()),
         Screen::Tracks => ("TIME ATTACK".to_string(), String::new()),
-        Screen::Spots => ("FREE FLIGHT".to_string(), String::new()),
+        Screen::Spots => (if flight.on_foot { "ON FOOT" } else { "FREE FLIGHT" }.to_string(), String::new()),
         Screen::Chapters => ("CHAPTERS".to_string(), String::new()),
         Screen::Pause => (String::new(), String::new()),
         Screen::Results => {
@@ -965,7 +966,7 @@ pub(super) fn spawn_menu(
                             ImageNode::new(c.map.clone()),
                         ))
                         .with_children(|map| {
-                            for (i, (_, start)) in c.spots.iter().enumerate() {
+                            for (i, (_, start)) in c.starts(flight.on_foot).iter().enumerate() {
                                 let u = (start.translation.x + origin.offset.x - c.map_rect.x) / c.map_rect.z;
                                 let v = (start.translation.z + origin.offset.y - c.map_rect.y) / c.map_rect.w;
                                 map.spawn((
@@ -1250,6 +1251,9 @@ pub(super) fn menu_input(
     }
     let at = selected.0;
     let label = items[at].label.as_str();
+    if screen == Screen::Menu {
+        flight.on_foot = label == "ON FOOT";
+    }
     match screen {
         Screen::Options => match at {
             OPTIONS_CONTROLS => go(&mut nav, Screen::Controls),
@@ -1298,12 +1302,12 @@ pub(super) fn menu_input(
             }
         }
         Screen::Spots => {
-            let spots = course.as_ref().map_or(0, |c| c.spots.len());
+            let spots = course.as_ref().map_or(0, |c| c.starts(flight.on_foot).len());
             if at < spots {
                 if let Some(c) = course.as_mut() {
                     c.spot = at;
                 }
-                if journey::finished() {
+                if journey::finished() && !flight.on_foot {
                     // After the credits, free flight is the journey's own (its swell, wind,
                     // flock and sights), from the spot chosen
                     let from = course.as_ref().and_then(|c| c.spots.get(at)).map(|s| origin.map(s.1.translation));
@@ -1360,7 +1364,7 @@ pub(super) fn menu_input(
                 go(&mut nav, Screen::Playing);
             }
             "CHAPTERS" => go(&mut nav, Screen::Chapters),
-            "FREE FLIGHT" => go(&mut nav, Screen::Spots),
+            "FREE FLIGHT" | "ON FOOT" => go(&mut nav, Screen::Spots),
             "TIME ATTACK" => go(&mut nav, Screen::Tracks),
             "OPTIONS" => {
                 nav.options_from = Screen::Menu;

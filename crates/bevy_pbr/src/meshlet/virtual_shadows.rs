@@ -630,7 +630,7 @@ pub fn prepare_virtual_shadow_bind_groups(
     shadows.bind_groups = Some(bind_groups);
 }
 
-/// `VIRTUAL_SHADOW_COUNTS=1`: logs every so many frames how many pages and clusters there are.
+/// `VIRTUAL_SHADOW_COUNTS=n`: logs every n frames how many pages and clusters there are (every 47 if n is 1).
 #[derive(Default)]
 pub struct Counted {
     frame: u32,
@@ -798,9 +798,15 @@ pub fn virtual_shadow_passes(
 }
 
 fn count(counted: &mut Counted, device: &RenderDevice, ctx: &mut RenderContext, kept: &Kept) {
-    static WANTED: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var_os("VIRTUAL_SHADOW_COUNTS").is_some());
-    if !*WANTED {
+    static EVERY: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+        let asked = std::env::var("VIRTUAL_SHADOW_COUNTS").unwrap_or_default();
+        match asked.trim().parse() {
+            Ok(1) => 47,
+            Ok(n) => n,
+            Err(_) => 0,
+        }
+    });
+    if *EVERY == 0 {
         return;
     }
     counted.frame += 1;
@@ -825,7 +831,7 @@ fn count(counted: &mut Counted, device: &RenderDevice, ctx: &mut RenderContext, 
             });
         }
     }
-    if counted.frame % 47 == 0 {
+    if counted.frame % *EVERY == 0 && counted.copied.is_none() {
         let buffer = device.create_buffer(&BufferDescriptor {
             label: Some("virtual_shadow_counts_read"),
             size: 64,

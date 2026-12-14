@@ -95,6 +95,38 @@ Found on the way, and mended in every mode:
   front of the player. It is set behind the takeoff card now (`free_hour`), and the voxels have their light before the
   card goes. `KEYS` walks through the menu as a player does: such things do not show in a flight a test starts.
 
+### In the middle of it: the evening of 14 December
+
+The user flew with the new light and the nearer camera ("right stick is fixed by the way") and asked for four things.
+Then: "dont worry about performance for now, just do the imrprovments", and a little later: "ok pause the work for now".
+So this is unfinished, saved as it stood (a commit marked WIP here and one in `../bevy_fft`: they need each other).
+The program at the usual place is the one before it, which the user had flown; the unfinished one lies beside it,
+`target/release/examples/meshlet_forest_next`.
+
+1. **On foot** (`walk.rs`; "a walking mode starting on papette beach, first person view, so i can check up close the
+   map and explore the forest"). Free flight with nobody in the air (`Flight::on_foot`): ON FOOT in the title's
+   list, trunks that stand in the way, swimming, and Square or F down from a flight and up again. Seen: stills of its
+   start on the beach, at midday. Not tried yet: walking itself, the trunks, the water, the button, the menu.
+   To do: the start stands right behind a leaning palm (`on_the_beach` should look for an open view); the rocks do not
+   stand in the way. `GAME_START=walk`, with `STICKS` for its hands.
+   Three of the first starts on foot ran at two frames a second for as long as they lasted (530 ms, the GPU's),
+   only ever with virtual shadows on; the ten after them at 33 ms, with the same program. Not explained.
+2. **The water's glitter** ("when i fly fast near it, it kinda move, feel like relative to the camera ... also the effect
+   is a bit too strong overall"). Found: the sparks stood in rings and sectors round the camera; ripples a hand long were
+   drawn sharp while the sea goes by more than a metre a frame; the motion blur had the sea bed's motion, not the
+   sea's; and the sun's road had a bright stretch, a dull one and a bright one at fixed distances from the eye.
+   Done, all in the two WIP commits: sparks in nets that lie on the sea; ripples averaged over what a pixel sees while a frame
+   lasts (`WaterSurfaceUniform::passing`), what is lost of them widening the sun's reflection; the blur by the
+   whole picture's motion. Fast flight at midday looks right but for the sun's own patch. To do: that patch
+   is a flat cream where the light meets its cap (`FACET_LIGHT`, `most` in `sun_road`), slow flight has lost its glitter
+   to it as well, and sunset has not been looked at. `SEA_FRAME`, `SEA_SPARKS`, `SEA_SUN` try other amounts without a build.
+3. **Mountains up close** ("terrain and texture change a lot wen flying real close to it, and the change is visible in real
+   timen ... look sometimes just better from afar than up close"). Not begun.
+4. **Trees from some 200 m** ("look too blocky, they dont relay the feel of a real tree seen from that distance, its subtle").
+   Not begun. Find the real distance first.
+
+Seen once, in a test: the program ended inside Apple's own upscaler ("ANE inference operation failed", MetalFX).
+
 ### What remains, in this order
 
 1. **Free flight, after what the user finds in it** with the new light on. Once they are sure of it, what only the

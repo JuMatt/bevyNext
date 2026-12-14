@@ -181,6 +181,12 @@ impl Plugin for MotionBlurPlugin {
     }
 }
 
+/// On a view in the render world: the motion vectors to blur it by, in place of the prepass's, which has none
+/// of what is drawn after it (a transmissive surface, the sky). As the prepass's: in UV, from the last frame's place to this
+/// one's, a texel for each pixel of the view.
+#[derive(Component, Clone)]
+pub struct MotionBlurVectors(pub bevy_render::render_resource::TextureView);
+
 pub fn motion_blur(
     view: ViewQuery<(
         &ViewTarget,
@@ -189,6 +195,7 @@ pub fn motion_blur(
         &ViewDepthStencilTexture,
         &MotionBlurUniform,
         &Msaa,
+        Option<&MotionBlurVectors>,
     )>,
     motion_blur_pipeline: Res<MotionBlurPipeline>,
     pipeline_cache: Res<PipelineCache>,
@@ -196,7 +203,7 @@ pub fn motion_blur(
     globals_buffer: Res<GlobalsBuffer>,
     mut ctx: RenderContext,
 ) {
-    let (view_target, pipeline_id, prepass_textures, depth, motion_blur_uniform, msaa) =
+    let (view_target, pipeline_id, prepass_textures, depth, motion_blur_uniform, msaa, vectors) =
         view.into_inner();
     let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else {
         return;
@@ -232,7 +239,7 @@ pub fn motion_blur(
         &pipeline_cache.get_bind_group_layout(layout),
         &BindGroupEntries::sequential((
             post_process.source,
-            &prepass_motion_vectors_texture.texture.default_view,
+            vectors.map_or(&prepass_motion_vectors_texture.texture.default_view, |vectors| &vectors.0),
             depth_view,
             &motion_blur_pipeline.sampler,
             settings_binding.clone(),
