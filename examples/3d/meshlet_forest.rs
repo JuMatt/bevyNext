@@ -103,6 +103,8 @@ mod palms;
 mod planting;
 #[path = "meshlet_forest/canopy_shade.rs"]
 mod canopy_shade;
+#[path = "meshlet_forest/threads.rs"]
+mod threads;
 // Light from voxels round the camera, to be compared with the baked bounce
 #[path = "meshlet_forest/voxel_light.rs"]
 mod voxel_light;
@@ -187,11 +189,12 @@ const CROWN_BANDS: u32 = 8;
 /// Part of the cache file names. Bump it when the baking code changes what it produces.
 const BAKE_VERSION: &str = "voxel7crown4";
 
-/// Virtual shadow maps (`VSM=1`; `VSM_PIXELS`, `VSM_ERROR`, `VSM_PAGES`, `VSM_REFRESH`: a number a level,
-/// with commas between them).
+/// Virtual shadow maps (`VSM=1`; `VSM_PIXELS`, `VSM_SMEAR`, `VSM_ERROR`, `VSM_PAGES`, `VSM_REFRESH`: a number a
+/// level, with commas between them).
 fn virtual_shadow_settings() -> bevy::pbr::VirtualShadowMaps {
     let mut settings = bevy::pbr::VirtualShadowMaps { enabled: env_or("VSM", 0u8) != 0, ..default() };
     settings.pixels_per_texel = env_or("VSM_PIXELS", settings.pixels_per_texel);
+    settings.smear = env_or("VSM_SMEAR", settings.smear);
     settings.error_texels = env_or("VSM_ERROR", settings.error_texels);
     settings.pool_pages = env_or("VSM_PAGES", settings.pool_pages);
     settings.behind = env_or("VSM_BEHIND", settings.behind);
@@ -1056,7 +1059,8 @@ fn main() {
                         min_threads: 3,
                         max_threads: 6,
                         percent: 0.6,
-                        on_thread_spawn: None,
+                        // (whether they yield to the threads a frame waits for: `threads.rs`)
+                        on_thread_spawn: threads::in_the_background(),
                         on_thread_destroy: None,
                     },
                     ..default()
@@ -1117,9 +1121,10 @@ fn main() {
         .add_message::<origin::OriginShifted>()
         .add_systems(
             PostUpdate,
-            (origin::rebase, origin::planet_under_camera, tahiti::apply_origin, cloud_origin)
+            (origin::rebase, origin::shift_cascades, origin::planet_under_camera, tahiti::apply_origin, cloud_origin)
                 .chain()
-                .before(bevy::transform::TransformSystems::Propagate),
+                .before(bevy::transform::TransformSystems::Propagate)
+                .before(bevy::asset::AssetEventSystems),
         )
         .add_systems(Startup, (setup, cpu_light_clustering, props::load_kit))
         .add_plugins(FewFramesAhead)

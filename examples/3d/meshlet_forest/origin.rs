@@ -134,6 +134,19 @@ pub fn rebase(
     info!("Origin moved to {best} (map coordinates).");
 }
 
+/// The shadow maps kept from frame to frame come along: each holds the place it was drawn for. (In the old
+/// coordinates those that are drawn every few frames were nowhere near for the frames in between, and the
+/// crowns round the camera stood in the sun for one; the far ones were all drawn again at once)
+pub fn shift_cascades(mut shifted: MessageReader<OriginShifted>, mut lights: Query<&mut bevy::light::Cascades>) {
+    for OriginShifted(delta) in shifted.read() {
+        let delta = Vec3::new(delta.x, 0.0, delta.y);
+        for cascade in lights.iter_mut().flat_map(|cascades| cascades.into_inner().cascades.values_mut().flatten()) {
+            cascade.world_from_cascade.w_axis -= delta.extend(0.0);
+            cascade.clip_from_world *= Mat4::from_translation(delta);
+        }
+    }
+}
+
 fn beside() -> Vec2 {
     static STEPS: std::sync::OnceLock<Vec2> = std::sync::OnceLock::new();
     *STEPS.get_or_init(|| {

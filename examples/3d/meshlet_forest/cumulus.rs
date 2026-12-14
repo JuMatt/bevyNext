@@ -126,7 +126,18 @@ impl Plugin for CumulusPlugin {
             .init_resource::<CloudShade>()
             .insert_resource(Seeing(f32::MAX))
             .add_systems(PostStartup, spawn)
-            .add_systems(PostUpdate, (follow.before(bevy::transform::TransformSystems::Propagate), shade));
+            // (once the origin has moved, and before the materials that have changed are handed on: the
+            // clouds stood where they were for the one frame, another sky that flashed by)
+            .add_systems(
+                PostUpdate,
+                (
+                    follow
+                        .after(super::origin::rebase)
+                        .before(bevy::transform::TransformSystems::Propagate)
+                        .before(bevy::asset::AssetEventSystems),
+                    shade,
+                ),
+            );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

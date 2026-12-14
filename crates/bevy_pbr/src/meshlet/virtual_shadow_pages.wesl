@@ -85,7 +85,7 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>) {
     let uv = (vec2<f32>(pixel) + 0.5) / view.viewport.zw;
     let p = view.world_from_clip * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     let world = p.xyz / p.w;
-    let level = level_at(distance(world, shadows.params.eye.xyz), shadows.params.detail.x);
+    let level = level_at(world - shadows.params.eye.xyz, shadows.params.detail.x, shadows.params.moving.xyz);
     need_at(u32(level), world);
     // (from half way to the next on, some of the pixels are shaded by that one: `fetch_virtual_shadow`)
     if fract(level) > 0.5 { need_at(u32(level) + 1u, world); }
@@ -173,13 +173,14 @@ fn place_pages(@builtin(global_invocation_id) id: vec3<u32>) {
             due = true;
         } else {
             // A near level all at once, another each frame: what lies across its pages is then drawn once
-            // for all of them. (One that is kept longer in parts, four pages across, one every third frame: all
-            // of it was a frame in twelve that took 14 ms longer.) Of a far one each page in its own turn, so
-            // that as many come up every frame
+            // for all of them. (One that is kept longer in parts, four pages across, in the frames that no other
+            // has: all of it was a frame in twelve that took 14 ms longer.) Of a far one each page in its own
+            // turn, so that as many come up every frame
             let every = shadows.params.refresh[level].x;
             if every <= 16u {
+                let beat = max(shadows.params.refresh[0].x, 1u);
                 let part = (u32(page.x) >> 2u) + (u32(page.y) >> 2u) * 2u;
-                due = (frame + level + 3u * (part % max(every / 3u, 1u))) % every == 0u;
+                due = (frame + level + beat * (part % max(every / beat, 1u))) % every == 0u;
             } else {
                 due = (frame + slot * 7u + (slot / 32u) * 13u) % every == 0u
                     && atomicAdd(&counts[AGAIN], 1u) < shadows.params.budget;

@@ -257,7 +257,7 @@ fn fetch_virtual_shadow(position: vec3<f32>, surface_normal: vec3<f32>, frag_coo
     // (interleaved gradient noise, another each frame)
     let shifted = frag_coord_xy + 5.588238 * frame;
     let noise = fract(52.9829189 * fract(0.06711056 * shifted.x + 0.00583715 * shifted.y));
-    let wanted = level_at(distance(position, (*params).eye.xyz), (*params).detail.x);
+    let wanted = level_at(position - (*params).eye.xyz, (*params).detail.x, (*params).moving.xyz);
     let first = u32(wanted) + u32(noise < smoothstep(0.55, 0.95, fract(wanted)));
 
     for (var level = first; level < LEVELS; level++) {

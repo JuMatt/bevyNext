@@ -37,6 +37,7 @@ use bevy_render::{
     view::{ExtractedView, ViewUniform, ViewUniformOffset, ViewUniforms},
 };
 use bevy_shader::ShaderDefVal;
+use bevy_time::Time;
 use bevy_utils::default;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -338,6 +339,9 @@ pub struct VirtualShadows {
     /// window is hidden) does not.
     owed: [bool; VIRTUAL_SHADOW_LEVELS],
     done: AtomicBool,
+    /// Where the camera was, on the map, and how fast it goes, in metres a second.
+    eye: DVec3,
+    speed: DVec3,
     settings: VirtualShadowMaps,
     cell_count: u32,
     depth: u32,
@@ -380,6 +384,7 @@ pub fn prepare_virtual_shadows(
     views: Query<(Entity, &ExtractedView, Option<&RenderLayers>), With<Camera3d>>,
     lights: Query<&ExtractedDirectionalLight>,
     origin: Option<Res<WorldOrigin>>,
+    time: Option<Res<Time>>,
     pipelines: Option<Res<VirtualShadowPipelines>>,
     cache: Res<PipelineCache>,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
@@ -434,6 +439,18 @@ pub fn prepare_virtual_shadows(
     shadows.frame = shadows.frame.wrapping_add(1);
     let frame = shadows.frame;
 
+    // How fast the camera goes: evened out over some frames, nothing while the clock stands still
+    let origin = origin.map_or(DVec3::ZERO, |origin| DVec3::new(origin.0.x as f64, 0.0, origin.0.y as f64));
+    let eye = view.world_from_view.translation().as_dvec3();
+    let dt = time.map_or(0.0, |time| time.delta_secs_f64());
+    let gone = eye + origin - shadows.eye;
+    shadows.eye = eye + origin;
+    if dt < 1e-4 || gone.length() > 400.0 * dt {
+        shadows.speed *= 0.8;
+    } else {
+        shadows.speed = shadows.speed.lerp(gone / dt, 1.0 - (-dt / 0.15).exp());
+    }
+
     let mut params = VirtualShadowParams {
         depth: Vec4::new((1.0 / DEPTH_RANGE) as f32, 0.0, settings.softest, settings.behind),
         eye: view.world_from_view.translation().extend(1.0),
@@ -443,6 +460,7 @@ pub fn prepare_virtual_shadows(
             settings.sun_radius,
             1.0,
         ),
+        moving: (shadows.speed.as_vec3() * (settings.smear / 30.0)).extend(0.0),
         frame,
         air: light.volumetric as u32,
         pool_pages,
@@ -450,8 +468,6 @@ pub fn prepare_virtual_shadows(
         ..default()
     };
     let turn = Mat3::from(light.transform.affine().matrix3);
-    let origin = origin.map_or(DVec3::ZERO, |origin| DVec3::new(origin.0.x as f64, 0.0, origin.0.y as f64));
-    let eye = view.world_from_view.translation().as_dvec3();
     let mut far_one_turned = false;
     for level in 0..VIRTUAL_SHADOW_LEVELS {
         let refresh = settings.refresh[level].max(1);

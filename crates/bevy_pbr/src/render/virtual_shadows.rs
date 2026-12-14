@@ -41,6 +41,9 @@ pub struct VirtualShadowMaps {
     /// How many pixels wide a texel is wanted: 1 for shade as sharp as the picture, 2 for a quarter of the
     /// pages.
     pub pixels_per_texel: f32,
+    /// How wide a texel may be beside how far the camera's flight takes what it falls on across the picture in
+    /// a thirtieth of a second: 0 for shade as sharp in flight as at rest.
+    pub smear: f32,
     /// The error casters may be drawn with, in texels.
     pub error_texels: f32,
     /// How many frames a page of each level is kept before it is drawn again: 1 where what casts shade sways
@@ -63,8 +66,10 @@ impl Default for VirtualShadowMaps {
         Self {
             enabled: false,
             pixels_per_texel: 1.0,
+            smear: 0.08,
             error_texels: 3.0,
-            refresh: [3, 3, 3, 12, 120, 240, 480, 600, 600],
+            // (three near levels and parts of the fourth: something in each frame of four)
+            refresh: [4, 4, 4, 12, 120, 240, 480, 600, 600],
             budget: 24,
             pool_pages: 1536,
             sun_radius: 0.0047,
@@ -83,6 +88,7 @@ pub struct VirtualShadowParams {
     pub depth: Vec4,
     pub eye: Vec4,
     pub detail: Vec4,
+    pub moving: Vec4,
     pub refresh: [UVec4; VIRTUAL_SHADOW_LEVELS],
     pub frame: u32,
     pub air: u32,

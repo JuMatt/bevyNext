@@ -33,6 +33,8 @@ struct VirtualShadowParams {
     /// x: how wide the texels wanted are a metre from the camera; y: the error casters may be drawn with, in
     /// texels; z: the sun's radius, as its tangent; w: 1 while they are in use.
     detail: vec4<f32>,
+    /// How far the camera goes in a thirtieth of a second, times the share of that a texel may be wide.
+    moving: vec4<f32>,
     /// Of each level, how many frames a page is kept before it is drawn again (x).
     refresh: array<vec4<u32>, LEVELS>,
     frame: u32,
@@ -55,10 +57,14 @@ fn texel_size(level: u32) -> f32 {
     return FINEST * f32(1u << level);
 }
 
-/// The level whose texels are as large as wanted at `range` metres from the camera: between two of them, how
-/// far from the one to the other.
-fn level_at(range: f32, texel_at_a_metre: f32) -> f32 {
-    return clamp(log2(max(range * texel_at_a_metre, 1e-4) / FINEST), 0.0, f32(LEVELS - 1u));
+/// The level whose texels are as large as wanted at a place, `way` from the camera: between two of them, how far
+/// from the one to the other. They are as wide as a pixel is there (`detail.x`, a metre off); or, for what the
+/// camera flies past near by, a share of how far that runs across the picture from one frame to the next
+/// (`moving`): shade any sharper is lost in its blur, and it was what most of a low flight's time went into.
+fn level_at(way: vec3<f32>, texel_at_a_metre: f32, moving: vec3<f32>) -> f32 {
+    let range = max(length(way), 1e-3);
+    let texel = max(range * texel_at_a_metre, length(cross(moving, way)) / range);
+    return clamp(log2(max(texel, 1e-4) / FINEST), 0.0, f32(LEVELS - 1u));
 }
 
 /// Which page of all there are `page` is, its number each way wrapped at 65536.

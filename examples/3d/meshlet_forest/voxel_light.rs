@@ -9,18 +9,19 @@
 //! every column of land, wherever that is. So the map is five levels round the camera (columns of 2, 4, 8, 16
 //! and 32 m, 128 each way) and holds for each column how high its ground is and of what colour, and for each
 //! voxel how dense the foliage in it and of what colour. Tiles of 16 x 16 columns are filled on worker threads
-//! from the plants as they stand, nearest first; the textures wrap, as the relief's do (`relief.rs`).
+//! from the plants as they stand, the coarse ones and the nearest first; the textures wrap, as the relief's do
+//! (`relief.rs`).
 //!
 //! On the graphics card each voxel is a probe as well (`trade_wind_voxels.wesl`): sixty-four rays go out from
 //! it, eight at a time, and what they find is averaged. A few tiles have their turn each frame, until all have
 //! had theirs; then nothing more is done until the camera gets to new ground, or the sun has moved, or a map
 //! the rays look things up in has changed (`Changed`). A tile is shown once it and those round it have their
 //! light, and comes in over half a second in place of the next coarser level, or of what is baked. What is kept
-//! of it are the share of the sky,
-//! and where from (a first-order spherical harmonic), and the light of the sun from what it falls on. The
-//! materials look it up (`voxel_light` in `trade_wind_land.wesl`).
+//! of it are the share of the sky, and where from (a first-order spherical harmonic), and the light of the sun
+//! from what it falls on. The materials look it up (`voxel_light` in `trade_wind_land.wesl`).
 //!
-//! Off it costs nothing but its memory; `GameSettings::voxel_light` says whether it is on.
+//! Off it costs nothing but its memory; `GameSettings::voxel_light` says whether it is on. `VOXEL_LOG=1` logs
+//! how far each level is.
 
 use super::{
     canopy_shade, env_or,
@@ -77,7 +78,8 @@ const LOW: f32 = -100.0;
 const RANGE: f32 = 2500.0;
 /// The densest foliage a voxel can hold, as what it takes of a ray over a metre (the rest to the power e).
 const DENSEST: f32 = 0.8;
-/// Tiles filled at once, and tiles whose probes send rays in a frame (`VOXEL_JOBS`).
+/// Tiles filled at once, and the most whose probes send rays in a frame: so many while the camera gets to new
+/// ground, hundreds being new (elsewhere four, `VOXEL_JOBS`, at 0.3 ms each on an M2 Pro).
 const AT_ONCE: usize = 5;
 const JOBS: usize = 8;
 /// Rounds of eight rays until a probe has sent them all.
@@ -314,6 +316,8 @@ struct Turn {
     again: bool,
     /// Whether they are to once they are through.
     more: bool,
+    /// When they last had, counted in tiles that have.
+    done: u32,
 }
 
 #[derive(Resource, Default)]
@@ -352,6 +356,8 @@ struct Probes {
     /// Whether all have had their light once (for the log).
     whole: bool,
     jobs: Vec<(Key, Turn)>,
+    /// Tiles whose probes have sent all their rays, so far.
+    done: u32,
     /// Whether the frame that `jobs` is of was drawn: one that is not (the window is hidden) sends no rays.
     sent: AtomicBool,
     found: Option<Buffer>,
@@ -633,6 +639,10 @@ fn prepare_jobs(
     for (key, turn) in probes.jobs.drain(..) {
         if let Some((_, now)) = probes.tiles.get_mut(&slot(key)).filter(|(k, now)| sent && *k == key && now.round == turn.round) {
             now.round += 1;
+            if now.round == ROUNDS {
+                probes.done += 1;
+                now.done = probes.done;
+            }
         }
     }
     probes.bind_group = None;
@@ -657,12 +667,14 @@ fn prepare_jobs(
     }
     for (_, turn) in probes.tiles.values_mut() {
         if turn.round == ROUNDS && turn.more {
-            *turn = Turn { round: 0, again: true, more: false };
+            *turn = Turn { round: 0, again: true, more: false, ..*turn };
         }
     }
     static MOST: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| env_or("VOXEL_JOBS", 4usize).clamp(1, JOBS));
-    // Those that have nothing to show yet first, the coarse levels before the others, which they stand in for; a
-    // tile waits until those round it are there, for its rays to find what stands on them
+    // Those that have nothing to show yet first, the coarse levels before the others, which they stand in for;
+    // then those whose light is the oldest. (Under a sun that moves they all want new light all the time: the
+    // coarse ones first there too, and the others never had their turn.) A tile waits until those round it are
+    // there, for its rays to find what stands on them
     let within = |(level, x, z): Key| {
         let centre = (probes.eye / size(level)).floor();
         (x - centre.x as i32).abs() <= REACH && (z - centre.y as i32).abs() <= REACH
@@ -675,7 +687,7 @@ fn prepare_jobs(
             let (level, x, z) = *key;
             turn.round < ROUNDS && within(*key) && (turn.round > 0 || (-1..=1).all(|dz| (-1..=1).all(|dx| there((level, x + dx, z + dz)))))
         })
-        .map(|(&slot, (key, turn))| (turn.again, turn.round == 0, (LEVELS - key.0) as u32, slot))
+        .map(|(&slot, (key, turn))| (turn.again, turn.round == 0, if turn.again { turn.done } else { (LEVELS - key.0) as u32 }, slot))
         .collect();
     waiting.sort_unstable();
     let whole = (TILES - 1).pow(2) as usize * LEVELS;
@@ -698,10 +710,8 @@ fn prepare_jobs(
             info!("Voxels at {now:.0} s: {} waiting; by level, tiles/whole/again/more: {}; sun {:.4}, eye {}", waiting.len(), levels.join("  "), probes.sun, probes.eye);
         }
     }
-    // (at first, when there are hundreds, more of them at a time; and half as many where there is light to show,
-    // only not quite the sun's of this moment)
-    let new = waiting.iter().filter(|(again, ..)| !again).count();
-    let most = if new > 60 { JOBS } else { new.clamp(MOST.div_ceil(2), *MOST) };
+    // (at first, when there are hundreds, more of them at a time)
+    let most = if waiting.iter().filter(|(again, ..)| !again).count() > 60 { JOBS } else { *MOST };
     for &(_, _, _, slot) in waiting.iter().take(most) {
         probes.jobs.push(probes.tiles[&slot]);
     }
