@@ -97,7 +97,7 @@ Found on the way, and mended in every mode:
 
 ### In the middle of it: the evening of 14 December
 
-The user flew with the new light and the nearer camera ("right stick is fixed by the way") and asked for four things.
+The user flew with the new light and the nearer camera ("right stick is fixed by the way") and asked for four things (and two more since: 5 and 6).
 Then: "dont worry about performance for now, just do the imrprovments". Paused by them twice since; this is where it stands.
 The program at the usual place has all of it (the version before, which they had flown, is
 `target/release/examples/meshlet_forest_before`). The commits here and in `../bevy_fft` need each other.
@@ -126,6 +126,22 @@ The program at the usual place has all of it (the version before, which they had
    with thin hooks of rock on top)
 4. **Trees from some 200 m** ("look too blocky, they dont relay the feel of a real tree seen from that distance, its subtle").
    Not begun. Find the real distance first.
+
+5. **Waterfalls: done** (the user's capture of 19:52: "look too white, not like a real waterfall"). `falling_water` in
+   `tahiti.rs`, `falling`, `beaten` and `spray` in `trade_wind_river.wesl`: three curved sheets that follow the rock, gouts with their
+   tails that keep their water and stretch as they fall, real shade and sky on them, foam and puffs of spray at the foot. The
+   streams get the light there is as well (they were milk under the trees). `FALLS_LIST=1` lists all 739 with where to stand.
+   Judged on stills at midday, four falls. Not looked at: in motion, at sunset, from the air.
+6. **Where the sea meets the beach** (their capture of 19:43: "weird white artefact ... either remove them or manage to do a
+   better result"). Found, not mended. The blobs are not foam: they go with `SEA_SUN=0.01`, not with the sand's froth nor with the surf
+   overlay (tried one by one). They are the sun's mirror image, as `sun_road`'s cap flattens it, on water too smooth for
+   somebody standing over it: its finest drawn waves are 12 cm long, so each facet is a blob as large as a hand.
+   To do: two finer ripple layers for an eye a few metres off (scales about 2.5 and 6 in `water_wind_ripples`), and the flat
+   cream of task 2. The brown islands in the water are troughs that dip under the sand: let the waves' height go to nothing where the
+   calm map does (a `smoothstep` on `water_calm` for `s.b`, `s.a` and `dz` in `water_displace_surface`). Then a softer, finer
+   foam line for the swash (`foam_lace` on a 1.6 m pattern is coarse from 1.7 m up). `edge.sh` in the scratchpad stood at
+   `GAME_POSE=-21790,0,-18947,225`, `STICKS="left:-1,0@1-2.9;right:0.2,-1@1-1.75"`. `BEVY_FFT_WATER_VIEW=normal|sun|rough`: the water's
+   tilt, the sun that reaches it, its roughness.
 
 Seen once, in a test: the program ended inside Apple's own upscaler ("ANE inference operation failed", MetalFX).
 

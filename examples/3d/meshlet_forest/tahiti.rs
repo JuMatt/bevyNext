@@ -3307,6 +3307,9 @@ pub fn spawn_fft_surface(
         Ok("bottom") => 7,
         Ok("background") => 8,
         Ok("scale") => 9,
+        Ok("normal") => 10,
+        Ok("sun") => 11,
+        Ok("rough") => 12,
         _ => 0,
     };
     let material = WaterSurfaceMaterial {
