@@ -3442,6 +3442,10 @@ fn run_sweep(
                     let mut sorted = times.to_vec();
                     sorted.sort_unstable_by(f32::total_cmp);
                     let at = |share: f32| sorted[((sorted.len() - 1) as f32 * share) as usize];
+                    // `FRAME_TIMES=1`: each of the last sixty, to see which frames are the long ones
+                    if env_or("FRAME_TIMES", 0u8) != 0 {
+                        info!("Frames: {}", times.iter().rev().take(60).rev().map(|t| format!("{t:.0}")).collect::<Vec<_>>().join(" "));
+                    }
                     info!(
                         "Still: {mean:.1} ms per frame on average, median {:.1}, 95 % under {:.1}, worst {worst:.1} ms.",
                         at(0.5),

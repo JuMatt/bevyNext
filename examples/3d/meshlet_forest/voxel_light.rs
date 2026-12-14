@@ -698,8 +698,10 @@ fn prepare_jobs(
             info!("Voxels at {now:.0} s: {} waiting; by level, tiles/whole/again/more: {}; sun {:.4}, eye {}", waiting.len(), levels.join("  "), probes.sun, probes.eye);
         }
     }
-    // (at first, when there are hundreds, more of them at a time)
-    let most = if waiting.len() > 60 { JOBS } else { *MOST };
+    // (at first, when there are hundreds, more of them at a time; and half as many where there is light to show,
+    // only not quite the sun's of this moment)
+    let new = waiting.iter().filter(|(again, ..)| !again).count();
+    let most = if new > 60 { JOBS } else { new.clamp(MOST.div_ceil(2), *MOST) };
     for &(_, _, _, slot) in waiting.iter().take(most) {
         probes.jobs.push(probes.tiles[&slot]);
     }

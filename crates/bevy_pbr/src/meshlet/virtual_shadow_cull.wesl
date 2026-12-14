@@ -1,7 +1,9 @@
 //! Virtual shadow maps: what is to be drawn into the pages of this frame, in all levels at once
 //! (`virtual_shadows.rs`): cells of instances, instances, the nodes of their hierarchies and clusters, each
 //! with the level it is for, as long as it touches a page to be drawn there. How much detail is in it hangs
-//! on the level's texels alone, so that a page comes out the same whenever it is drawn.
+//! on the level's texels, so that a page comes out the same whenever it is drawn; and for what stands far up the
+//! way to the sun on how soft its shade is by the time it falls on anything (`softened`). Under a low sun a
+//! page looks through kilometres of forest: that was 230,000 clusters of leaves in a frame.
 //!
 //! The same walk as `cull_instances.wesl`, `cull_bvh.wesl` and `cull_clusters.wesl`, which do one view at a
 //! time: for nine levels that was two hundred passes.
@@ -141,13 +143,25 @@ fn behind(level: u32, box: Box) -> bool {
     return true;
 }
 
-/// The error, in metres, a level may be drawn with.
-fn allowed(level: u32) -> f32 {
-    return shadows.params.detail.y * texel_size(level);
+/// How soft the shade of something is, at the least, where it falls on what a level is read for: the sun is a
+/// disc, and that lies no further from the camera than `level_at` has it. Its radius in metres.
+fn softened(level: u32, box: Box) -> f32 {
+    if level + 1u >= LEVELS { return 0.0; }
+    let params = &shadows.params;
+    let turn = (*params).light_from_world[level];
+    let eye = dot(vec4<f32>(turn[0].z, turn[1].z, turn[2].z, turn[3].z), vec4<f32>((*params).eye.xyz, 1.0));
+    let reach = texel_size(level + 1u) / (*params).detail.x;
+    return max(box.middle.z - box.reach.z - eye - reach, 0.0) * (*params).detail.z;
 }
 
-fn unseen(error: f32, scale: f32, level: u32) -> bool {
-    return error * scale - MESHLET_ERROR_FLOOR < allowed(level);
+/// The error, in metres, an instance may be drawn with in a level. (The same for all of it, or its parts would
+/// not fit together)
+fn allowed(level: u32, box: Box) -> f32 {
+    return max(shadows.params.detail.y * texel_size(level), 0.5 * softened(level, box));
+}
+
+fn unseen(error: f32, scale: f32, allowed: f32) -> bool {
+    return error * scale - MESHLET_ERROR_FLOOR < allowed;
 }
 
 fn scale_of(world_from_local: mat4x4<f32>) -> f32 {
@@ -204,8 +218,8 @@ fn cull_instances(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
     let world_from_local = affine3_to_square(instances[instance].world_from_local);
     let aabb = instance_aabbs[instance];
     let box = instance_box(level, world_from_local, aabb, instance);
-    // (what is hardly a texel wide shades nothing)
-    if max(box.reach.x, box.reach.y) < texel_size(level) * 0.75 { return; }
+    // (what is hardly a texel wide shades nothing, nor what is lost in the softness of its shade)
+    if max(box.reach.x, box.reach.y) < max(texel_size(level) * 0.75, 0.2 * softened(level, box)) { return; }
     if !touches(level, box) || instance_share(instance, world_from_local) <= 0.0 || behind(level, box) { return; }
     let n = atomicAdd(&counts[NODES], 1u);
     if n < node_slots {
@@ -231,6 +245,7 @@ fn cull_nodes(@builtin(global_invocation_id) id: vec3<u32>) {
     let instance = entry.x & INSTANCE;
     let world_from_local = affine3_to_square(instances[instance].world_from_local);
     let scale = scale_of(world_from_local);
+    let allowed = allowed(level, instance_box(level, world_from_local, instance_aabbs[instance], instance));
     let node = &bvh[entry.y];
 
     // (the coarsest level at once, where that is enough: `cull_bvh.wesl`)
@@ -241,7 +256,7 @@ fn cull_nodes(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var i = 0u; i < 8u; i++) {
             if extractBits((*coarse).child_counts[i >> 2u], (i & 3u) * 8u, 8u) == 0u { continue; }
             var group = (*coarse).aabbs[i];
-            if !unseen(get_aabb_error(&group), scale, level) { enough = false; }
+            if !unseen(get_aabb_error(&group), scale, allowed) { enough = false; }
         }
         if enough {
             let count = extractBits((*coarse).child_counts[child >> 2u], (child & 3u) * 8u, 8u);
@@ -256,7 +271,7 @@ fn cull_nodes(@builtin(global_invocation_id) id: vec3<u32>) {
     if count == 0u { return; }
     var group = (*node).aabbs[child];
     // (what comes of it is coarse enough already)
-    if unseen(get_aabb_error(&group), scale, level) { return; }
+    if unseen(get_aabb_error(&group), scale, allowed) { return; }
     let box = instance_box(level, world_from_local, get_aabb(&group), instance);
     if !touches(level, box) || behind(level, box) { return; }
     let first = get_aabb_child_offset(&group);
@@ -279,7 +294,8 @@ fn cull_clusters(@builtin(global_invocation_id) id: vec3<u32>) {
     let scale = scale_of(world_from_local);
     var data = cull_data[entry.y].aabb;
     let error = get_aabb_error(&data);
-    if !unseen(error, scale, level) { return; }
+    let allowed = allowed(level, instance_box(level, world_from_local, instance_aabbs[instance], instance));
+    if !unseen(error, scale, allowed) { return; }
     let box = instance_box(level, world_from_local, get_aabb(&data), instance);
     if !touches(level, box) || behind(level, box) { return; }
 
@@ -295,7 +311,7 @@ fn cull_clusters(@builtin(global_invocation_id) id: vec3<u32>) {
         fade = kind;
         let kept = kind == MESHLET_FADE_KEPT_PIECES;
         let between = vec2<f32>(f32(extractBits(code, 15u, select(14u, 12u, kept))), f32(extractBits(code, 0u, 15u))) / 2048.0;
-        let tolerated = (allowed(level) + MESHLET_ERROR_FLOOR) / scale;
+        let tolerated = (allowed + MESHLET_ERROR_FLOOR) / scale;
         if kind == MESHLET_FADE_PIXELS {
             share = smoothstep(between.x, between.y, tolerated);
         } else if kind == MESHLET_FADE_SHADE {
