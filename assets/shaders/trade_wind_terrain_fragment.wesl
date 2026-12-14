@@ -803,8 +803,10 @@ fn wall_runs(q: vec2<f32>) -> f32 {
 struct LandCover {
     leaf: vec3<f32>,
     leaf_normal: vec3<f32>,
-    /// How open the leaves there are to the light.
+    /// How open the leaves there are to the light, as they hide each other.
     open: f32,
+    /// What is left of the sky's under what stands on them, for a light that does not know of it.
+    under: f32,
     rock: vec3<f32>,
     rock_normal: vec3<f32>,
     rock_open: f32,
@@ -853,9 +855,10 @@ fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, to_eye: 
     let hue = mix(vec3<f32>(0.88, 0.98, 1.04), vec3<f32>(1.14, 1.03, 0.88), value_noise(m / 71.0 + 13.0));
     out.leaf = colour.rgb * tone * hue;
     out.leaf_normal = normalize(n + mound_tilt - n * dot(mound_tilt, n) + tilt * 0.55);
-    // (between the shrubs and ferns that stand on it the ground is in their shade, and under trees
-    // in theirs)
-    out.open = colour.a * mound * mix(1.05, 0.5, wood) * 0.5;
+    out.open = colour.a * mound;
+    // (between the shrubs and ferns that stand on it the ground is in their shade, and under trees in theirs. On
+    // a wall none stand: `holds` in `planting.rs`)
+    out.under = mix(1.05, 0.5, wood) * mix(0.6, 1.0, smoothstep(0.66, 0.78, steep));
     // Further off none stand on it: a patch of them seen from above in their place (`make_canopy`),
     // more fern here, more shrub there
     if alone > 0.01 {
@@ -875,6 +878,7 @@ fn land_cover(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, to_eye: 
         out.leaf = mix(out.leaf, plants.colour.rgb * mix(vec3<f32>(1.0), stand_tone(m), 0.4 + 0.6 * woody), alone);
         out.leaf_normal = normalize(mix(out.leaf_normal, normalize(n + plants.tilt.xyz * 1.15), alone));
         out.open = mix(out.open, plants.colour.a, alone);
+        out.under = mix(out.under, 1.0, alone);
     }
 
     // Rock: where the ground stands up, more of it the steeper, in runs down the slope
@@ -1342,7 +1346,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let land = (1.0 - saturate(sand_share * 3.0)) * (1.0 - saturate(mud_share * 3.0)) * (1.0 - present) * smoothstep(0.4, 1.4, in.world_position.y);
     if land > 0.005 {
         let on_map = in.world_position.xyz + vec3<f32>(map_origin.x, 0.0, map_origin.y);
-        cover_here = land_cover(on_map, dp_x, dp_y, pbr_input.world_normal, pbr_input.V, density * (1.0 - floor_w), smoothstep(950.0, 1450.0, distance));
+        // (as the shrubs and ferns that stand on it go one by one, `SMALL_IN`, it is drawn as them. It waited
+        // until 950 m, where the last had gone: in between lay the dark ground of a thicket with none on it, and
+        // the trees of a steep slope stood over black)
+        cover_here = land_cover(on_map, dp_x, dp_y, pbr_input.world_normal, pbr_input.V, density * (1.0 - floor_w), saturate((distance - 560.0) / 380.0));
         // (the litter drawn near by under the trees stays)
         let litter = floor_w * (1.0 - cover_here.bare);
         let rock = land * (1.0 - litter);
@@ -1410,8 +1417,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if plants > 0.005 {
         let n = cover_here.leaf_normal;
         let up = normalize(pbr_input.world_normal + vec3<f32>(0.0, 0.8, 0.0));
-        let gets_sun = sun_seen * smoothstep(0.12, 0.55, cover_here.open);
-        let lit = leaf_light(in.position, in.world_position, pbr_input.world_normal, n, up, cover_here.leaf, cover_here.open, gets_sun, vec3<f32>(sky_seen) + bounce, canopy_seen, voxels);
+        // (whether the sun gets there past what stands on it the shadow maps know. Taken from this as well, the
+        // floor of every gap in the forest and every wall too steep for shrubs was black)
+        let gets_sun = sun_seen * smoothstep(0.08, 0.55, cover_here.open);
+        let open = cover_here.open * mix(cover_here.under, 1.0, voxels.weight);
+        let lit = leaf_light(in.position, in.world_position, pbr_input.world_normal, n, up, cover_here.leaf, open, gets_sun, vec3<f32>(sky_seen) + bounce, canopy_seen, voxels);
         out.color = vec4<f32>(mix(out.color.rgb, lit, plants / max(1.0 - present, plants)), 1.0);
     }
     // No infinity or NaN past this point: one spreads through the frame's full-screen passes
