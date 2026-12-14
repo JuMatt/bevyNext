@@ -1,5 +1,6 @@
 import package::render::mesh_view_types as types;
 import package::atmosphere::types as atmosphere_types;
+import package::render::virtual_shadow_types::VirtualShadows;
 import bevy_render::{
     view::View,
     globals::Globals,
@@ -111,6 +112,10 @@ const VISIBILITY_RANGE_UNIFORM_BUFFER_SIZE: u32 = 64u;
 @group(0) @binding(37) var dfg_lut: texture_2d<f32>;
 @group(0) @binding(38) var dfg_lut_sampler: sampler;
 }
+
+// Virtual shadow maps: where their pages are, and the pages (a depth a texel, as its bits)
+@group(0) @binding(39) var<storage> virtual_shadows: VirtualShadows;
+@group(0) @binding(40) var<storage> virtual_shadow_pool: array<u32>;
 
 @if(ENVIRONMENT_MAP && MULTIPLE_LIGHT_PROBES_IN_ARRAY) {
 @group(1) @binding(0) var diffuse_environment_maps: binding_array<texture_cube<f32>, 8u>;

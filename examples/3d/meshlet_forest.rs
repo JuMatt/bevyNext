@@ -184,6 +184,22 @@ const CROWN_BANDS: u32 = 8;
 /// Part of the cache file names. Bump it when the baking code changes what it produces.
 const BAKE_VERSION: &str = "voxel7crown4";
 
+/// Virtual shadow maps (`VSM=1`; `VSM_PIXELS`, `VSM_ERROR`, `VSM_PAGES`, `VSM_REFRESH`: a number a level,
+/// with commas between them).
+fn virtual_shadow_settings() -> bevy::pbr::VirtualShadowMaps {
+    let mut settings = bevy::pbr::VirtualShadowMaps { enabled: env_or("VSM", 0u8) != 0, ..default() };
+    settings.pixels_per_texel = env_or("VSM_PIXELS", settings.pixels_per_texel);
+    settings.error_texels = env_or("VSM_ERROR", settings.error_texels);
+    settings.pool_pages = env_or("VSM_PAGES", settings.pool_pages);
+    settings.behind = env_or("VSM_BEHIND", settings.behind);
+    for (level, frames) in env_or("VSM_REFRESH", String::new()).split(',').enumerate() {
+        if let (Some(refresh), Ok(frames)) = (settings.refresh.get_mut(level), frames.trim().parse()) {
+            *refresh = frames;
+        }
+    }
+    settings
+}
+
 /// One pass over the bench arc with fixed settings.
 struct Stage {
     name: &'static str,
@@ -1105,6 +1121,7 @@ fn main() {
             gamepad_flight.after(bevy::camera_controller::free_camera::run_freecamera_controller),
         )
         .add_systems(Update, scripted_flight)
+        .insert_resource(virtual_shadow_settings())
         // The flight game (`GAME=1`; the plugin does nothing otherwise)
         .add_plugins(game::GamePlugin)
         .add_plugins(GpuTimes)

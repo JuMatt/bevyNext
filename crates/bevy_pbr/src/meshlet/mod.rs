@@ -11,6 +11,7 @@ mod persistent_buffer;
 mod persistent_buffer_impls;
 mod pipelines;
 mod resource_manager;
+mod virtual_shadows;
 mod visibility_buffer_raster_node;
 
 pub(crate) use self::{
@@ -42,6 +43,10 @@ use self::{
     pipelines::*,
     resource_manager::{
         prepare_meshlet_per_frame_resources, prepare_meshlet_view_bind_groups, ResourceManager,
+    },
+    virtual_shadows::{
+        init_virtual_shadow_pipelines, prepare_virtual_shadow_bind_groups, prepare_virtual_shadows,
+        virtual_shadow_passes, VirtualShadows,
     },
     visibility_buffer_raster_node::meshlet_visibility_buffer_raster,
 };
@@ -174,6 +179,10 @@ impl Plugin for MeshletPlugin {
         embedded_asset!(app, "remap_1d_to_2d_dispatch.wesl");
         embedded_asset!(app, "fill_counts.wesl");
         embedded_asset!(app, "empty_queue.wesl");
+        embedded_asset!(app, "virtual_shadow_pages.wesl");
+        embedded_asset!(app, "virtual_shadow_arguments.wesl");
+        embedded_asset!(app, "virtual_shadow_cull.wesl");
+        embedded_asset!(app, "virtual_shadow_raster.wesl");
 
         app.init_asset::<MeshletMesh>()
             .register_asset_loader(MeshletMeshLoader)
@@ -196,6 +205,7 @@ impl Plugin for MeshletPlugin {
         render_app
             .insert_resource(InstanceManager::new())
             .init_resource::<MeshletLodSettings>()
+            .init_resource::<VirtualShadows>()
             .add_systems(
                 RenderStartup,
                 (
@@ -203,6 +213,7 @@ impl Plugin for MeshletPlugin {
                     (
                         (init_resource_manager_system, init_meshlet_pipelines).chain(),
                         init_meshlet_mesh_manager,
+                        init_virtual_shadow_pipelines,
                     ),
                 )
                     .chain(),
@@ -220,8 +231,11 @@ impl Plugin for MeshletPlugin {
                     configure_meshlet_views
                         .after(prepare_view_targets)
                         .in_set(RenderSystems::PrepareViews),
-                    prepare_meshlet_per_frame_resources.in_set(RenderSystems::PrepareResources),
-                    prepare_meshlet_view_bind_groups.in_set(RenderSystems::PrepareBindGroups),
+                    (prepare_meshlet_per_frame_resources, prepare_virtual_shadows)
+                        .chain()
+                        .in_set(RenderSystems::PrepareResources),
+                    (prepare_meshlet_view_bind_groups, prepare_virtual_shadow_bind_groups)
+                        .in_set(RenderSystems::PrepareBindGroups),
                     queue_material_meshlet_meshes.in_set(RenderSystems::QueueMeshes),
                     prepare_material_meshlet_meshes_main_opaque_pass
                         .in_set(RenderSystems::QueueMeshes)
@@ -256,8 +270,14 @@ impl Plugin for MeshletPlugin {
                         .after(meshlet_prepass)
                         .before(early_prepass)
                         .in_set(Core3dSystems::Prepass),
+                    // (the picture's depth says what is to be in them: after every prepass)
+                    virtual_shadow_passes
+                        .after(Core3dSystems::Prepass)
+                        .before(main_opaque_pass_3d)
+                        .in_set(Core3dSystems::MainPass),
                     meshlet_main_opaque_pass
                         .after(Core3dSystems::Prepass)
+                        .after(virtual_shadow_passes)
                         .before(main_opaque_pass_3d)
                         .in_set(Core3dSystems::MainPass),
                 ),

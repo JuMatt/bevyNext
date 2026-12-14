@@ -8,7 +8,7 @@ import bevy_pbr::render::{
     pbr_lighting as lighting,
     pbr_lighting::LAYER_BASE,
     clustered_forward as clustering,
-    shadows::fetch_directional_shadow,
+    shadows::{fetch_directional_shadow, virtual_shadows_in_use},
 };
 @if(!PREPASS_PIPELINE && ENVIRONMENT_MAP)
 import bevy_pbr::light_probe::environment_map::environment_map_light;
@@ -81,6 +81,8 @@ fn cloud_shade(p: vec3<f32>, shade: texture_2d_array<f32>, shade_sampler: sample
 }
 
 // ---- The forest's shade on itself (`canopy_shade.rs`) ----
+/// Between these distances it takes over from virtual shadow maps, where they are in use.
+const VIRTUAL_REACH: vec2<f32> = vec2<f32>(1800.0, 2600.0);
 const CANOPY_SPACING: vec4<f32> = vec4<f32>(0.5, 1.25, 3.2, 8.0);
 const CANOPY_SIDE: f32 = 1024.0;
 /// How far from the camera a level goes, in texels.
@@ -90,7 +92,11 @@ const CANOPY_REACH: f32 = 370.0;
 /// the height their shade reaches there it lies, and how far that stands in for the shadow maps
 /// `range` metres from the camera.
 fn canopy_shade(p: vec3<f32>, range: f32, shade: texture_2d_array<f32>, shade_sampler: sampler) -> vec2<f32> {
-    let stands_in = smoothstep(62.0, 125.0, range);
+    var stands_in = smoothstep(62.0, 125.0, range);
+@if(!PREPASS_PIPELINE) {
+    // (virtual shadow maps are as sharp as the picture as far as a crown can be told from the next)
+    if virtual_shadows_in_use() { stands_in = smoothstep(VIRTUAL_REACH.x, VIRTUAL_REACH.y, range); }
+}
     if stands_in <= 0.0 {
         return vec2<f32>(1.0, 0.0);
     }

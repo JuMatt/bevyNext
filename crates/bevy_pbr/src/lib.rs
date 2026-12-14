@@ -190,6 +190,7 @@ impl Plugin for PbrPlugin {
         load_shader_library!(app, "render/utils.wesl");
         load_shader_library!(app, "render/clustered_forward.wesl");
         load_shader_library!(app, "render/pbr_lighting.wesl");
+        load_shader_library!(app, "render/virtual_shadow_types.wesl");
         load_shader_library!(app, "render/shadows.wesl");
         load_shader_library!(app, "deferred/types.wesl");
         load_shader_library!(app, "deferred/functions.wesl");
@@ -245,6 +246,7 @@ impl Plugin for PbrPlugin {
                 ScatteringMediumPlugin,
                 AtmospherePlugin,
                 GpuClusteringPlugin,
+                VirtualShadowBuffersPlugin,
             ));
 
         #[cfg(feature = "bevy_gltf")]

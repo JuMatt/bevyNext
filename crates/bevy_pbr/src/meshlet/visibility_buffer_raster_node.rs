@@ -1,6 +1,7 @@
 use super::{
     pipelines::MeshletPipelines,
     resource_manager::{MeshletViewBindGroups, MeshletViewResources, ResourceManager},
+    virtual_shadows::VirtualShadows,
 };
 use crate::{LightEntity, ShadowView};
 use bevy_color::LinearRgba;
@@ -126,6 +127,7 @@ pub fn meshlet_visibility_buffer_raster(
         &MeshletViewResources,
     )>,
     resource_manager: Res<ResourceManager>,
+    virtual_shadows: Res<VirtualShadows>,
     render_device: Res<RenderDevice>,
     mut counts: Local<RasterCounts>,
     mut ctx: RenderContext,
@@ -329,6 +331,10 @@ pub fn meshlet_visibility_buffer_raster(
         meshlet_view_resources,
     ) in view_light_query.iter()
     {
+        // (its meshlets are in the virtual shadow maps)
+        if virtual_shadows.in_use() {
+            break;
+        }
         // Let casters stop refining once the camera could no longer see the difference.
         // Only for perspective cameras, where error shrinks with distance.
         let shadow_lod_camera = if meshlet_view_resources.lod_camera_pixel_error > 0.0
@@ -495,7 +501,7 @@ pub fn meshlet_visibility_buffer_raster(
 
 /// A compute pass that does not hold on to its encoder's borrow, for a view's stages to share. (The
 /// encoder must not be used until it is dropped: wgpu checks that as it runs.)
-fn open_pass(ctx: &mut RenderContext, label: &str) -> ComputePass<'static> {
+pub fn open_pass(ctx: &mut RenderContext, label: &str) -> ComputePass<'static> {
     ctx.command_encoder()
         .begin_compute_pass(&ComputePassDescriptor {
             label: Some(label),

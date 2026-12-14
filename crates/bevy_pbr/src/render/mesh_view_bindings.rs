@@ -58,7 +58,7 @@ use crate::{
     GpuFog, GpuLights, LightMeta, LightProbesBuffer, LightProbesUniform, MeshPipeline,
     MeshPipelineKey, RenderViewLightProbes, ScreenSpaceAmbientOcclusionResources,
     ScreenSpaceReflectionsBuffer, ScreenSpaceReflectionsUniform, ShadowSamplers,
-    ViewClusterBindings, ViewShadowBindings, ViewTransmissionTexture,
+    ViewClusterBindings, ViewShadowBindings, ViewTransmissionTexture, VirtualShadowBuffers,
     CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT,
 };
 
@@ -493,6 +493,12 @@ fn layout_entries(
         ));
     }
 
+    // Virtual shadow maps
+    entries = entries.extend_with_indices((
+        (39, storage_buffer_read_only_sized(false, None)),
+        (40, storage_buffer_read_only_sized(false, None)),
+    ));
+
     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
     if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
         binding_array_entries = binding_array_entries.extend_with_indices((
@@ -681,10 +687,11 @@ pub fn prepare_mesh_view_bind_groups(
     tonemapping_luts: Res<TonemappingLuts>,
     light_probes_buffer: Res<LightProbesBuffer>,
     visibility_ranges: Res<RenderVisibilityRanges>,
-    (ssr_buffer, contact_shadows_buffer, oit_buffers): (
+    (ssr_buffer, contact_shadows_buffer, oit_buffers, virtual_shadow_buffers): (
         Res<ScreenSpaceReflectionsBuffer>,
         Res<ContactShadowsBuffer>,
         Res<OitBuffers>,
+        Res<VirtualShadowBuffers>,
     ),
     (decals_buffer, render_decals, atmosphere_sampler, blue_noise, area_light_luts, dfg_lut): (
         Res<DecalsBuffer>,
@@ -913,6 +920,11 @@ pub fn prepare_mesh_view_bind_groups(
                     .unwrap_or((&fallback_image.d2.texture_view, &fallback_image.d2.sampler));
                 entries = entries.extend_with_indices(((37, dfg_view), (38, dfg_sampler)));
             }
+
+            entries = entries.extend_with_indices((
+                (39, virtual_shadow_buffers.state.as_entire_binding()),
+                (40, virtual_shadow_buffers.pool.as_entire_binding()),
+            ));
 
             let environment_map_bind_group_entries =
                 render_view_environment_maps.map(|render_view_environment_maps| {

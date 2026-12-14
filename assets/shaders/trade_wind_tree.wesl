@@ -21,6 +21,8 @@ import bevy_pbr::render::{
 import super::trade_wind_land::{relief_at, cloud_shade, stand_tone, canopy_shade};
 @if(!PREPASS_PIPELINE)
 import super::trade_wind_land::leaf_light;
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::shadows::virtual_shadows_in_use;
 
 @if(MESHLET_MESH_MATERIAL_PASS)
 import bevy_pbr::meshlet::visibility_buffer_resolve::{resolve_vertex_output, VertexOutput as MeshletOutput};
@@ -351,7 +353,11 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
     // (near by the shadow maps know which leaves the sun gets to: guessed from the crown's form as
     // well, its light was taken twice, and trees grew darker as one came near. As they come in,
     // `canopy_shade`)
-    let judged = select(0.0, 1.0 - smoothstep(62.0, 125.0, distance), leaf) * NEAR_SUN;
+    var judged = select(0.0, 1.0 - smoothstep(62.0, 125.0, distance), leaf) * NEAR_SUN;
+@if(!PREPASS_PIPELINE) {
+    // (virtual shadow maps know as much from further off: until the heads of a crown are a texel or two)
+    if virtual_shadows_in_use() { judged = 1.0 - smoothstep(250.0, 700.0, distance); }
+}
     out.sun = mix(smoothstep(edge - 0.3, edge + 0.2, dot(bent, sun)), 1.0, judged) * mix(sun_cavity, 1.0, 0.1);
     // Each plant a tone of its own, between a yellow and a blue green, lighter or darker; and
     // some in flush, the new leaves paler and redder

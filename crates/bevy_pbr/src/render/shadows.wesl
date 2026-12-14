@@ -7,6 +7,10 @@ import package::render::{
     }
 };
 
+import package::render::virtual_shadow_types::{
+    LEVELS, PAGES, PAGE, SIDE, PAGE_TEXELS, texel_size, level_at, table_slot, texel_slot,
+};
+
 import bevy_render::{
     color_operations::hsv_to_rgb,
     maths::{orthonormalize, PI_2}
@@ -226,6 +230,77 @@ fn sample_directional_cascade(
     );
 }
 
+/// Whether virtual shadow maps stand in for the cascades (`meshlet/virtual_shadows.rs`).
+fn virtual_shadows_in_use() -> bool {
+    return view_bindings::virtual_shadows.params.detail.w > 0.5;
+}
+
+/// The depth kept for a texel of a level, 0 (nothing between it and the light) where its page is not there.
+fn virtual_shadow_texel(level: u32, at: vec2<i32>) -> f32 {
+    if any(at < vec2<i32>(0)) || any(at >= vec2<i32>(i32(SIDE))) { return 0.0; }
+    let texel = vec2<u32>(at);
+    let page = view_bindings::virtual_shadows.params.corners[level].xy + vec2<i32>(texel / PAGE);
+    let place = view_bindings::virtual_shadows.table[table_slot(level, page)].x;
+    if place == 0u { return 0.0; }
+    return bitcast<f32>(view_bindings::virtual_shadow_pool[(place - 1u) * PAGE_TEXELS + texel_slot(texel & vec2<u32>(PAGE - 1u))]);
+}
+
+/// The sun's light that gets to `position` past what the virtual shadow maps have between: 0 to 1.
+///
+/// A level is taken whose texels are about as large as the pixel, some pixels taking the next already, more
+/// and more of them towards where it takes over. The shade's edge is as soft as the sun is wide, the more
+/// so the further off what casts it is: how far is looked up first, then the light averaged over the width
+/// of that penumbra. Both by a few points a pixel, others each frame: the temporal filter makes the rest.
+fn fetch_virtual_shadow(position: vec3<f32>, surface_normal: vec3<f32>, frag_coord_xy: vec2<f32>) -> f32 {
+    let params = &view_bindings::virtual_shadows.params;
+    let frame = f32((*params).frame & 63u);
+    // (interleaved gradient noise, another each frame)
+    let shifted = frag_coord_xy + 5.588238 * frame;
+    let noise = fract(52.9829189 * fract(0.06711056 * shifted.x + 0.00583715 * shifted.y));
+    let wanted = level_at(distance(position, (*params).eye.xyz), (*params).detail.x);
+    let first = u32(wanted) + u32(noise < smoothstep(0.55, 0.95, fract(wanted)));
+    let to_light = vec3<f32>((*params).light_from_world[0].z, (*params).light_from_world[1].z, (*params).light_from_world[2].z);
+
+    for (var level = first; level < LEVELS; level++) {
+        let size = texel_size(level);
+        let shifted_to = position + surface_normal * size * 1.2 + to_light * size * 1.0;
+        let p = ((*params).light_from_world * vec4<f32>(shifted_to, 1.0)).xyz;
+        let at = (p.xy - (*params).windows[level].xy) / size;
+        if any(at < vec2<f32>(1.0)) || any(at >= vec2<f32>(f32(SIDE) - 1.0)) { continue; }
+        let page = (*params).corners[level].xy + vec2<i32>(vec2<u32>(at) / PAGE);
+        if view_bindings::virtual_shadows.table[table_slot(level, page)].x == 0u { continue; }
+        let depth = p.z * (*params).depth.x + (*params).depth.y;
+
+        // What stands before it: how far off, on average
+        let widest = clamp((*params).detail.z * (*params).depth.z / size, 1.5, 28.0);
+        let turn = noise * PI_2;
+        var off = 0.0;
+        var found = 0.0;
+        const SEEK: i32 = 6;
+        for (var i = 0; i < SEEK; i++) {
+            let a = turn + f32(i) * 2.3999632;
+            let q = at + vec2<f32>(cos(a), sin(a)) * sqrt((f32(i) + 0.5) / f32(SEEK)) * widest;
+            let there = virtual_shadow_texel(level, vec2<i32>(floor(q)));
+            if there > depth {
+                off += there - depth;
+                found += 1.0;
+            }
+        }
+        if found == 0.0 { return 1.0; }
+        let soft = clamp(off / found / (*params).depth.x * (*params).detail.z / size, 0.75, widest);
+        // (all of it in the shade: no need to look again)
+        var lit = 0.0;
+        const TAPS: i32 = 8;
+        for (var i = 0; i < TAPS; i++) {
+            let a = turn + 1.1 + f32(i) * 2.3999632;
+            let q = at + vec2<f32>(cos(a), sin(a)) * sqrt((f32(i) + noise) / f32(TAPS)) * soft;
+            lit += f32(virtual_shadow_texel(level, vec2<i32>(floor(q))) <= depth);
+        }
+        return lit / f32(TAPS);
+    }
+    return 1.0;
+}
+
 fn fetch_directional_shadow(
     light_id: u32,
     frag_position: vec4<f32>,
@@ -237,8 +312,15 @@ fn fetch_directional_shadow(
     let range = distance(frag_position.xyz, view_bindings::view.world_position);
     let cascade_index = get_cascade_index_at(light_id, view_z, range);
 
+    // (the cascades then have what is not drawn as meshlets: what moves, near by)
+    var paged = 1.0;
+    if light_id == 0u && virtual_shadows_in_use() {
+        paged = fetch_virtual_shadow(frag_position.xyz, surface_normal, frag_coord_xy);
+        if paged <= 0.0 { return 0.0; }
+    }
+
     if (cascade_index >= (*light).num_cascades) {
-        return 1.0;
+        return paged;
     }
 
     var shadow = sample_directional_cascade(
@@ -270,7 +352,7 @@ fn fetch_directional_shadow(
         // The last one's shadows thin out instead of ending
         shadow = mix(shadow, 1.0, smoothstep(next_near_bound, this_far_bound, reached));
     }
-    return shadow;
+    return shadow * paged;
 }
 
 fn cascade_debug_visualization(
