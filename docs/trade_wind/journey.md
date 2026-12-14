@@ -111,16 +111,15 @@ The program at the usual place has all of it (the version before, which they had
    (`MeshletLodSettings::open_crowns`). What could be better there: the ground under the trees is rather bare.
    Three of the first starts on foot ran at two frames a second for as long as they lasted (530 ms, the GPU's),
    only ever with virtual shadows on; some twenty since at 33 to 43 ms. Not explained.
-2. **The water's glitter: most of it** ("when i fly fast near it, it kinda move, feel like relative to the camera ... also the
-   effect is a bit too strong overall"). Found: the sparks stood in rings and sectors round the camera; ripples a hand long
-   were drawn sharp while the sea goes by more than a metre a frame; the motion blur had the sea bed's motion, not the
+2. **The water's glitter: done, for them to judge** ("when i fly fast near it, it kinda move, feel like relative to the camera ...
+   also the effect is a bit too strong overall"). Found: the sparks stood in rings and sectors round the camera; ripples a hand
+   long were drawn sharp while the sea goes by more than a metre a frame; the motion blur had the sea bed's motion, not the
    sea's; and the sun's road had a bright stretch, a dull one and a bright one at fixed distances from the eye. Now: sparks in
    nets that lie on the sea; ripples averaged over what a pixel sees while a frame lasts
    (`WaterSurfaceUniform::passing`), what is lost of them widening the sun's reflection; the blur by the whole picture's
-   motion; brightness eased off (`sun_road`). Films at midday, 8 m over the sea: no white left (it was 1 % of the sea), it flickers
-   35 % of its brightness at 130 km/h where it was 46. To do: at speed the sun's own patch is still a rather flat cream
-   (`most` and `near_by` in `sun_road`; try it lower, `SEA_SUN=0.6`); sunset and higher flights not looked at.
-   `SEA_FRAME`, `SEA_SPARKS`, `SEA_SUN` try other amounts without a build. Films: `GAME_AUTO=8,130` towards the sun.
+   motion; brightness eased off (`sun_road`), and white, not cream, where the sun is high. Films, 130 km/h towards the sun
+   at midday, 8 m up: the sea flickers by 32 % of its brightness where it was 46, and no part of it is burnt out (it was 1 %). Looked
+   at from 6, 8, 25 and 40 m, at both hours. `SEA_FRAME`, `SEA_SPARKS`, `SEA_SUN` try other amounts without a build.
 3. **Mountains up close** ("terrain and texture change a lot wen flying real close to it, and the change is visible in real
    timen ... look sometimes just better from afar than up close"). Not begun. (Seen from the lagoon off Papeete: two summits
    with thin hooks of rock on top)
@@ -132,16 +131,17 @@ The program at the usual place has all of it (the version before, which they had
    tails that keep their water and stretch as they fall, real shade and sky on them, foam and puffs of spray at the foot. The
    streams get the light there is as well (they were milk under the trees). `FALLS_LIST=1` lists all 739 with where to stand.
    Judged on stills at midday, four falls. Not looked at: in motion, at sunset, from the air.
-6. **Where the sea meets the beach** (their capture of 19:43: "weird white artefact ... either remove them or manage to do a
-   better result"). Found, not mended. The blobs are not foam: they go with `SEA_SUN=0.01`, not with the sand's froth nor with the surf
-   overlay (tried one by one). They are the sun's mirror image, as `sun_road`'s cap flattens it, on water too smooth for
-   somebody standing over it: its finest drawn waves are 12 cm long, so each facet is a blob as large as a hand.
-   To do: two finer ripple layers for an eye a few metres off (scales about 2.5 and 6 in `water_wind_ripples`), and the flat
-   cream of task 2. The brown islands in the water are troughs that dip under the sand: let the waves' height go to nothing where the
-   calm map does (a `smoothstep` on `water_calm` for `s.b`, `s.a` and `dz` in `water_displace_surface`). Then a softer, finer
-   foam line for the swash (`foam_lace` on a 1.6 m pattern is coarse from 1.7 m up). `edge.sh` in the scratchpad stood at
-   `GAME_POSE=-21790,0,-18947,225`, `STICKS="left:-1,0@1-2.9;right:0.2,-1@1-1.75"`. `BEVY_FFT_WATER_VIEW=normal|sun|rough`: the water's
-   tilt, the sun that reaches it, its roughness.
+6. **Where the sea meets the beach: done** (their capture of 19:43: "weird white artefact ... either remove them or manage to do
+   a better result"). Three things drew there, none knowing of the others: the sand its own foam, on a pattern far too coarse
+   for somebody standing on it (the orange strings); a flat sheet of surf laid over the sea, which cut through the beach higher
+   up than the water (the white slivers); and the sea's waves, whose troughs went under the sand (the brown holes). Now the
+   water has a map of the land within 200 m of the eye, made with the fine patch (`shore_map` in `tahiti.rs`,
+   `WaterSurfaceExtension::shore_map`): the waves go down as it shoals, small ones come in and run up the sand, with a fringe of
+   bubbles, and draw back (`shore.wesl` and `water_edge` in `bevy_fft`); the sand's shader asks the same sums what is wet and
+   what shines. Where the swell gets in they break: one such beach on the whole map (`SURF_LIST=1`). The sheet of surf is
+   left for such shores from afar. Close to, the finest ripples are drawn too, and what stands by the water is mirrored in it
+   drawn out, not in scraps. Looked at on foot, midday and sunset, on black sand and white, and from 12 to 170 m up. `WALK_EDGE=height,pitch`
+   stands the walker where the ground is that high. Not there: the walker makes no ripples, and has no feet.
 
 Seen once, in a test: the program ended inside Apple's own upscaler ("ANE inference operation failed", MetalFX).
 
