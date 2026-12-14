@@ -103,6 +103,9 @@ mod palms;
 mod planting;
 #[path = "meshlet_forest/canopy_shade.rs"]
 mod canopy_shade;
+// Light from voxels round the camera, to be compared with the baked bounce
+#[path = "meshlet_forest/voxel_light.rs"]
+mod voxel_light;
 // The clouds' shade on the sea, the wind's marks, the foam's pattern.
 #[path = "meshlet_forest/sea.rs"]
 mod sea;
@@ -834,7 +837,21 @@ fn fall_view(dem: &tahiti::Dem) -> Option<Transform> {
 fn beach_view(dem: &tahiti::Dem) -> Option<Transform> {
     let text = std::env::var("VIEW_BEACH").ok()?;
     let v: Vec<f32> = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
-    let mut p = Vec2::new(*v.first()?, *v.get(1)?);
+    let (p, out) = beach_near(dem, Vec2::new(*v.first()?, *v.get(1)?));
+    let along = Vec2::new(out.y, -out.x);
+    let turn = env_or("VIEW_TURN", 20.0_f32).to_radians();
+    let look = along * turn.cos() + out * turn.sin();
+    info!("VIEW_BEACH: at {p} (map), ground {:.1} m.", dem.ground(p.x, p.y));
+    Some(
+        Transform::from_xyz(p.x, dem.ground(p.x, p.y).max(0.0) + env_or("VIEW_HEIGHT", 2.0_f32), p.y)
+            .looking_to(Vec3::new(look.x, 0.0, look.y), Vec3::Y)
+            .with_rotation_local_x(env_or("FLY_PITCH", -6.0_f32).to_radians()),
+    )
+}
+
+/// The beach nearest to a point of the map towards the sea, where its sand is a metre above it, and the way
+/// to the sea there.
+fn beach_near(dem: &tahiti::Dem, mut p: Vec2) -> (Vec2, Vec2) {
     let seaward = |p: Vec2| {
         let d = |q: Vec2| dem.inland_distance(q.x, q.y);
         Vec2::new(d(p - Vec2::X * 20.0) - d(p + Vec2::X * 20.0), d(p - Vec2::Y * 20.0) - d(p + Vec2::Y * 20.0)).normalize_or(Vec2::X)
@@ -845,16 +862,7 @@ fn beach_view(dem: &tahiti::Dem) -> Option<Transform> {
         }
         p += seaward(p) * 2.0;
     }
-    let out = seaward(p);
-    let along = Vec2::new(out.y, -out.x);
-    let turn = env_or("VIEW_TURN", 20.0_f32).to_radians();
-    let look = along * turn.cos() + out * turn.sin();
-    info!("VIEW_BEACH: at {p} (map), ground {:.1} m.", dem.ground(p.x, p.y));
-    Some(
-        Transform::from_xyz(p.x, dem.ground(p.x, p.y).max(0.0) + env_or("VIEW_HEIGHT", 2.0_f32), p.y)
-            .looking_to(Vec3::new(look.x, 0.0, look.y), Vec3::Y)
-            .with_rotation_local_x(env_or("FLY_PITCH", -6.0_f32).to_radians()),
-    )
+    (p, seaward(p))
 }
 
 /// `GPU_TIMES=1`: every three seconds, the time the GPU spent in each render pass that took
@@ -1073,7 +1081,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             metalfx::MetalFxPlugin,
             MaterialPlugin::<CloudMaterial>::default(),
-            (cumulus::CumulusPlugin, canopy_shade::CanopyShadePlugin, sea::SeaPlugin, film::FilmPlugin, seabirds::SeabirdsPlugin),
+            (cumulus::CumulusPlugin, canopy_shade::CanopyShadePlugin, voxel_light::VoxelLightPlugin, sea::SeaPlugin, film::FilmPlugin, seabirds::SeabirdsPlugin),
             MaterialPlugin::<tahiti::OceanMaterial>::default(),
             MaterialPlugin::<tahiti::TerrainMaterial>::default(),
             MaterialPlugin::<tahiti::TreeMaterial>::default(),
@@ -4279,6 +4287,9 @@ fn stream_grass(
                     tile_normal: None,
                     cloud_shades: crate::cumulus::SHADE_MAP,
                     canopy_shades: canopy_shade::SHADE_MAP,
+                    voxel_ground: voxel_light::GROUND,
+                    voxel_sunlit: voxel_light::SUNLIT,
+                    voxel_sky: voxel_light::SKY,
                     form_a: None,
                     form_b: None,
                     form_sizes: [Vec4::ONE; tahiti::GROWN.len()],

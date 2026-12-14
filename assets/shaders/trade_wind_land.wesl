@@ -116,6 +116,56 @@ fn canopy_shade(p: vec3<f32>, range: f32, shade: texture_2d_array<f32>, shade_sa
     return vec2<f32>(lit, stands_in);
 }
 
+// ---- Light from voxels (`voxel_light.rs`) ----
+const VOXEL_SPACING: array<f32, 5> = array<f32, 5>(2.0, 4.0, 8.0, 16.0, 32.0);
+/// Columns from the camera at which a level is gone over into the next.
+const VOXEL_REACH: f32 = 46.0;
+
+struct VoxelLight {
+    /// The share of the light of an open sky that gets to a surface.
+    sky: f32,
+    /// The sun's light that gets there by way of what it falls on around, beside what a surface that faces the
+    /// sun gets of it.
+    sunlit: vec3<f32>,
+    /// How far this stands in for what is baked: 0 where it is not in use or not there yet.
+    weight: f32,
+}
+
+/// At `p` (on the map), for a surface that faces `n`.
+fn voxel_light(p: vec3<f32>, n: vec3<f32>, ground: texture_2d_array<f32>, sunlit: texture_3d<f32>, sky: texture_3d<f32>, wrap: sampler) -> VoxelLight {
+    var out = VoxelLight(1.0, vec3<f32>(0.0), 0.0);
+    if textureLoad(ground, vec2<u32>(0u), 5, 0).r < 0.5 { return out; }
+    let off = abs(p.xz - view.world_position.xz - globals.origin);
+    let far = max(off.x, off.y);
+    var light = vec4<f32>(0.0);
+    var seen = vec4<f32>(0.0);
+    var left = 1.0;
+    for (var i = 0; i < 5; i++) {
+        let reach = VOXEL_SPACING[i] * VOXEL_REACH;
+        let w = left * (1.0 - smoothstep(reach * 0.7, reach, far));
+        if w <= 0.0 { continue; }
+        let uv = p.xz / (VOXEL_SPACING[i] * 128.0);
+        let foot = textureSampleLevel(ground, wrap, uv, i, 0.0).r;
+        // (a tile that is not there yet: the next level's)
+        if foot <= 0.0 { continue; }
+        let layer = clamp((p.y - foot * 2500.0 + 100.0) / 2.5, 0.5, 15.5);
+        let at = vec3<f32>(uv, (f32(i) * 16.0 + layer) / 80.0);
+        light += w * textureSampleLevel(sunlit, wrap, at, 0.0);
+        seen += w * textureSampleLevel(sky, wrap, at, 0.0);
+        left -= w;
+        if left < 0.01 { break; }
+    }
+    out.weight = 1.0 - left;
+    if out.weight <= 0.0 { return out; }
+    light /= out.weight;
+    seen /= out.weight;
+    // (what faces `n` gets of a sky seen as these two say, beside what it gets of one open to the horizon)
+    let gets = max(light.a + 2.0 * dot(seen.xyz, n), 0.0);
+    out.sky = min(gets / (0.5 + 0.5 * max(n.y, -0.6)), 1.15) + seen.w;
+    out.sunlit = max(light.rgb, vec3<f32>(0.0));
+    return out;
+}
+
 /// The light of leaves, in place of the standard material's. A leaf throws back part of the sun's
 /// light and lets about as much through, yellower; what is in a crown sees the sky only upwards,
 /// and round it other leaves, lit or not. (The standard material has translucency, but lights its
@@ -165,6 +215,40 @@ fn stand_tone(m: vec2<f32>) -> vec3<f32> {
 /// a dark yellow; on photographs it is a dark, cold green)
 const LEAF_WAX: f32 = 0.034;
 
+/// A white, matte surface that faces the sun.
+@if(!PREPASS_PIPELINE)
+fn facing_the_sun(position: vec3<f32>) -> lighting::LightingInput {
+    let L = lights.directional_lights[0].direction_to_light;
+    var input: lighting::LightingInput;
+    input.layers[LAYER_BASE].NdotV = 1.0;
+    input.layers[LAYER_BASE].N = L;
+    input.layers[LAYER_BASE].R = L;
+    input.layers[LAYER_BASE].perceptual_roughness = 1.0;
+    input.layers[LAYER_BASE].roughness = 1.0;
+    input.P = position;
+    input.V = L;
+    input.diffuse_color = vec3<f32>(1.0);
+    input.F_ab = vec2<f32>(0.1);
+    return input;
+}
+
+/// What it sends back of the sun's light there (through the air above), where nothing is in the way.
+@if(!PREPASS_PIPELINE)
+fn sunlight_at(position: vec3<f32>) -> vec3<f32> {
+    var input = facing_the_sun(position);
+    let full = lighting::directional_light(0u, &input, true);
+    // (an eye takes back part of the evening light's colour. A camera does not: by a sun four degrees
+    // up green leaves are the yellow of an autumn wood)
+    return mix(full, vec3<f32>(dot(full, vec3<f32>(0.2126, 0.7152, 0.0722))), 0.34 * (1.0 - smoothstep(0.08, 0.4, lights.directional_lights[0].direction_to_light.y)));
+}
+
+/// The light the sunlit land and trees around a surface send it, as it throws it back (`voxel_light`).
+@if(!PREPASS_PIPELINE)
+fn sent_by_the_sunlit(position: vec3<f32>, albedo: vec3<f32>, open: vec3<f32>, voxels: VoxelLight) -> vec3<f32> {
+    if voxels.weight <= 0.0 { return vec3<f32>(0.0); }
+    return albedo * open * sunlight_at(position) * voxels.sunlit * voxels.weight * view.exposure;
+}
+
 @if(!PREPASS_PIPELINE)
 fn leaf_light(
     frag_coord: vec4<f32>,
@@ -177,6 +261,7 @@ fn leaf_light(
     sun: f32,
     sky_tint: vec3<f32>,
     canopy: vec2<f32>,
+    voxels: VoxelLight,
 ) -> vec3<f32> {
     let light = &lights.directional_lights[0];
     let L = (*light).direction_to_light;
@@ -197,21 +282,7 @@ fn leaf_light(
         }
         seen *= shadow;
     }
-    // What a white leaf facing the sun would send back here (through the air above)
-    var input: lighting::LightingInput;
-    input.layers[LAYER_BASE].NdotV = 1.0;
-    input.layers[LAYER_BASE].N = L;
-    input.layers[LAYER_BASE].R = L;
-    input.layers[LAYER_BASE].perceptual_roughness = 1.0;
-    input.layers[LAYER_BASE].roughness = 1.0;
-    input.P = position.xyz;
-    input.V = L;
-    input.diffuse_color = vec3<f32>(1.0);
-    input.F_ab = vec2<f32>(0.1);
-    let full = lighting::directional_light(0u, &input, true);
-    // (an eye takes back part of the evening light's colour. A camera does not: by a sun four degrees
-    // up green leaves are the yellow of an autumn wood)
-    let sunlight = mix(full, vec3<f32>(dot(full, vec3<f32>(0.2126, 0.7152, 0.0722))), 0.34 * (1.0 - smoothstep(0.08, 0.4, L.y)));
+    let sunlight = sunlight_at(position.xyz);
 
     let facing = dot(N, L);
     // (a patch of leaves is not one surface: some always face the sun)
@@ -225,6 +296,7 @@ fn leaf_light(
     light_out += sunlight * seen * shine * max(facing, 0.0) * open;
 
 @if(ENVIRONMENT_MAP) {
+    var input = facing_the_sun(position.xyz);
     input.layers[LAYER_BASE].N = bent;
     input.layers[LAYER_BASE].R = bent;
     let cluster = clustering::view_fragment_cluster_index(frag_coord.xy, view_z, false);
@@ -235,9 +307,11 @@ fn leaf_light(
     let in_depth = open / (1.0 - albedo * 2.0 * (1.0 - open));
     // (the wax sees all of the sky, its white horizon with its blue)
     let mirrored = mix(vec3<f32>(dot(skylight, vec3<f32>(0.2126, 0.7152, 0.0722))), skylight, 0.6);
-    light_out += (albedo * in_depth * skylight + LEAF_WAX * open * mirrored) * sky_tint;
+    light_out += (albedo * in_depth * skylight + LEAF_WAX * open * mirrored) * mix(sky_tint, vec3<f32>(voxels.sky), voxels.weight);
+    // (what the sunlit land and trees around send: `voxel_light`)
+    light_out += albedo * in_depth * sunlight * voxels.sunlit * voxels.weight;
 }
     // And what the sunlit leaves around send into the shade
-    light_out += albedo * sunlight * vec3<f32>(0.035, 0.05, 0.012) * (1.0 - open) * max(L.y, 0.0) * sky_tint.g;
+    light_out += albedo * sunlight * vec3<f32>(0.035, 0.05, 0.012) * (1.0 - open) * max(L.y, 0.0) * sky_tint.g * (1.0 - voxels.weight);
     return light_out * view.exposure;
 }

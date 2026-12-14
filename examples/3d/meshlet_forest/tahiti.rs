@@ -2399,6 +2399,13 @@ pub struct TerrainExtension {
     /// The forest's shade (`canopy_shade::SHADE_MAP`).
     #[texture(137, dimension = "2d_array")]
     pub canopy_shades: Handle<Image>,
+    /// The light from voxels (`voxel_light.rs`).
+    #[texture(138, dimension = "2d_array")]
+    pub voxel_ground: Handle<Image>,
+    #[texture(139, dimension = "3d")]
+    pub voxel_sunlit: Handle<Image>,
+    #[texture(140, dimension = "3d")]
+    pub voxel_sky: Handle<Image>,
     /// What the bird left in the sand ([`SandMarks`]).
     #[uniform(125)]
     pub marks: SandMarkList,
@@ -3716,6 +3723,9 @@ pub fn spawn(
             cloud_shades: crate::cumulus::SHADE_MAP,
             foam: crate::sea::FOAM_MAP,
             canopy_shades: crate::canopy_shade::SHADE_MAP,
+            voxel_ground: crate::voxel_light::GROUND,
+            voxel_sunlit: crate::voxel_light::SUNLIT,
+            voxel_sky: crate::voxel_light::SKY,
             origin: Vec4::ZERO,
             marks: SandMarkList::default(),
             sand_zones: dem.sand_zones(),
@@ -4232,6 +4242,13 @@ pub struct TreeBakeExtension {
     /// The forest's shade (`canopy_shade::SHADE_MAP`).
     #[texture(116, dimension = "2d_array")]
     pub canopy_shades: Handle<Image>,
+    /// The light from voxels (`voxel_light.rs`).
+    #[texture(117, dimension = "2d_array")]
+    pub voxel_ground: Handle<Image>,
+    #[texture(118, dimension = "3d")]
+    pub voxel_sunlit: Handle<Image>,
+    #[texture(119, dimension = "3d")]
+    pub voxel_sky: Handle<Image>,
 }
 
 impl bevy::pbr::MaterialExtension for TreeBakeExtension {
@@ -4754,6 +4771,9 @@ pub fn stream_trees(
                     tile_normal: tiles.map(|t| t.normal.clone()),
                     cloud_shades: crate::cumulus::SHADE_MAP,
                     canopy_shades: crate::canopy_shade::SHADE_MAP,
+                    voxel_ground: crate::voxel_light::GROUND,
+                    voxel_sunlit: crate::voxel_light::SUNLIT,
+                    voxel_sky: crate::voxel_light::SKY,
                     form_a: tiles.map(|t| t.forms[0].clone()),
                     form_b: tiles.map(|t| t.forms[1].clone()),
                     form_sizes: tiles.map_or([Vec4::ONE; GROWN.len()], |t| t.form_sizes),

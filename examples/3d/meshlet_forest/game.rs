@@ -2657,10 +2657,23 @@ fn chase_camera(
         }
         return;
     }
-    // `EYE=x,y,z,yaw[,pitch]`: the camera stands there (map coordinates), wherever the bird is
+    // `EYE=x,y,z,yaw[,pitch]`: the camera stands there (map coordinates), wherever the bird is; a `+` before y:
+    // so far over the ground there; `beach:` before it all: on the beach nearest to that, its yaw turned from
+    // the way along the shore with the sea on the right
     if let Ok(eye) = std::env::var("EYE") {
-        let v: Vec<f32> = eye.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        let (eye, beach) = eye.strip_prefix("beach:").map_or((eye.as_str(), false), |rest| (rest, true));
+        let over_ground = beach || eye.split(',').nth(1).is_some_and(|y| y.trim().starts_with('+'));
+        let mut v: Vec<f32> = eye.split(',').filter_map(|p| p.trim().trim_start_matches('+').parse().ok()).collect();
         if v.len() >= 4 {
+            if let Some(dem) = dem.as_ref().filter(|_| over_ground) {
+                if beach {
+                    let (at, out) = crate::beach_near(dem, Vec2::new(v[0], v[2]));
+                    (v[0], v[2]) = (at.x, at.y);
+                    // (with the sea on the right one looks along (y, -x) of the way out)
+                    v[3] += out.y.atan2(out.x).to_degrees();
+                }
+                v[1] += dem.ground(v[0], v[2]).max(0.0);
+            }
             let (yaw, pitch) = (v[3].to_radians(), v.get(4).copied().unwrap_or(0.0).to_radians());
             c.translation = origin.render(Vec3::new(v[0], v[1], v[2]));
             c.look_to(Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()), Vec3::Y);

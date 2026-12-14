@@ -7,6 +7,7 @@
 //! - `VSM=1`, `VOXELS=1` (or 0) for a run, whatever the options say; `LIGHT_LINE=1`: the line.
 
 use super::*;
+use crate::voxel_light::VoxelLight;
 use bevy::pbr::VirtualShadowMaps;
 
 #[derive(Component)]
@@ -38,9 +39,12 @@ pub(super) fn from_variables(settings: &mut GameSettings) {
 }
 
 /// Hands the options on to the renderer.
-pub(super) fn apply(settings: Res<GameSettings>, mut shadows: ResMut<VirtualShadowMaps>) {
+pub(super) fn apply(settings: Res<GameSettings>, mut shadows: ResMut<VirtualShadowMaps>, mut voxels: ResMut<VoxelLight>) {
     if shadows.enabled != settings.virtual_shadows {
         shadows.enabled = settings.virtual_shadows;
+    }
+    if voxels.enabled != settings.voxel_light {
+        voxels.enabled = settings.voxel_light;
     }
 }
 

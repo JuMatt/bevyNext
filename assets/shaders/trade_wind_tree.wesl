@@ -18,9 +18,9 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import super::trade_wind_land::{relief_at, cloud_shade, stand_tone, canopy_shade};
+import super::trade_wind_land::{relief_at, cloud_shade, stand_tone, canopy_shade, voxel_light, VoxelLight};
 @if(!PREPASS_PIPELINE)
-import super::trade_wind_land::leaf_light;
+import super::trade_wind_land::{leaf_light, sent_by_the_sunlit};
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::shadows::virtual_shadows_in_use;
 
@@ -59,6 +59,10 @@ const BOUNCE_LIGHT: f32 = 1.0;
 /// A crown's radius, its foot over the ground, its height over that.
 @group(constants::MATERIAL_BIND_GROUP) @binding(115) var<uniform> form_sizes: array<vec4<f32>, 16>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(116) var canopy_shades: texture_2d_array<f32>;
+/// The light from voxels (`voxel_light`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(117) var voxel_ground: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(118) var voxel_sunlit: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(119) var voxel_sky: texture_3d<f32>;
 /// A texel of them, in crown radii.
 const FORM_TEXEL: f32 = 1.5708 / 128.0;
 /// The tiles' sides in metres (`LEAVES` in `grow_trees.py`), and their texels.
@@ -511,8 +515,23 @@ fn fragment(
     let bounce = bounce_sample.rgb * BOUNCE_LIGHT;
     let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0));
     let leaf_open = pbr_input.diffuse_occlusion.r;
+    // (a leaf knows how open its own crown leaves it: what is around that is looked up a way out of it. What
+    // stands on the ground, a little over it)
+    var facing = pbr_input.N;
+    var out_of_it = vec3<f32>(0.0, 0.8, 0.0);
+@if(MESHLET_MESH_MATERIAL_PASS) {
+    if tree_flags.w > 0.5 {
+        facing = f.bent;
+        out_of_it = f.bent * 2.2 + vec3<f32>(0.0, 1.2, 0.0);
+    } else if tree_flags.x > 0.5 {
+        facing = normalize(pbr_input.N + vec3<f32>(0.0, 1.2, 0.0));
+        out_of_it = vec3<f32>(0.0, 1.5, 0.0);
+    }
+}
+    let voxels = voxel_light(on_map + out_of_it, facing, voxel_ground, voxel_sunlit, voxel_sky, relief_sampler);
     // (as the terrain: the sun's shadow on the sun's light, the share of the sky on the sky's)
-    pbr_input.diffuse_occlusion *= select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
+    let own_open = pbr_input.diffuse_occlusion;
+    pbr_input.diffuse_occlusion *= mix(select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside), vec3<f32>(voxels.sky), voxels.weight);
     pbr_input.specular_occlusion *= select(sky_seen, 1.0, outside);
     pbr_input.directional_shadow_factor *= select(sun_seen, 1.0, outside) * crown_sun;
     let canopy = canopy_shade(on_map, length(vertex_output.world_position.xyz - view.world_position.xyz), canopy_shades, relief_sampler);
@@ -539,18 +558,20 @@ fn fragment(
     if tree_flags.w > 0.5 {
         let tint = select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
         let sun = select(sun_seen, 1.0, outside) * f.sun;
-        out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), f.normal, f.bent, f.albedo, f.sky, sun, tint, canopy), 1.0);
+        out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), f.normal, f.bent, f.albedo, f.sky, sun, tint, canopy, voxels), 1.0);
     } else if tree_flags.x > 0.5 {
         // Palms and other leaves that are not the grown trees': the same light
         let tint = select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside);
         let sun = select(sun_seen, 1.0, outside) * crown_sun;
         let up = normalize(pbr_input.N + vec3<f32>(0.0, 1.2, 0.0));
-        out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), pbr_input.N, up, pbr_input.material.base_color.rgb, leaf_open * 0.8, sun, tint, canopy), 1.0);
+        out.color = vec4<f32>(leaf_light(frag_coord, vertex_output.world_position, normalize(vertex_output.world_normal), pbr_input.N, up, pbr_input.material.base_color.rgb, leaf_open * 0.8, sun, tint, canopy, voxels), 1.0);
     } else {
         out.color = apply_pbr_lighting(pbr_input);
+        out.color += vec4<f32>(sent_by_the_sunlit(vertex_output.world_position.xyz, pbr_input.material.base_color.rgb, own_open, voxels), 0.0);
     }
 } @else {
     out.color = apply_pbr_lighting(pbr_input);
+    out.color += vec4<f32>(sent_by_the_sunlit(vertex_output.world_position.xyz, pbr_input.material.base_color.rgb, own_open, voxels), 0.0);
 }
     out.color = vec4<f32>(select(min(out.color.rgb, vec3<f32>(4000.0)), vec3<f32>(0.0), out.color.rgb != out.color.rgb), out.color.a);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

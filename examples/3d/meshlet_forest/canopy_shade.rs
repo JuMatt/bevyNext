@@ -174,6 +174,7 @@ fn stream(
     origin: Res<MapOrigin>,
     mut steady: Local<Option<(Vec3, f32)>>,
     time: Res<Time<Real>>,
+    mut changed: ResMut<crate::voxel_light::Changed>,
 ) {
     let (Some(forest), Some(camera), Some((sun, light))) = (forest, cameras.iter().next(), lights.iter().next()) else {
         return;
@@ -220,6 +221,10 @@ fn stream(
         if wanted(tile.key) {
             let (x, z) = slot(tile.key);
             shade.shown.insert((tile.key.0, x, z), (tile.key, tile.sun));
+            if tile.key.0 >= 2 {
+                let low = Vec2::new(tile.key.1 as f32, tile.key.2 as f32) * size(tile.key.0);
+                changed.0.push(Rect::from_corners(low, low + size(tile.key.0)));
+            }
             shade.uploads.push((tile.key.0, x, z, tile.texels));
         }
     }

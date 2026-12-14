@@ -266,6 +266,7 @@ fn stream(
     origin: Res<MapOrigin>,
     mut steady: Local<Option<(Vec3, f32)>>,
     time: Res<Time<Real>>,
+    mut changed: ResMut<crate::voxel_light::Changed>,
 ) {
     let (Some(island), Some(camera), Some((sun, light))) = (island, cameras.iter().next(), lights.iter().next()) else {
         return;
@@ -321,6 +322,8 @@ fn stream(
             Done::Lit { key, sun, texels } if wanted(key, eye, REACH) => {
                 let (x, z) = slot(key);
                 relief.shown.insert((key.0, x, z), (key, sun));
+                let low = Vec2::new(key.1 as f32, key.2 as f32) * TILE as f32 * SPACING[key.0];
+                changed.0.push(Rect::from_corners(low, low + TILE as f32 * SPACING[key.0]));
                 relief.uploads.push((key.0, x, z, texels));
             }
             Done::Lit { .. } => {}
