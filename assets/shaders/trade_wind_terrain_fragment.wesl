@@ -1395,7 +1395,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let voxels = voxel_light(in.world_position.xyz + vec3<f32>(globals.origin.x, 0.8 + 14.0 * present, globals.origin.y), pbr_input.N, voxel_ground, voxel_sunlit, voxel_sky, relief_sampler);
     let own_open = pbr_input.diffuse_occlusion;
     pbr_input.diffuse_occlusion *= mix(vec3<f32>(sky_seen) + bounce, vec3<f32>(voxels.sky), voxels.weight);
-    pbr_input.specular_occlusion *= sky_seen;
+    pbr_input.specular_occlusion *= sky_seen * mix(1.0, saturate(voxels.sky * 1.25), voxels.weight);
 
     var out: FragmentOutput;
 @if(PREPASS_PIPELINE) {

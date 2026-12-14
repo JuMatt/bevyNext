@@ -344,6 +344,10 @@ pub struct MeshletLodSettings {
     /// shade anything in their box, by how high the light stands: under a low sun each cascade is a
     /// column kilometres long towards it, and every tree in it was drawn.
     pub shadow_caster_height: f32,
+    /// Within how many world units of a camera the crowns over it are drawn without the closed surface behind their
+    /// leaves ([`MeshletFoliage::core`]); 0 for nowhere. It keeps one from seeing through a crown from outside. From
+    /// under a tree it is a dark lump among the branches.
+    pub open_crowns: f32,
 }
 
 impl Default for MeshletLodSettings {
@@ -354,6 +358,7 @@ impl Default for MeshletLodSettings {
             shadow_camera_pixel_error: 0.0,
             shadow_camera_cascades: usize::MAX,
             shadow_caster_height: 0.0,
+            open_crowns: 0.0,
         }
     }
 }

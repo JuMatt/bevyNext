@@ -113,6 +113,28 @@ struct Piece {
     size: Vec3,
 }
 
+/// A boulder or a log as something to bump into: an upright dome, about.
+#[derive(Clone, Copy)]
+pub struct Solid {
+    /// The middle of its foot (map coordinates).
+    pub at: Vec3,
+    pub radius: f32,
+    pub height: f32,
+}
+
+impl Kit {
+    /// What lies within `reach` metres of a point of the map, and is more than a stone.
+    pub fn solids_about(&self, p: Vec2, reach: f32) -> impl Iterator<Item = &Solid> {
+        let cell = TIERS[0].cell;
+        let (a, b) = (((p - reach - 4.0) / cell).floor().as_ivec2(), ((p + reach + 4.0) / cell).floor().as_ivec2());
+        (a.y..=b.y)
+            .flat_map(move |z| (a.x..=b.x).map(move |x| (x, z)))
+            .filter_map(|key| self.solid.get(&key))
+            .flatten()
+            .filter(move |solid| solid.at.xz().distance(p) < reach + solid.radius)
+    }
+}
+
 /// What the planting threads know of a piece.
 #[derive(Clone, Copy)]
 struct PieceInfo {
@@ -130,6 +152,8 @@ pub struct Kit {
     baked: Vec<Handle<TreeMaterial>>,
     cells: [HashMap<(i32, i32), Vec<Entity>>; 3],
     pending: [HashMap<(i32, i32), Task<Vec<Vec<Transform>>>>; 3],
+    /// The boulders and logs of the first tier's cells, for who walks among them.
+    solid: HashMap<(i32, i32), Vec<Solid>>,
     /// The story's own rocks ([`PLACED`]), and each set's material wet.
     placed: Vec<Entity>,
     wet: Vec<Option<Handle<TreeMaterial>>>,
@@ -313,7 +337,7 @@ pub fn finish_kit(
         .collect();
     info!("Props: {} pieces in {} sets ready.", pieces.len(), sets.len());
     let info = Arc::new(pieces.iter().map(|p| PieceInfo { class: p.class, size: p.size }).collect());
-    commands.insert_resource(Kit { pieces, info, sets, baked: Vec::new(), cells: default(), pending: default(), placed: Vec::new(), wet: Vec::new() });
+    commands.insert_resource(Kit { pieces, info, sets, baked: Vec::new(), cells: default(), pending: default(), solid: default(), placed: Vec::new(), wet: Vec::new() });
     commands.remove_resource::<KitLoading>();
 }
 
@@ -765,6 +789,9 @@ pub fn stream_props(
             false
         });
         kit.pending[tier].retain(|key, _| distance(*key) <= t.reach);
+        if tier == 0 {
+            kit.solid.retain(|key, _| distance(*key) <= t.reach + t.cell);
+        }
         let mut finished = Vec::new();
         for (&key, task) in kit.pending[tier].iter_mut() {
             if let Some(planted) = block_on(future::poll_once(task)) {
@@ -773,6 +800,14 @@ pub fn stream_props(
         }
         for (key, planted) in finished {
             kit.pending[tier].remove(&key);
+            if tier == 0 {
+                let of = |(piece, at): (usize, &Transform)| {
+                    let size = kit.pieces[piece].size * at.scale;
+                    (size.y > 0.3).then(|| Solid { at: at.translation, radius: (size.x + size.z) * 0.22, height: size.y * 0.92 })
+                };
+                let solid = planted.iter().enumerate().flat_map(|(piece, all)| all.iter().map(move |at| (piece, at))).filter_map(of).collect();
+                kit.solid.insert(key, solid);
+            }
             let mut entities = Vec::new();
             for (piece, transforms) in planted.into_iter().enumerate() {
                 if transforms.is_empty() {

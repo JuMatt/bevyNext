@@ -115,6 +115,13 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
             share = left * f32(1u << halvings);
         }
     }
+    // (`MeshletLodSettings::open_crowns`: over a walker's head no crown has its closed surface, its leaves and
+    // branches stand against the sky. It comes in with distance, and for crowns that are not over him)
+    if crown_surface && lod_camera.w < 0.0 && !orthographic_view {
+        let at = (affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local) * vec4<f32>(aabb.center, 1.0)).xyz;
+        let near = 1.0 - smoothstep(-0.45 * lod_camera.w, -lod_camera.w, distance(at, view.world_position));
+        share *= 1.0 - near * smoothstep(-1.0, 2.0, at.y - view.world_position.y + 1.0);
+    }
     // (an orthographic view without a camera to judge by is a shadow map that is kept: what is in
     // it may not hang on where the camera is)
     let eye = select(view.world_position, lod_camera.xyz, lod_camera.w > 0.0);

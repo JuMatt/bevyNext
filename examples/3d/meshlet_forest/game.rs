@@ -41,6 +41,7 @@ mod wave;
 mod dolphins;
 /// On foot: the island through a walker's eyes.
 mod walk;
+pub use walk::Eyes;
 #[path = "perched.rs"]
 mod perched;
 #[path = "journey_life.rs"]
@@ -652,7 +653,8 @@ impl Plugin for GamePlugin {
             .init_resource::<CameraCue>()
             .init_resource::<chase::Chase>()
             .init_resource::<walk::Walker>()
-            .add_systems(Update, walk::hold_the_mouse)
+            .init_resource::<walk::Eyes>()
+            .add_systems(Update, (walk::hold_the_mouse, walk::adapt))
             .add_plugins(journey::JourneyPlugin)
             .add_systems(Update, (light_switches::switch, light_switches::apply).chain())
             .add_systems(
@@ -1379,12 +1381,13 @@ fn build_course(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     island: Option<Res<tahiti::Island>>,
+    forest: Option<Res<tahiti::Forest>>,
     course: Option<Res<Course>>,
     mut flight: ResMut<Flight>,
     mut cameras: Query<&mut Transform, With<Camera3d>>,
     origin: Res<MapOrigin>,
 ) {
-    let (Some(island), None) = (island, course) else {
+    let (Some(island), Some(forest), None) = (island, forest, course) else {
         return;
     };
     let dem = &island.dem;
@@ -1401,7 +1404,7 @@ fn build_course(
     let (mut spots, map, map_rect) = spots_and_map(dem, tracks[0].start, &mut images);
     // (a walk begins on the beach nearest to Papeete, towards Moorea)
     let (papeete, moorea) = (dem.world_at(-17.5370, -149.5760), dem.world_at(-17.535, -149.83));
-    let mut shores: Vec<(String, Transform)> = walk::on_the_beach(dem, papeete, moorea).map(|at| ("Papeete, the beach".to_string(), at)).into_iter().collect();
+    let mut shores: Vec<(String, Transform)> = walk::on_the_beach(dem, &forest.kinds, papeete, moorea).map(|at| ("Papeete, the beach".to_string(), at)).into_iter().collect();
     // Found on the map, kept where they are drawn (see `Land`)
     let o = origin.vec3();
     for track in &mut tracks {

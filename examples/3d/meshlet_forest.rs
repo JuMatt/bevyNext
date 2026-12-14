@@ -222,6 +222,7 @@ const fn lod(camera: f32, shadow_texels: f32, shadow_camera: f32) -> MeshletLodS
         shadow_camera_pixel_error: shadow_camera,
         shadow_camera_cascades: usize::MAX,
         shadow_caster_height: 0.0,
+        open_crowns: 0.0,
     }
 }
 
@@ -1909,8 +1910,12 @@ fn day_grade(
     mut base: Local<Option<(bevy::render::view::ColorGrading, f32)>>,
     mut glow: Local<Option<f32>>,
     mut day: Local<Option<f32>>,
+    eyes: Option<Res<game::Eyes>>,
     #[cfg(target_os = "macos")] mut print: Option<ResMut<metalfx::Print>>,
 ) {
+    // (a walker's, in the shade of the wood: stops, and how far they are from the open air's)
+    let opened = eyes.map_or(0.0, |eyes| eyes.0);
+    let in_the_wood = (opened / 3.0).min(1.0);
     let (Some((sun, light)), Ok((mut grading, exposure, bloom, eye))) = (lights.iter().next(), cameras.single_mut()) else {
         return;
     };
@@ -1926,12 +1931,12 @@ fn day_grade(
     let mix = |from: f32, to: f32| from + (to - from) * *now;
     #[cfg(target_os = "macos")]
     if let Some(print) = &mut print {
-        print.0 = *now * env_or("DAY_PRINT", 1.0);
+        print.0 = *now * env_or("DAY_PRINT", 1.0) * (1.0 - 0.75 * in_the_wood);
     }
-    let contrast = mix(1.0, env_or("DAY_CONTRAST", 1.28));
+    let contrast = mix(1.0, env_or("DAY_CONTRAST", 1.28) - 0.2 * in_the_wood);
     let mut new = base.clone();
     let open = (env_or("LOW_SUN_EXPOSURE", 1.3_f32) - (base_ev - exposure.ev100).max(0.0)).max(0.0);
-    new.global.exposure = mix(base.global.exposure + open, env_or("DAY_EXPOSURE", 0.25));
+    new.global.exposure = mix(base.global.exposure + open, env_or("DAY_EXPOSURE", 0.25)) + opened;
     new.global.post_saturation = mix(base.global.post_saturation, env_or("DAY_SATURATION", 1.08));
     new.midtones.contrast = mix(base.midtones.contrast, 1.0);
     for section in [&mut new.shadows, &mut new.midtones, &mut new.highlights] {

@@ -532,7 +532,8 @@ fn fragment(
     // (as the terrain: the sun's shadow on the sun's light, the share of the sky on the sky's)
     let own_open = pbr_input.diffuse_occlusion;
     pbr_input.diffuse_occlusion *= mix(select(vec3<f32>(sky_seen) + bounce, vec3<f32>(1.0), outside), vec3<f32>(voxels.sky), voxels.weight);
-    pbr_input.specular_occlusion *= select(sky_seen, 1.0, outside);
+    // (what sees no sky mirrors none: in a wood the trunks stood there pale with it)
+    pbr_input.specular_occlusion *= select(sky_seen, 1.0, outside) * mix(1.0, saturate(voxels.sky * 1.25), voxels.weight);
     pbr_input.directional_shadow_factor *= select(sun_seen, 1.0, outside) * crown_sun;
     let canopy = canopy_shade(on_map, length(vertex_output.world_position.xyz - view.world_position.xyz), canopy_shades, relief_sampler);
     pbr_input.directional_shadow_far = canopy;

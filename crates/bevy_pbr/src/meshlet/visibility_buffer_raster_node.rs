@@ -200,11 +200,13 @@ pub fn meshlet_visibility_buffer_raster(
         clear_visibility_buffer_pipeline,
         meshlet_view_resources.view_size,
     );
+    // (a camera judges by itself: in the place of one to judge by, below zero, is how far the crowns over it are open)
+    let own_camera = [0.0, 0.0, 0.0, -meshlet_view_resources.open_crowns];
     first_cull(
         &mut pass,
         meshlet_view_bind_groups,
         meshlet_view_resources,
-        [0.0; 4],
+        own_camera,
         view_offset,
         previous_view_offset,
         first_instance_cull_pipeline,
@@ -253,7 +255,7 @@ pub fn meshlet_visibility_buffer_raster(
         &mut pass,
         meshlet_view_bind_groups,
         meshlet_view_resources,
-        [0.0; 4],
+        own_camera,
         view_offset,
         previous_view_offset,
         second_instance_cull_pipeline,

@@ -57,7 +57,7 @@ pub fn crown(seed: u32) -> Vec4 {
 }
 
 /// Where the trunk's middle is at `t` of its way up.
-fn spine(seed: u32, t: f32) -> Vec3 {
+pub fn spine(seed: u32, t: f32) -> Vec3 {
     let (height, lean) = (height(seed), lean(seed));
     // (it leans and curves back up towards the light; always towards +x: the planting turns that out
     // to sea along the shore, where coconut palms lean over the water for its light)

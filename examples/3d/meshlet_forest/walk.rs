@@ -22,6 +22,14 @@ const RUN: f32 = 7.5;
 /// Rise over run that can be climbed. Steeper than that one goes along it, not up.
 const CLIMB: f32 = 1.7;
 
+/// How far the walker's eyes have opened for the shade he stands in, in stops (`day_grade`): none out in the open and
+/// none in the air, where the picture is exposed for the day.
+#[derive(Resource, Default)]
+pub struct Eyes(pub f32);
+
+/// Stops the eyes open by under a closed wood.
+const OPENED: f32 = 3.2;
+
 #[derive(Resource, Default)]
 pub(super) struct Walker {
     /// Where the feet are (render coordinates), how fast they go over the ground and up or down.
@@ -59,21 +67,81 @@ impl Walker {
     }
 }
 
-/// Where a walk begins: on the beach nearest to a point of the map, on dry sand clear of trees, looking along the
-/// shore with the water on one side and the trees on the other, towards `to` rather than away from it. (Map coordinates)
-pub(super) fn on_the_beach(dem: &tahiti::Dem, near: Vec2, to: Vec2) -> Option<Transform> {
+/// What stands in a walker's way of a plant: the middle of its trunk `up` metres over its foot, where it stands, and how
+/// thick it is there. (What is thinner than a wrist does not, nor do shrubs and ferns)
+fn trunk(kinds: &[tahiti::TreeKind], kind: usize, at: &Transform, up: f32) -> Option<(Vec3, f32)> {
+    let thick = match kinds[kind].grown.map(|grown| grown.sort) {
+        _ if kinds[kind].palm => 0.17,
+        Some(tahiti::Sort::Mape) => 0.5,
+        Some(tahiti::Sort::Albizia) => 0.5,
+        Some(tahiti::Sort::Purau) => 0.26,
+        Some(tahiti::Sort::Small) => 0.15,
+        _ => return None,
+    };
+    // (palms lean, some so far that their trunk is a metre off its foot at the height of a man's chest)
+    let middle = if kinds[kind].palm {
+        let seed = kinds[..kind].iter().filter(|k| k.palm).count() as u32;
+        crate::palms::spine(seed, (up / crate::palms::height(seed)).min(1.0))
+    } else {
+        Vec3::Y * up
+    };
+    Some((at.transform_point(middle), thick * at.scale.x))
+}
+
+/// Where a walk begins: on the beach nearest to a point of the map, on dry sand, looking along the shore with the water
+/// on one side and the palms on the other, towards `to` rather than away from it; and with nothing right in front
+/// of his eyes. (Map coordinates)
+pub(super) fn on_the_beach(dem: &tahiti::Dem, kinds: &[tahiti::TreeKind], near: Vec2, to: Vec2) -> Option<Transform> {
     let land = Land { dem, o: Vec2::ZERO };
     let dry = |p: Vec2| landable(land, p.x, p.y) && dem.ground(p.x, p.y) > 0.8 && dem.sand(p.x, p.y) > 0.8;
-    let at = (1..600).find_map(|k| {
+    let first = (1..600).find_map(|k| {
         let ring = k as f32 * 8.0;
         let n = 12 + k;
         (0..n).map(|i| near + Vec2::from_angle(i as f32 / n as f32 * TAU) * ring).find(|p| dry(*p))
     })?;
+    // What stands round there
+    const ABOUT: f32 = 130.0;
+    let (from, till) = (((first - ABOUT - 60.0) / tahiti::BLOCK).floor().as_ivec2(), ((first + ABOUT + 60.0) / tahiti::BLOCK).floor().as_ivec2());
+    let mut trunks: Vec<(Vec2, Vec2, bool)> = Vec::new();
+    let mut thickets: Vec<(Vec2, f32)> = Vec::new();
+    for z in from.y..=till.y {
+        for x in from.x..=till.x {
+            for (kind, plants) in crate::planting::plant_block(dem, kinds, (x, z), true).into_iter().flatten() {
+                for at in plants.instances.iter() {
+                    match (trunk(kinds, kind, at, 1.0), trunk(kinds, kind, at, 4.0)) {
+                        (Some((low, _)), Some((high, _))) => trunks.push((low.xz(), high.xz(), kinds[kind].palm)),
+                        _ => thickets.push((at.translation.xz(), kinds[kind].grown.map_or(2.0, |g| g.radius) * at.scale.x)),
+                    }
+                }
+            }
+        }
+    }
     let d = |q: Vec2| dem.inland_distance(q.x, q.y) - dem.coast_distance(q.x, q.y);
-    let inland = Vec2::new(d(at + Vec2::X * 15.0) - d(at - Vec2::X * 15.0), d(at + Vec2::Y * 15.0) - d(at - Vec2::Y * 15.0)).normalize_or(Vec2::X);
-    let along = Vec2::new(-inland.y, inland.x);
-    let along = if along.dot(to - at) < 0.0 { -along } else { along };
-    let look = (along + inland * 0.15).normalize();
+    let mut best: Option<(f32, Vec2, Vec2)> = None;
+    for k in 0..4000 {
+        let at = first + Vec2::from_angle(k as f32 * 2.399_963) * (k as f32 / 4000.0).sqrt() * ABOUT;
+        if !dry(at) || trunks.iter().any(|t| t.0.distance(at) < 4.0 || t.1.distance(at) < 4.0) || thickets.iter().any(|t| t.0.distance(at) < t.1 + 2.0) {
+            continue;
+        }
+        let inland = Vec2::new(d(at + Vec2::X * 15.0) - d(at - Vec2::X * 15.0), d(at + Vec2::Y * 15.0) - d(at - Vec2::Y * 15.0)).normalize_or(Vec2::X);
+        let along = Vec2::new(-inland.y, inland.x);
+        let along = if along.dot(to - at) < 0.0 { -along } else { along };
+        for turn in [-0.25, -0.1, 0.05, 0.2] {
+            let look = (along + inland * turn).normalize();
+            let seen = |p: Vec2| (p - at).normalize_or_zero().dot(look) > 0.76;
+            if trunks.iter().any(|t| (seen(t.0) || seen(t.1)) && t.0.distance(at).min(t.1.distance(at)) < 9.0) {
+                continue;
+            }
+            // (palms to walk towards, and not too far from where one looked first)
+            let palms = trunks.iter().filter(|t| t.2 && seen(t.0) && t.0.distance(at) < 60.0).count().min(9) as f32;
+            let score = palms - at.distance(first) / 60.0;
+            if best.is_none_or(|b| score > b.0) {
+                best = Some((score, at, look));
+            }
+        }
+    }
+    let (_, at, look) = best.unwrap_or((0.0, first, (to - first).normalize_or(Vec2::X)));
+    info!("On foot: from the beach at {at:.0} (map).");
     Some(Transform::from_xyz(at.x, dem.ground(at.x, at.y), at.y).looking_to(Vec3::new(look.x, 0.0, look.y), Vec3::Y))
 }
 
@@ -128,7 +196,7 @@ pub(super) fn walk(
     island: Option<Res<tahiti::Island>>,
     forest: Option<Res<tahiti::Forest>>,
     origin: Res<MapOrigin>,
-    (swell, water): (Res<journey_air::Swell>, Res<afloat::SeaLevel>),
+    (swell, water, kit): (Res<journey_air::Swell>, Res<afloat::SeaLevel>, Option<Res<crate::props::Kit>>),
     mut walker: ResMut<Walker>,
     mut air: ResMut<Air>,
     sounds: Res<Sounds>,
@@ -195,33 +263,50 @@ pub(super) fn walk(
     }
     let mut to = here + w.pace * dt;
 
-    // Trunks stand in his way. (What is thinner than a wrist does not, nor do shrubs and ferns)
-    if let Some(trees) = forest.as_ref().and_then(|f| f.standing(to + origin.offset - 3.0, to + origin.offset + 3.0, false, to + origin.offset)) {
-        let on_map = to + origin.offset;
+    // Trunks stand in his way, where they are between his knees and his chest
+    if let Some(forest) = &forest
+        && let Some(trees) = forest.standing(to + origin.offset - 4.0, to + origin.offset + 4.0, false, to + origin.offset)
+    {
         for (kind, stands) in &trees {
-            let Some(kind) = forest.as_ref().and_then(|f| f.kinds.get(*kind)) else { continue };
-            let thick = match kind.grown.map(|grown| grown.sort) {
-                _ if kind.palm => 0.17,
-                Some(tahiti::Sort::Mape) => 0.5,
-                Some(tahiti::Sort::Albizia) => 0.5,
-                Some(tahiti::Sort::Purau) => 0.26,
-                Some(tahiti::Sort::Small) => 0.15,
-                _ => continue,
-            };
             for tree in stands.iter() {
-                let off = on_map - tree.translation.xz();
-                let clear = thick * tree.scale.x + 0.3;
-                if off.length_squared() < clear * clear && (tree.translation.y - w.feet.y).abs() < 8.0 {
+                // (a foot far off, or a crown's width: no need to look closer)
+                if (tree.translation.xz() - to - origin.offset).abs().max_element() > 5.0 {
+                    continue;
+                }
+                let up = (w.feet.y + 1.0 - tree.translation.y).clamp(0.0, 6.0);
+                let Some((middle, thick)) = trunk(&forest.kinds, *kind, tree, up) else { continue };
+                let off = to + origin.offset - middle.xz();
+                let clear = thick + 0.3;
+                if off.length_squared() < clear * clear && (middle.y - w.feet.y).abs() < 2.5 {
                     let out = off.normalize_or(-facing);
-                    to = tree.translation.xz() + out * clear - origin.offset;
+                    to = middle.xz() + out * clear - origin.offset;
                     w.pace -= out * w.pace.dot(out).min(0.0);
                 }
             }
         }
     }
 
+    // Boulders and logs: what is no higher than a step is stepped on, as is the top of one he has jumped onto
+    let mut floor = ground(to);
+    let about = to + origin.offset;
+    for solid in kit.iter().flat_map(|kit| kit.solids_about(about, 0.3)) {
+        let off = to + origin.offset - solid.at.xz();
+        let in_it = off.length() / (solid.radius + 0.25);
+        if in_it >= 1.0 {
+            continue;
+        }
+        let top = solid.at.y + solid.height * (1.0 - in_it * in_it).sqrt().min(0.97);
+        if top < w.feet.y + 0.6 {
+            floor = floor.max(top);
+        } else {
+            let out = off.normalize_or(-facing);
+            to = solid.at.xz() + out * (solid.radius + 0.25) - origin.offset;
+            w.pace -= out * w.pace.dot(out).min(0.0);
+            floor = floor.max(ground(to));
+        }
+    }
+
     // Up and down
-    let floor = ground(to);
     let jump = controls.pad[interface::Pad::A as usize] > 0.5 || keys.pressed(KeyCode::Space);
     let mut y = w.feet.y;
     if swims {
@@ -274,6 +359,82 @@ pub(super) fn walk(
     air.at_sea = g < -1.0;
     air.above = 1.0;
     sounds.wind_speed.set(3.0 + 0.6 * pace);
+}
+
+/// His eyes open in the wood and close again as he comes out of it. By how much of the sky the crowns over him leave
+/// open, not by what is in the picture: they do not change as he looks about.
+pub(super) fn adapt(
+    time: Res<Time>,
+    flight: Res<Flight>,
+    forest: Option<Res<tahiti::Forest>>,
+    origin: Res<MapOrigin>,
+    cameras: Query<&Transform, With<Camera3d>>,
+    mut eyes: ResMut<Eyes>,
+    mut lod: ResMut<bevy::pbr::experimental::meshlet::MeshletLodSettings>,
+    mut open: Local<f32>,
+    mut next: Local<f32>,
+) {
+    let on_foot = flight.on_foot && flight.active.is_some();
+    // The crowns over him open: their leaves and branches against the sky, no dark lump behind them. (Over a second
+    // or two, as he comes down from a flight)
+    let crowns = (lod.open_crowns + if on_foot { 40.0 } else { -60.0 } * time.delta_secs().min(0.1)).clamp(0.0, 55.0);
+    if crowns != lod.open_crowns {
+        lod.open_crowns = crowns;
+    }
+    *next -= time.delta_secs();
+    if !on_foot {
+        *open = 1.0;
+    } else if *next <= 0.0
+        && let (Some(forest), Ok(eye)) = (&forest, cameras.single())
+    {
+        // (four times a second)
+        *next = 0.25;
+        let eye = origin.map(eye.translation);
+        const ABOUT: f32 = 26.0;
+        if let Some(trees) = forest.standing(eye.xz() - ABOUT, eye.xz() + ABOUT, false, eye.xz()) {
+            // The crowns over him as shapes: the middle, and how far they reach out and up
+            let mut crowns: Vec<(Vec3, Vec3, f32)> = Vec::new();
+            for (kind, stands) in &trees {
+                let kind = &forest.kinds[*kind];
+                if kind.grown.is_some_and(|g| matches!(g.sort, tahiti::Sort::Scrub | tahiti::Sort::Fern)) {
+                    continue;
+                }
+                for tree in stands.iter() {
+                    let (out, up) = (kind.crown.w * tree.scale.x, kind.crown.w * tree.scale.x * if kind.palm { 0.35 } else { 0.6 });
+                    let middle = tree.transform_point(kind.crown.truncate());
+                    if middle.xz().distance(eye.xz()) < ABOUT + out {
+                        crowns.push((middle, Vec3::new(out, up, out), if kind.palm { 0.5 } else { 0.1 }));
+                    }
+                }
+            }
+            // How much gets through them, twenty ways up
+            const WAYS: usize = 20;
+            *open = (0..WAYS)
+                .map(|k| {
+                    let up = 0.35 + 0.65 * (k as f32 + 0.5) / WAYS as f32;
+                    let round = k as f32 * 2.399_963;
+                    let way = Vec3::new(round.cos() * (1.0 - up * up).sqrt(), up, round.sin() * (1.0 - up * up).sqrt());
+                    crowns
+                        .iter()
+                        .filter(|(middle, size, _)| {
+                            let (from, along) = ((eye - *middle) / *size, way / *size);
+                            let (a, b, c) = (along.length_squared(), from.dot(along), from.length_squared() - 1.0);
+                            let root = b * b - a * c;
+                            root > 0.0 && root.sqrt() - b > 0.0
+                        })
+                        .fold(1.0, |left, crown| left * crown.2)
+                })
+                .sum::<f32>()
+                / WAYS as f32;
+        }
+    }
+    let wanted = if on_foot { OPENED * (1.0 - smoothstep(0.02, 0.55, *open)) } else { 0.0 };
+    // (quicker to close than to open, as eyes are)
+    let rate = if wanted > eyes.0 { 0.9 } else { 2.2 };
+    let next = eyes.0 + (wanted - eyes.0) * (1.0 - (-rate * time.delta_secs().min(0.1)).exp());
+    if (next - eyes.0).abs() > 1e-4 {
+        eyes.0 = next;
+    }
 }
 
 /// The mouse looks about while he walks: the pointer is held, and let go in the menus, in the photo mode and when

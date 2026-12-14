@@ -578,6 +578,8 @@ pub struct MeshletViewResources {
     /// Shadow views only: the error, in pixels of the camera the shadow is drawn for, below
     /// which casters are not refined further. Zero when unused.
     pub lod_camera_pixel_error: f32,
+    /// [`MeshletLodSettings::open_crowns`], for a camera.
+    pub open_crowns: f32,
     not_shadow_view: bool,
 }
 
@@ -1023,6 +1025,7 @@ pub fn prepare_meshlet_per_frame_resources(
                 }
                 _ => lod_settings.shadow_camera_pixel_error.max(0.0),
             },
+            open_crowns: if not_shadow_view { lod_settings.open_crowns.max(0.0) } else { 0.0 },
             not_shadow_view,
         });
     }

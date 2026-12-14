@@ -165,6 +165,13 @@ fn voxel_light(p: vec3<f32>, n: vec3<f32>, ground: texture_2d_array<f32>, sunlit
     let gets = max(light.a + 2.0 * dot(seen.xyz, n), 0.0);
     out.sky = min(gets / (0.5 + 0.5 * max(n.y, -0.6)), 1.15) + seen.w;
     out.sunlit = max(light.rgb, vec3<f32>(0.0));
+    // Under a closed wood what is left has come down through the crowns, from leaf to leaf: two or three hundredths of the
+    // day over them, greener, from above. The rays know nothing of it, a crown lets none of them through, and the
+    // floor of the forest had a tenth of that: black to who stands on it. (For who is there: from the air those are the
+    // dark gaps between the crowns, as dark as on a photograph)
+    let under = (1.0 - smoothstep(0.02, 0.3, light.a)) * (1.0 - smoothstep(70.0, 260.0, far)) * (0.62 + 0.38 * n.y);
+    out.sky += 0.016 * under;
+    out.sunlit += vec3<f32>(0.021, 0.034, 0.010) * under;
     return out;
 }
 
