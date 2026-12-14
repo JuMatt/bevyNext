@@ -63,7 +63,7 @@ Where the game stands (2026-11-28, commit `6cdb659d2`): playable free flight (ma
 five starting spots, takeoff card) and time attack (three tracks, best times), menu with
 display and audio settings, synthesised music and sounds. Latest camera changes: the chase
 camera ignores barrel rolls (horizon stays level) and the right stick turns it freely round
-the bird with no return. In progress (2026-12-02, not committed): landing on beaches and
+the bird with no return (since 14 December at any speed: `chase.rs`). In progress (2026-12-02, not committed): landing on beaches and
 taking off, with the ground model (folded wings, legs); it needs a play test. In progress
 (2026-12-05, not committed): the map of four islands with its moving origin, the reef and
 mountain passes (see "The `tahiti` layout": "Four islands", "The moving origin", "Reef" and
@@ -635,7 +635,7 @@ is near trees at full detail (the hardware raster path): proxies nearer than 100
   a moving one took the ground's velocity and TAA/motion blur smeared it see-through.
 - Controls: the stick banks (to 70 degrees, levelling when released) and pitches (no loops),
   L2/R2 barrel roll, Cross/R1 flap, Circle/L1 brake, the right stick turns the camera freely
-  round the bird (it stays where it is left). A loading screen (`LOADING_SECS`, 10)
+  round the bird (it stays where it is left; pressed in, back behind her). A loading screen (`LOADING_SECS`, 10)
   holds the menu until the forest has streamed in. Settings > Display switches to borderless
   fullscreen (`GAME_FULLSCREEN=1` at start): the MetalFX output is stretched to the screen,
   the render resolution is unchanged.

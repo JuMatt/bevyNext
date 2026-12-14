@@ -36,7 +36,7 @@ cd ~/Games/bevyNext/bevy-0.20 && BEVY_ASSET_ROOT=$PWD LAYOUT=tahiti FLY=1 GAME=1
 | Free flight, midday and sunset | Done: grown forest and palms, clouds, lagoons, the light of both hours | The user's own flights ("it look better for sure already") |
 | Trees | Remade on 13 December after the user's "bit blocky in their shape": leaves with their own outlines, crowns of separate leaves out to 170 m, grown from their branches. Since the 14th one level of leaves dissolves into the next and twigs thin out | The user: "shape is ok". What changes as one flies: recorded flights |
 | The light | Virtual shadow maps and light from voxels, on from the start since the 14th; the light before them still there, each with its switch | Stills and recorded flights of both; the user flies with it now |
-| Near camera in free flight | Built: D-pad down or C, a row in the options, remembered | Its view, the C key and its row, in tests. Not the button or its hint |
+| The camera in free flight | Nearer since the 14th ("a bit closer to the bird"): 2.8 m from her at 80 km/h, 3.5 at 130, 3.9 at 180; it was 3.9, 5.6 and 7.2. The right stick takes it all the way round her at any speed, under and over her too; it stays where it is left, and a press on the stick takes it back behind her. D-pad down or C: the chapters' nearer camera, remembered | Its arithmetic, flown on paper at every speed. In the game: the user's own flights |
 | Dolphins | New model and motion. The water answers them: ripples, splashes, foam, breath; seen from above they waver with the surface. Seven pods in free flight | Films |
 | The atoll (Tetiaroa) | Quality pass done: one ring of reef and motus, its lagoon floor, its birds | Stills and recorded flights |
 | Sea to the north | 3 km more, in the world and on the menu's map | Stills |
@@ -901,8 +901,9 @@ set up (sky, props, flock): judge looks from runs that start at the chapter's fi
 
 | File | What it holds |
 |---|---|
-| `game.rs` | Menus, the flight model (`fly`), the chase camera, the bird's rig. `Mode::Journey` switches the flight model to the journey's rules (stamina, lift, sink). |
+| `game.rs` | Menus, the flight model (`fly`), the bird's rig. `Mode::Journey` switches the flight model to the journey's rules (stamina, lift, sink). |
 | `journey.rs` | The journey's state (`Journey`), its clock and sky, the chapters and their beats (`story`), cards and prompts, saving. |
+| `chase.rs` | The camera behind the bird, of free flight and of the journey, and the player's turn round her. |
 | `journey_air.rs` | Rising air: ridge lift from the elevation model, placed thermals, wave lift, the gust front, valley wind. One function, `air_at`. |
 | `journey_life.rs` | Everything alive or afloat: the canoe and its crew, the flock, the bird pile, the frigatebird, flying fish, the whales, rays, drift, the settlement of the epilogue. |
 | `dolphins.rs` | The dolphins: how they swim, breathe, leap and spin, their pods (feeding, at the bows, resting), what they do to the water. Their skin is `trade_wind_dolphin.wesl`. |
@@ -1192,6 +1193,9 @@ Added on 14 December:
   voxels that send rays in a frame; `VOXEL_LOG=1`: how far each level is.
 - `KEYS=V@30,G@40.5,ESC@44`: presses those keys at those seconds, by the names the options have for them (and
   UP, DOWN, LEFT, RIGHT, W, A, S, D).
+- `STICKS=right:1,0@6-9;left:0.5,0@10-12;flap:1@0-20;press:1@14-14.1`: the pad's sticks, its flap button and a
+  press on the right stick, from one second of the flight to another. `CAMERA_LOG=1`: every frame, how far the
+  camera is from the bird, how far round and over her, and where and how large she is in the picture.
 - `STILL_UI=1` (with `STILL_IMAGE=1`): the interface on the still.
 - `EYE=x,+2.4,z,yaw`: so many metres over the ground. `EYE=beach:x,+2.4,z,yaw`: on the beach nearest to there, the
   yaw turned from the way along the shore with the sea on the right.

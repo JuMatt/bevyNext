@@ -34,6 +34,9 @@ mod journey_air;
 #[path = "afloat.rs"]
 mod afloat;
 mod boil;
+/// The camera behind the bird, and the player's turn round her.
+mod chase;
+use chase::chase_camera;
 mod wave;
 mod dolphins;
 #[path = "perched.rs"]
@@ -289,6 +292,9 @@ struct Controls {
     photo: bool,
     /// The camera nearer, or farther again, pressed.
     camera: bool,
+    /// The camera back behind the bird: a press on the stick that turns it, or the mouse's middle button.
+    behind: bool,
+    held_behind: bool,
     held_act: [bool; 4],
     /// Flap as a toggle: the wings are beating.
     flap_on: bool,
@@ -635,6 +641,7 @@ impl Plugin for GamePlugin {
             .init_resource::<Air>()
             .init_resource::<PerchSpots>()
             .init_resource::<CameraCue>()
+            .init_resource::<chase::Chase>()
             .add_plugins(journey::JourneyPlugin)
             .add_systems(Update, (light_switches::switch, light_switches::apply).chain())
             .add_systems(
@@ -651,6 +658,7 @@ impl Plugin for GamePlugin {
             .add_systems(Startup, setup)
             .add_plugins((afloat::AfloatPlugin, perched::PerchedPlugin, boil::BoilPlugin, wave::WavePlugin, dolphins::DolphinsPlugin))
             .add_systems(Last, log_pose.run_if(|| std::env::var("GAME_LOG").is_ok()))
+            .add_systems(Update, chase::log.after(interface::pause).run_if(|| std::env::var_os("CAMERA_LOG").is_some()).run_if(in_state(Screen::Playing)))
             .add_systems(Update, (read_controls, build_course).chain())
             .add_systems(OnEnter(Screen::Loading), spawn_loading)
             .add_systems(OnExit(Screen::Loading), despawn::<LoadingRoot>)
@@ -850,13 +858,15 @@ fn read_controls(
     screen: Res<State<Screen>>,
     photo: Res<interface::PhotoMode>,
     mut c: ResMut<Controls>,
-    mut touched: Local<bool>,
+    (mut touched, mut hands): (Local<bool>, Local<light_switches::Hands>),
     _main_thread: bevy::ecs::system::NonSendMarker,
 ) {
     use interface::Pad;
     let (mut left, mut right) = (Vec2::ZERO, Vec2::ZERO);
     // The pad's buttons, 0 to 1, in the order of `interface::PADS`
     let mut pad = [0.0f32; 13];
+    // (and a press on either stick)
+    let mut pressed_sticks = [false; 2];
     let mut playstation = c.playstation;
     let level = |b: bool| if b { 1.0 } else { 0.0 };
     // (Apple's GameController sees the pad: Bevy's reader is then not asked, or a centred stick
@@ -869,6 +879,7 @@ fn read_controls(
         left = Vec2::new(p.left[0], p.left[1]);
         right = Vec2::new(p.right[0], p.right[1]);
         pad = [level(p.a), level(p.b), level(p.x), level(p.y), level(p.l1), level(p.r1), p.l2, p.r2, level(p.up), level(p.down), level(p.dpad_left), level(p.dpad_right), level(p.menu)];
+        pressed_sticks = [p.l3, p.r3];
         playstation = ["DualSense", "DUALSHOCK", "Wireless Controller", "PlayStation"].iter().any(|n| name.contains(n));
     }
     if !apple_pad
@@ -892,6 +903,13 @@ fn read_controls(
             on(GamepadButton::DPadRight),
             on(GamepadButton::Start),
         ];
+        pressed_sticks = [g.pressed(GamepadButton::LeftThumb), g.pressed(GamepadButton::RightThumb)];
+    }
+    hands.go_on(*screen.get() == Screen::Playing, time.delta_secs());
+    left = hands.hold("left").unwrap_or(left);
+    right = hands.hold("right").unwrap_or(right);
+    if let Some(how) = hands.hold("flap") {
+        pad[Pad::R1 as usize] = how.x;
     }
     let down = |b: Pad| pad[b as usize] > 0.5;
     let key = |k: &[KeyCode]| k.iter().any(|k| keys.pressed(*k));
@@ -900,6 +918,7 @@ fn read_controls(
     let dead = |v: f32| if v.abs() < 0.08 { 0.0 } else { (v - 0.08 * v.signum()) / 0.92 };
     let (left, right) = (Vec2::new(dead(left.x), dead(left.y)), Vec2::new(dead(right.x), dead(right.y)));
     let (mut stick, mut look) = if bindings.swap_sticks { (right, left) } else { (left, right) };
+    let held_behind = pressed_sticks[if bindings.swap_sticks { 0 } else { 1 }] || mouse.pressed(MouseButton::Middle) || hands.hold("press").is_some();
     let kx = axis(&[KeyCode::ArrowLeft, KeyCode::KeyA], &[KeyCode::ArrowRight, KeyCode::KeyD]);
     let ky = axis(&[KeyCode::ArrowDown, KeyCode::KeyS], &[KeyCode::ArrowUp, KeyCode::KeyW]);
     if kx != 0.0 || ky != 0.0 {
@@ -1006,6 +1025,8 @@ fn read_controls(
         held_more,
         photo: pressed_act(0),
         camera: pressed_act(3),
+        behind: held_behind && !c.held_behind,
+        held_behind,
         held_act,
         flap_on,
         mouse_stick,
@@ -1024,6 +1045,7 @@ fn read_controls(
             held: now.held,
             held_more: now.held_more,
             held_act: now.held_act,
+            held_behind: now.held_behind,
             pad: now.pad,
             free_move: now.free_move,
             free_look: now.free_look,
@@ -1454,8 +1476,7 @@ fn spawn_takeoff(
     };
     let start = flight_start(mode, &course);
     if let Ok(mut camera) = cameras.single_mut() {
-        camera.translation = start.translation - start.forward() * 8.0 + Vec3::Y * 2.0;
-        camera.look_at(start.translation, Vec3::Y);
+        *camera = chase::from_the_start(&start);
     }
     let place = match mode {
         Mode::Free => course.spots.get(course.spot).map_or(String::new(), |s| s.0.clone()),
@@ -1687,6 +1708,7 @@ fn start_flight(
     mut materials: ResMut<Assets<StandardMaterial>>,
     origin: Res<MapOrigin>,
     font: Res<UiFont>,
+    mut chase: ResMut<chase::Chase>,
 ) {
     crate::film::flight_begins();
     let island = island.as_ref().map(|i| Land::new(i, &origin));
@@ -1700,6 +1722,7 @@ fn start_flight(
         return;
     };
     flight.active = Some(mode);
+    *chase = default();
     if mode == Mode::Journey {
         commands.insert_resource(journey::Begin);
     }
@@ -1761,8 +1784,7 @@ fn start_flight(
     // (a film of what the land does as it comes nearer has nobody in front of it: `FILM_BIRD=1`)
     *visibility = if crate::film::on() && env_or("FILM_BIRD", 0u8) == 0 { Visibility::Hidden } else { Visibility::Inherited };
     if let Ok(mut camera) = cameras.single_mut() {
-        camera.translation = transform.translation - transform.forward() * 8.0 + Vec3::Y * 2.0;
-        camera.look_at(transform.translation, Vec3::Y);
+        *camera = chase::from_the_start(&transform);
     }
     // The tropicbird's call as it sets off
     commands.spawn((
@@ -2572,8 +2594,6 @@ fn autopilot(
     bird.speed = speed;
 }
 
-/// The camera behind and a little above the bird, lagging slightly, keeping the horizon
-/// mostly level through rolls; wider at speed.
 /// `GAME_LOG=1`: once a second, where the bird and the camera are (render coordinates), the
 /// origin's offset and the screen, to find a frame that goes wrong without a picture of it.
 fn log_pose(
@@ -2620,220 +2640,6 @@ fn log_pose(
 fn near_or_far(controls: Res<Controls>, flight: Res<Flight>, mut settings: ResMut<GameSettings>) {
     if controls.camera && flight.active != Some(Mode::Journey) {
         settings.camera_near = !settings.camera_near;
-    }
-}
-
-fn chase_camera(
-    time: Res<Time>,
-    controls: Res<Controls>,
-    scale: Option<Res<CameraScale>>,
-    flight: Res<Flight>,
-    cue: Res<CameraCue>,
-    mut cued: Local<f32>,
-    mut rolling: Local<f32>,
-    mut orbit: Local<Vec2>,
-    island: Option<Res<tahiti::Island>>,
-    birds: Query<(&Bird, &Transform), Without<Camera3d>>,
-    mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>,
-    origin: Res<MapOrigin>,
-    air: Res<Air>,
-    (swell, water): (Res<journey_air::Swell>, Res<afloat::SeaLevel>),
-    (mut framing, mut settled, mut closing, mut near): (Local<(f32, f32, f32)>, Local<f32>, Local<(f32, f32)>, Local<Option<f32>>),
-    view: interface::ViewOptions,
-) {
-    // (the photo mode has the camera)
-    if view.photo.on {
-        return;
-    }
-    let dem = island.as_ref().map(|i| i.dem.clone());
-    let island = island.as_ref().map(|i| Land::new(i, &origin));
-    let (Ok((bird, b)), Ok((mut c, mut projection))) = (birds.single(), cameras.single_mut()) else {
-        return;
-    };
-    let dt = time.delta_secs().min(0.05);
-    let forward = *b.forward();
-    let k_cam = scale.map_or(1.0, |s| s.0);
-    let journey = flight.active == Some(Mode::Journey);
-    // The epilogue's camera stands where it is put
-    if let Some((eye, target)) = cue.fixed.filter(|_| journey) {
-        let look = Transform::from_translation(eye).looking_at(target, Vec3::Y);
-        let k = if cue.snap { 1.0 } else { 1.0 - (-3.0 * dt).exp() };
-        c.translation = c.translation.lerp(eye, k);
-        c.rotation = c.rotation.slerp(look.rotation, k);
-        if let Projection::Perspective(p) = projection.as_mut() {
-            p.fov = if cue.fov > 0.0 { cue.fov } else { 50.0 }.to_radians();
-        }
-        return;
-    }
-    // `EYE=x,y,z,yaw[,pitch]`: the camera stands there (map coordinates), wherever the bird is; a `+` before y:
-    // so far over the ground there; `beach:` before it all: on the beach nearest to that, its yaw turned from
-    // the way along the shore with the sea on the right
-    if let Ok(eye) = std::env::var("EYE") {
-        let (eye, beach) = eye.strip_prefix("beach:").map_or((eye.as_str(), false), |rest| (rest, true));
-        let over_ground = beach || eye.split(',').nth(1).is_some_and(|y| y.trim().starts_with('+'));
-        let mut v: Vec<f32> = eye.split(',').filter_map(|p| p.trim().trim_start_matches('+').parse().ok()).collect();
-        if v.len() >= 4 {
-            if let Some(dem) = dem.as_ref().filter(|_| over_ground) {
-                if beach {
-                    let (at, out) = crate::beach_near(dem, Vec2::new(v[0], v[2]));
-                    (v[0], v[2]) = (at.x, at.y);
-                    // (with the sea on the right one looks along (y, -x) of the way out)
-                    v[3] += out.y.atan2(out.x).to_degrees();
-                }
-                v[1] += dem.ground(v[0], v[2]).max(0.0);
-            }
-            let (yaw, pitch) = (v[3].to_radians(), v.get(4).copied().unwrap_or(0.0).to_radians());
-            c.translation = origin.render(Vec3::new(v[0], v[1], v[2]));
-            c.look_to(Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos()), Vec3::Y);
-            return;
-        }
-    }
-    // `BIRD_CAM=side|front|top|close`: a still view framing the bird, to look at the model
-    let debug = env_or("BIRD_CAM", String::new());
-    if !debug.is_empty() {
-        let offset = match debug.as_str() {
-            "front" => forward * 5.0 + Vec3::Y * 1.0,
-            "top" => Vec3::Y * 5.5 + forward * 0.5,
-            "close" => *b.right() * 2.4 + Vec3::Y * 1.6 + forward * 0.3,
-            _ => *b.right() * 5.0 + Vec3::Y * 0.8 + forward * 1.2,
-        } * k_cam;
-        // (from straight above, "up" on screen is the bird's forward)
-        let up = if debug == "top" { forward } else { Vec3::Y };
-        *c = Transform::from_translation(b.translation + offset).looking_at(b.translation, up);
-        return;
-    }
-    // The right stick turns the camera round the bird freely, all the way round and from below to
-    // above it, and it stays where it is left (relative to the bird's heading)
-    orbit.x = (orbit.x + controls.look.x * 2.2 * dt).rem_euclid(std::f32::consts::TAU);
-    orbit.y = (orbit.y + controls.look.y * 1.4 * dt).clamp(-0.6, 1.1);
-    // (high enough to see the bird's back and spread wings, not their edges)
-    // (the journey's camera sits closer and lower, and drops back as the bird gathers speed)
-    // The journey's (design section 15): about 3 m behind and 1 m above; skimming, within 8 m
-    // of the water, it drops to just over the bird's back and tilts up a little, so the
-    // surface rushes under the frame; in a dive it falls back to about 6 m
-    // (free flight has it too, for who wants it: its button eases over from its own, higher and
-    // further back, to this one)
-    let nearer = if journey || view.settings.camera_near { 1.0 } else { 0.0 };
-    let near = near.get_or_insert(nearer);
-    *near = if journey { 1.0 } else { *near + (nearer - *near) * (1.0 - (-4.5 * dt).exp()) };
-    let near = *near;
-    let fast = ((bird.speed - 19.4) / 25.0).clamp(0.0, 1.0);
-    let skim_now = if near > 0.01 && air.at_sea && matches!(bird.perch, Perch::Flying) { 1.0 - smoothstep(3.0, 8.0, air.above) } else { 0.0 };
-    let dive_now = if near > 0.01 { smoothstep(0.25, 0.7, -forward.y) * smoothstep(20.0, 32.0, bird.speed) } else { 0.0 };
-    framing.0 += (skim_now - framing.0) * (1.0 - (-2.5 * dt).exp());
-    framing.1 += (dive_now - framing.1) * (1.0 - (-2.5 * dt).exp());
-    let (skim, dive) = (framing.0 * near, framing.1 * near);
-    let behind = (-forward * 5.5 + Vec3::Y * 2.6).lerp(-forward * (3.9 + 0.7 * fast + 2.4 * dive) + Vec3::Y * (1.3 - 0.6 * skim + 0.3 * dive), near) * k_cam;
-    let level = forward.with_y(0.0).normalize_or(Vec3::NEG_Z);
-    let side = level.cross(Vec3::Y);
-    // A perched bird is seen from the open side, above the grass: behind it if there is air
-    // there, else from the first quarter round it that has (on a cliff ledge facing the sea the
-    // camera stood in the rock and the trees behind, the first frame of chapter 5 black; among
-    // the summit's ferns it saw only stems)
-    let resting = journey && matches!(bird.perch, Perch::Resting { .. });
-    let mut turn_wanted = 0.0f32;
-    let mut rise_wanted = 0.0f32;
-    if resting && let Some(island) = &island {
-        // (how far under the ground, with room to spare, the camera would be turned `a` round
-        // the bird and raised `rise`)
-        let short = |a: f32, rise: f32| {
-            let r = Quat::from_rotation_y(a) * Quat::from_rotation_y(-orbit.x);
-            let p = b.translation + r * behind + Vec3::Y * rise;
-            let mid = b.translation + r * behind * 0.5 + Vec3::Y * rise * 0.5;
-            (island.ground(p.x, p.z) + 1.5 - p.y).max(island.ground(mid.x, mid.z) + 0.9 - mid.y)
-        };
-        // Behind it and higher, looking over it the way it faces (out to sea from a cliff's
-        // ledge), if a few metres up will do; else round it to the first open side
-        let need = short(0.0, 0.0);
-        if need > 0.0 && need < 7.0 {
-            rise_wanted = need + 0.8;
-        } else if need >= 7.0 {
-            let tries = [0.8, -0.8, 1.6, -1.6, 2.4, -2.4, std::f32::consts::PI];
-            turn_wanted = tries.iter().copied().find(|&a| short(a, 0.0) < 0.0).unwrap_or_else(|| tries.iter().copied().min_by(|x, y| short(*x, 0.0).total_cmp(&short(*y, 0.0))).unwrap_or(0.0));
-        }
-    }
-    framing.2 += (turn_wanted - framing.2) * (1.0 - (-2.0 * dt).exp());
-    // On a perch the eye stands off her, over one shoulder, and sees what she sits on and what she
-    // looks out over: from the mast the canoe under her, its bows and its people
-    let on_canoe = bird.hold.is_some_and(|id| (journey_life::PERCH_MAST..=journey_life::PERCH_PROW).contains(&id));
-    *settled += (if resting && bird.hold.is_some() { 1.0 } else { 0.0 } - *settled) * (1.0 - (-if resting { 1.6 } else { 3.0 } * dt).exp());
-    let (off, drop) = if on_canoe { (-level * 2.2 + side * 0.75 + Vec3::Y * 1.15, 2.0) } else { (-level * 1.7 + side * 0.5 + Vec3::Y * 0.62, 0.7) };
-    let behind = behind.lerp(off, *settled);
-    let offset = Quat::from_rotation_y(framing.2 - orbit.x) * Quat::from_axis_angle(side, -orbit.y) * behind + Vec3::Y * rise_wanted;
-    let desired = b.translation + offset;
-    // (the journey's camera keeps close at any speed: an easy follow left the bird a speck
-    // ten metres ahead at 160 km/h)
-    let k = 1.0 - (-(7.0 + 13.0 * near) * dt).exp();
-    c.translation = c.translation.lerp(desired, k);
-    if let Some(island) = island {
-        // (over land it may come down near a resting bird; over the sea it stays clear of the swell)
-        let g = island.ground(c.translation.x, c.translation.z);
-        let ground = if g > 0.0 {
-            // (in flight over the forest, over its crowns as she is)
-            if resting || !matches!(bird.perch, Perch::Flying) { g + if resting { 1.5 } else { 0.35 } } else { (g + 0.35).max(island.crowns(c.translation.x, c.translation.z) + 0.6) }
-        } else { {
-            // (over the waves: the sea she skims, or the one right under the eye)
-            // (where it is not read yet, clear of the highest there may be)
-            // (the highest about the eye: a storm's crests are sharper than the points they are read at,
-            // and between two of them the eye was in the wave)
-            let place = origin.map(c.translation).xz();
-            let way = (b.translation - c.translation).xz().normalize_or(Vec2::X);
-            let across = Vec2::new(-way.y, way.x);
-            let top = [Vec2::ZERO, way * 1.1, way * -0.9, across * 0.9, across * -0.9].map(|d| water.height(&swell, dem.as_deref(), place + d)).into_iter().fold(f32::MIN, f32::max);
-            let under = top + 0.12 * swell.amplitude + if water.read(place) { 0.0 } else { 1.3 };
-            let skimmed = if air.at_sea && air.above < 20.0 { air.sea + 0.42 } else { f32::MIN };
-            (under + 0.3).max(skimmed)
-        } };
-        c.translation.y = c.translation.y.max(ground);
-    }
-    // The view leans a little with the bird's bank, but not with a barrel roll: during one (and
-    // easing back after) the horizon stays put
-    let rolling_now = if bird.roll_left > 0.0 { 1.0 } else { 0.0 };
-    *rolling += (rolling_now - *rolling) * (1.0 - (-8.0 * dt).exp());
-    let up = Vec3::Y.lerp(*b.up(), 0.2 * (1.0 - *rolling)).normalize();
-    // Behind, it looks ahead of the bird; swung round, at the bird
-    let turned = (orbit.x - framing.2).rem_euclid(std::f32::consts::TAU);
-    let round = turned.min(std::f32::consts::TAU - turned);
-    let swung = (round / 1.2).max(orbit.y.abs() / 0.6).min(1.0);
-    // (raised over a perched bird, it looks down as much as it rose, so the bird stays in frame)
-    let ahead = b.translation + (forward * 10.0 - Vec3::Y * (0.6 - 1.3 * skim)) * k_cam - Vec3::Y * rise_wanted * 1.4;
-    let out = b.translation + level * 7.5 - Vec3::Y * drop;
-    let mut target = ahead.lerp(out, *settled).lerp(b.translation, swung);
-    // The journey's cues: the look button swings the view to the goal; a reveal lifts the
-    // camera off the bird to hold what it has come upon. The bird stays in hand throughout
-    let wanted = if !journey {
-        None
-    } else if let Some((point, share)) = cue.reveal {
-        Some((point, share))
-    } else {
-        cue.goal.filter(|_| controls.goal).map(|g| (g, 1.0))
-    };
-    *cued += (wanted.map_or(0.0, |w| w.1) - *cued) * (1.0 - (-2.5 * dt).exp());
-    // (the lens: closing over the whole of a reveal, opening again in a second or so)
-    let close = journey && cue.close > 0.0 && cue.reveal.is_some_and(|(_, share)| share > 0.99);
-    if close {
-        closing.1 = cue.close;
-    }
-    closing.0 += (if close { 1.0 } else { 0.0 } - closing.0) * (1.0 - (-if close { 0.42 } else { 1.8 } * dt).exp());
-    const LENS: f32 = 62.0;
-    let lens = LENS + (closing.1 - LENS) * closing.0 * closing.0.min(1.0);
-    let lens = if closing.1 > 0.0 && closing.0 > 0.004 { lens } else { LENS };
-    let back = (LENS * 0.5).to_radians().tan() / (lens * 0.5).to_radians().tan();
-    if let Some((point, _)) = wanted.or(cue.goal.map(|g| (g, 0.0)).filter(|_| *cued > 0.01)) {
-        let towards = (point - b.translation).normalize_or(forward);
-        let flat = towards.with_y(0.0).normalize_or(forward);
-        let lifted = b.translation - flat * (6.0 * back * k_cam) + Vec3::Y * (2.6 * k_cam / back.sqrt());
-        c.translation = c.translation.lerp(lifted, *cued * k);
-        target = target.lerp(b.translation + towards * 200.0, *cued);
-    }
-    let look = Transform::from_translation(c.translation).looking_at(target, up);
-    c.rotation = c.rotation.slerp(look.rotation, (1.0 - (-10.0 * dt).exp()).min(1.0));
-    if let Projection::Perspective(p) = projection.as_mut() {
-        // (the journey's: 62 degrees in a level glide, opening to 90 at top speed)
-        let wide = ((bird.speed - 20.0) / 40.0).clamp(0.0, 1.0);
-        let wanted = (50.0 + 18.0 * wide).lerp(LENS + 28.0 * fast * fast.sqrt() * if view.settings.calm_camera { 0.5 } else { 1.0 }, near);
-        let wanted = wanted + (lens - wanted) * (closing.0 * 3.0).min(1.0);
-        p.fov += (wanted.to_radians() - p.fov) * (1.0 - (-if closing.0 > 0.01 { 8.0 } else { 3.0 } * dt).exp());
     }
 }
 
@@ -2939,7 +2745,7 @@ fn clock(seconds: f32) -> String {
 
 fn hud(
     (time, controls, bindings): (Res<Time>, Res<Controls>, Res<interface::Bindings>),
-    mut told: Local<(f32, bool)>,
+    mut told: Local<(f32, bool, bool)>,
     flight: Res<Flight>,
     course: Option<Res<Course>>,
     birds: Query<(&Bird, &Transform)>,
@@ -2974,8 +2780,20 @@ fn hud(
     // (the camera's button, for the first seconds of free flight until it has been used)
     told.0 += time.delta_secs();
     told.1 |= controls.camera;
-    if flight.active == Some(Mode::Free) && told.0 < 14.0 && !told.1 {
-        line.push_str(&format!("\n{}   CAMERA NEAR OR FAR", interface::on_both(&bindings, interface::CAMERA, controls.playstation)));
+    told.2 |= controls.behind;
+    if flight.active == Some(Mode::Free) && told.0 < 14.0 {
+        if !told.1 {
+            line.push_str(&format!("\n{}   CAMERA NEAR OR FAR", interface::on_both(&bindings, interface::CAMERA, controls.playstation)));
+        }
+        // (and what turns it)
+        if !told.2 {
+            let stick = if bindings.swap_sticks { "LEFT STICK" } else { "RIGHT STICK" };
+            line.push_str(&if controls.pad_last {
+                format!("\n{stick}   AROUND THE BIRD, PRESSED IN   BEHIND HER AGAIN")
+            } else {
+                "\nRIGHT MOUSE BUTTON   AROUND THE BIRD, MIDDLE ONE   BEHIND HER AGAIN".to_string()
+            });
+        }
     }
     match bird.perch {
         Perch::Resting { .. } => line.push_str("\nTRIANGLE, L   TAKE OFF"),

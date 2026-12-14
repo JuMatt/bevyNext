@@ -34,6 +34,9 @@ pub struct PadState {
     pub y: bool,
     /// Square on a DualSense (left face button).
     pub x: bool,
+    /// The sticks pressed in.
+    pub l3: bool,
+    pub r3: bool,
 }
 
 fn value(element: *mut AnyObject) -> f32 {
@@ -101,6 +104,9 @@ pub fn poll() -> Option<(PadState, String)> {
             let r2: *mut AnyObject = msg_send![&*pad, rightTrigger];
             let l1: *mut AnyObject = msg_send![&*pad, leftShoulder];
             let r1: *mut AnyObject = msg_send![&*pad, rightShoulder];
+            // (nil on a pad whose sticks have no button)
+            let l3: *mut AnyObject = msg_send![&*pad, leftThumbstickButton];
+            let r3: *mut AnyObject = msg_send![&*pad, rightThumbstickButton];
             let name: *mut AnyObject = msg_send![&*controller, vendorName];
             let name = if name.is_null() {
                 "controller".to_string()
@@ -125,6 +131,8 @@ pub fn poll() -> Option<(PadState, String)> {
                     menu: pressed(button_menu),
                     y: pressed(button_y),
                     x: pressed(button_x),
+                    l3: pressed(l3),
+                    r3: pressed(r3),
                 },
                 name,
             ));

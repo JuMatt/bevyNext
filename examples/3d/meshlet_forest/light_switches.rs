@@ -87,6 +87,46 @@ pub(super) fn press_for_a_test(
     }
 }
 
+/// `STICKS=right:1,0@2-5;left:0.6,0@6-9;flap:1@0-20;press:1@8-8.1`: the pad's sticks, its flap button and a press
+/// on its right stick, held from one second of the flight to another. (As `KEYS`: a test has no hands)
+#[derive(Default)]
+pub(super) struct Hands {
+    plan: Option<Vec<(String, Vec2, f32, f32)>>,
+    /// Seconds flown.
+    flown: f32,
+}
+
+impl Hands {
+    /// What they hold now, `name` by `name`.
+    pub(super) fn hold(&self, name: &str) -> Option<Vec2> {
+        self.plan.iter().flatten().find(|(what, _, from, to)| what == name && (*from..*to).contains(&self.flown)).map(|held| held.1)
+    }
+
+    pub(super) fn go_on(&mut self, flying: bool, dt: f32) {
+        self.plan.get_or_insert_with(|| {
+            let text = env_or("STICKS", String::new());
+            let read = |entry: &str| {
+                let (what, rest) = entry.trim().split_once(':')?;
+                let (how, when) = rest.split_once('@')?;
+                let (from, to) = when.split_once('-')?;
+                let mut how = how.split(',').filter_map(|v| v.trim().parse::<f32>().ok());
+                Some((what.to_string(), Vec2::new(how.next()?, how.next().unwrap_or(0.0)), from.parse().ok()?, to.parse().ok()?))
+            };
+            text.split(';').filter(|entry| !entry.trim().is_empty()).filter_map(|entry| {
+                let held = read(entry);
+                if held.is_none() {
+                    warn!("STICKS: {entry} is not understood.");
+                }
+                held
+            }).collect()
+        });
+        // (a film's flight begins when it rolls)
+        if flying && !crate::film::waiting() {
+            self.flown += dt;
+        }
+    }
+}
+
 /// Hands the options on to the renderer.
 pub(super) fn apply(
     settings: Res<GameSettings>,
