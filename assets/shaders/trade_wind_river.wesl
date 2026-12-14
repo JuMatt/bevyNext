@@ -14,7 +14,10 @@ import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     pbr_types,
     pbr_functions,
+    mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
 };
+import bevy_pbr::render::shadows::fetch_directional_shadow;
+import super::trade_wind_land::{voxel_light, sunlight_at};
 
 @if(DEPTH_PREPASS)
 import bevy_pbr::render::{
@@ -23,6 +26,11 @@ import bevy_pbr::render::{
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> tint: vec4<f32>;
+/// The light from voxels (`voxel_light`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var voxel_ground: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var voxel_sunlit: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var voxel_sky: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var voxel_wrap: sampler;
 
 /// Depth of water under this pixel, in metres, measured against the scene behind it (the depth
 /// prepass); negative when there is no prepass.
@@ -69,7 +77,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
-    let world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    var world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    // (a puff of spray unfolds towards the eye: its size is in the normal's place)
+    if vertex.uv_b.y > 150.0 && vertex.uv_b.y < 250.0 {
+        let right = normalize(vec3<f32>(view.world_from_view[0].x, 0.0, view.world_from_view[0].z));
+        world += vec4<f32>(right * vertex.uv.x * vertex.normal.x * 1.15 + vec3<f32>(0.0, vertex.uv.y * vertex.normal.x, 0.0), 0.0);
+    }
     let to_eye = view.world_position.xyz - world.xyz;
     let distance = length(to_eye);
     // Pulled along the view ray (which never moves it on screen, only wins the depth test):
@@ -79,11 +92,197 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         * min(0.15 + max(distance - 150.0, 0.0) * 0.008, distance * 0.2);
     out.world_position = world;
     out.position = position_world_to_clip(pulled);
-    out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
+    out.world_normal = select(vec3<f32>(0.0, 1.0, 0.0), vertex.normal, vertex.uv_b.y > 150.0);
     out.uv = vertex.uv;
     out.uv_b = vertex.uv_b;
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_in.instance_index;
+    return out;
+}
+
+// ---- Water in the air (`falling_water` in `tahiti.rs`) ----
+
+/// Three even numbers in 0 to 1 for a whole-numbered place (pcg3d): exact however long the clock has run.
+fn lot(p: vec2<i32>, k: u32) -> vec3<f32> {
+    var v = vec3<u32>(bitcast<vec2<u32>>(p), k) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> vec3<u32>(16u);
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return vec3<f32>(v) * (1.0 / 4294967296.0);
+}
+
+fn soft_noise(p: vec2<f32>, k: u32) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(lot(i, k).x, lot(i + vec2<i32>(1, 0), k).x, u.x),
+        mix(lot(i + vec2<i32>(0, 1), k).x, lot(i + vec2<i32>(1, 1), k).x, u.x),
+        u.y,
+    );
+}
+
+/// Falling water comes down in gouts, each a head with a tail behind it, in lanes `wide` metres apart, one every `beat`
+/// seconds or so in each. `q`: metres across at the lip; `left`: when what is here left the lip (seconds), so that a gout keeps
+/// its water, falls faster and faster and is drawn out as it does. Its mean is about a fifth.
+fn gouts(q: f32, left: f32, wide: f32, beat: f32, k: u32) -> f32 {
+    let c = q / wide;
+    var sum = 0.0;
+    for (var i = -1; i <= 1; i++) {
+        let lane = i32(floor(c)) + i;
+        let own = lot(vec2<i32>(lane, 71), k);
+        let every = beat * (0.7 + 0.6 * own.x);
+        let turn = left / every + own.y * 9.0;
+        let since = fract(turn);
+        let one = lot(vec2<i32>(lane, i32(floor(turn))), k + 1u);
+        // (narrow at its head, ragged and wider behind)
+        let reach = 0.26 + 0.28 * one.y + 0.42 * since;
+        let off = abs(c - f32(lane) - 0.5 - (one.x - 0.5) * 0.8) / reach;
+        let across = saturate(1.0 - off * off);
+        sum += across * across * (0.2 + 0.8 * one.z * one.z) * smoothstep(0.0, 0.07, since) * exp(-since * 2.4) * (1.0 - smoothstep(0.8, 1.0, since));
+    }
+    return sum;
+}
+
+/// How much water there is in the way at a place across (metres at the lip) that left the lip when it did: a smooth sheet
+/// at first, all gouts and threads once it has come apart (`apart`). `pixel`: metres across a pixel.
+fn water_in_the_way(q: f32, left: f32, apart: f32, pixel: f32) -> f32 {
+    let sheet = soft_noise(vec2<f32>(q * 1.1, left * 1.4), 1u) * 0.6 + soft_noise(vec2<f32>(q * 2.9, left * 3.3), 2u) * 0.4;
+    let big = mix(0.2, gouts(q, left, 1.15, 0.85, 3u), 1.0 - smoothstep(0.5, 1.4, pixel));
+    let mid = mix(0.2, gouts(q + 3.3, left, 0.46, 0.55, 5u), 1.0 - smoothstep(0.2, 0.6, pixel));
+    let small = mix(0.2, gouts(q + 7.7, left, 0.17, 0.34, 7u), 1.0 - smoothstep(0.07, 0.22, pixel));
+    let threads = mix(0.2, gouts(q + 1.9, left, 0.06, 0.2, 9u), 1.0 - smoothstep(0.025, 0.08, pixel));
+    return mix(0.45 + 0.75 * sheet, 0.02 + 0.26 * sheet + big * 1.15 + mid * 1.1 + small * 0.8 + threads * 0.5, apart);
+}
+
+/// White water by the light there is: the sun where it gets there, the share of the sky a gorge leaves it, what the sunlit
+/// walls send. `white`: how much of it there is, thin water is grey with what is behind it.
+fn white_water(in: VertexOutput, v: vec3<f32>, n: vec3<f32>, white: f32) -> vec3<f32> {
+    var pbr_input = pbr_types::pbr_input_new();
+    pbr_input.flags = MESH_FLAGS_SHADOW_RECEIVER_BIT;
+    pbr_input.is_orthographic = view.clip_from_view[3].w == 1.0;
+    pbr_input.V = v;
+    pbr_input.frag_coord = in.position;
+    pbr_input.world_position = in.world_position;
+    pbr_input.world_normal = n;
+    pbr_input.N = n;
+    let albedo = mix(vec3<f32>(0.21, 0.25, 0.265), vec3<f32>(0.68, 0.715, 0.73), white);
+    pbr_input.material.base_color = vec4<f32>(albedo, 1.0);
+    pbr_input.material.perceptual_roughness = 0.7;
+    pbr_input.material.reflectance = vec3<f32>(0.25);
+    let on_map = in.world_position.xyz + vec3<f32>(globals.origin.x, 0.0, globals.origin.y);
+    let voxels = voxel_light(on_map + n * 1.6 + vec3<f32>(0.0, 1.0, 0.0), normalize(n + vec3<f32>(0.0, 0.5, 0.0)), voxel_ground, voxel_sunlit, voxel_sky, voxel_wrap);
+    let sky = mix(0.55, saturate(voxels.sky), voxels.weight);
+    pbr_input.diffuse_occlusion = vec3<f32>(sky);
+    pbr_input.specular_occlusion = sky * 0.5;
+    var colour = pbr_functions::apply_pbr_lighting(pbr_input).rgb;
+    colour += albedo * sunlight_at(in.world_position.xyz) * voxels.sunlit * voxels.weight * view.exposure;
+    // (as bright as a cloud at the most: white, not a hole in the picture)
+    let most = max(colour.r, max(colour.g, colour.b));
+    return colour * (1.05 * (1.0 - exp(-most / 1.05)) / max(most, 1e-4));
+}
+
+fn falling(in: VertexOutput, v: vec3<f32>, distance: f32) -> FragmentOutput {
+    var out: FragmentOutput;
+    let u = in.uv.x;
+    let fallen = max(in.uv.y, 0.0);
+    let drop = in.uv_b.x;
+    let sheet = i32(in.uv_b.y - 299.5);
+    let half = in.world_normal.y;
+    let outwards = normalize(vec3<f32>(in.world_normal.x, 0.0, in.world_normal.z));
+    // When what is here left the lip, at a walk
+    let seconds = (sqrt(1.44 + 19.62 * fallen) - 1.2) / 9.81;
+    let left = globals.time - seconds + f32(sheet) * 13.7;
+    // (it wanders a little on its way, the more the longer it falls; places across are the lip's: it fans out)
+    let wander = (soft_noise(vec2<f32>(fallen * 0.07, left * 0.45), 11u) - 0.5) * 0.7 + (soft_noise(vec2<f32>(fallen * 0.22 + 5.0, left * 1.1), 12u) - 0.5) * 0.14;
+    let q = u * half * 1.35 + wander * smoothstep(0.5, 9.0, fallen) + f32(sheet) * 5.1;
+    let pixel = max(fwidth(u) * half * 1.35, 1e-4);
+    let apart = smoothstep(0.4, 5.5, fallen);
+    let here = water_in_the_way(q, left, apart, pixel);
+    let beside = water_in_the_way(q + 0.07, left, apart, pixel * 2.0);
+    // Most of it comes down the middle; its edges fray
+    let frayed = (soft_noise(vec2<f32>(u * 2.3 + f32(sheet) * 3.0, left * 0.9), 13u) - 0.5) * 0.55 * apart;
+    let middle = 1.0 - smoothstep(mix(0.72, 0.18, apart), 1.02, abs(u) + frayed);
+    // (the sheet on the rock clings to it as a film, the one in front is what has been thrown clear: threads and drops)
+    var deep = pow(here, 1.25) * middle * mix(1.9, 2.6, apart);
+    if sheet == 0 { deep *= 0.55; }
+    if sheet == 2 { deep = max(here - 0.38, 0.0) * middle * 2.2 * smoothstep(1.0, 5.0, fallen); }
+    var alpha = 1.0 - exp(-deep * 1.05);
+    // (its foot is in its own spray)
+    alpha *= 1.0 - 0.45 * smoothstep(drop - 2.5, drop, fallen);
+    // (a fall kilometres off keeps a thread)
+    alpha *= mix(1.0, 0.75, smoothstep(600.0, 2500.0, distance)) * (1.0 - smoothstep(7000.0, 11000.0, distance));
+    if alpha < 0.004 { discard; }
+
+    // At the lip it is water still, smooth and clear, dark with the rock under it
+    let glass = 1.0 - smoothstep(0.25, 2.2, fallen + here * 0.7);
+    let side = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), outwards));
+    let swell = clamp((beside - here) * 4.5, -1.4, 1.4);
+    let n = normalize(outwards + side * swell * select(1.0, -1.0, dot(side, vec3<f32>(dpdx(u), 0.0, 0.0)) < 0.0) + vec3<f32>(0.0, 0.35, 0.0));
+    let white = saturate(0.02 + deep * 0.40) * (1.0 - 0.75 * glass);
+    let colour = white_water(in, v, n, white) * mix(1.0, 0.5, f32(sheet == 0) * 0.8);
+    var pbr_input = pbr_types::pbr_input_new();
+    pbr_input.world_position = in.world_position;
+    pbr_input.frag_coord = in.position;
+    pbr_input.V = v;
+    out.color = pbr_functions::main_pass_post_lighting_processing(pbr_input, vec4<f32>(select(colour, vec3<f32>(0.0), colour != colour), alpha * mix(1.0, 0.72, glass)));
+    return out;
+}
+
+/// What it beats up where it lands: white in the middle, in rings and scraps that drift outwards and go.
+fn beaten(in: VertexOutput, v: vec3<f32>) -> FragmentOutput {
+    var out: FragmentOutput;
+    let p = in.uv;
+    let t = globals.time;
+    let r = length(p);
+    let round = atan2(p.y, p.x);
+    let size = in.world_normal.y * 1.9;
+    let ripples = soft_noise(vec2<f32>(round * 2.2 + 20.0, r * 5.0 - t * 1.9), 21u);
+    let churn = soft_noise(p * size * 1.3 - normalize(p + 1e-4) * t * 1.1, 22u) * 0.5
+        + soft_noise(p * size * 3.4 - normalize(p + 1e-4) * t * 1.9, 23u) * 0.32
+        + soft_noise(p * size * 8.5 + vec2<f32>(t * 1.3, -t), 24u) * 0.18;
+    let much = 1.32 * (1.0 - smoothstep(0.1, 1.0, r)) + (churn - 0.5) * 1.25 + (ripples - 0.5) * 0.45 * smoothstep(0.15, 0.6, r);
+    let alpha = smoothstep(0.3, 1.15, much) * (1.0 - smoothstep(0.7, 1.0, r)) * 0.88;
+    if alpha < 0.004 { discard; }
+    let n = normalize(vec3<f32>((churn - 0.5) * 0.7, 1.0, (ripples - 0.5) * 0.7));
+    let colour = white_water(in, v, n, saturate(0.25 + much * 0.6));
+    var pbr_input = pbr_types::pbr_input_new();
+    pbr_input.world_position = in.world_position;
+    pbr_input.frag_coord = in.position;
+    pbr_input.V = v;
+    out.color = pbr_functions::main_pass_post_lighting_processing(pbr_input, vec4<f32>(select(colour, vec3<f32>(0.0), colour != colour), alpha));
+    return out;
+}
+
+/// A puff of the spray that hangs over the pool: it boils up, thins and drifts. Soft against what stands in it.
+fn spray(in: VertexOutput, v: vec3<f32>, distance: f32) -> FragmentOutput {
+    var out: FragmentOutput;
+    let t = globals.time;
+    let size = in.world_normal.x;
+    let own = in.world_normal.y * 7.3;
+    let p = in.uv * size;
+    let billow = soft_noise(vec2<f32>(p.x * 0.33 + own, p.y * 0.33 - t * 0.42), 31u) * 0.5
+        + soft_noise(vec2<f32>(p.x * 0.85 - own + t * 0.1, p.y * 0.85 - t * 0.8), 32u) * 0.32
+        + soft_noise(vec2<f32>(p.x * 2.1 + own, p.y * 2.1 - t * 1.4), 33u) * 0.18;
+    let r = length(in.uv * vec2<f32>(1.0, 0.95));
+    let shape = 1.0 - smoothstep(0.1, 1.0, r + (billow - 0.5) * 0.5);
+    var alpha = shape * shape * smoothstep(0.2, 0.8, billow + shape * 0.35) * 0.42;
+    let behind = measured_depth(in, v);
+    alpha *= select(1.0, smoothstep(0.0, 0.16, behind / max(size, 1.0)), behind >= 0.0);
+    alpha *= smoothstep(1.5, 9.0, distance) * (1.0 - smoothstep(900.0, 2200.0, distance));
+    alpha = select(alpha, 0.0, alpha != alpha);
+    if alpha < 0.004 { discard; }
+    let n = normalize(vec3<f32>(v.x, 1.1, v.z));
+    let colour = white_water(in, v, n, 0.75);
+    var pbr_input = pbr_types::pbr_input_new();
+    pbr_input.world_position = in.world_position;
+    pbr_input.frag_coord = in.position;
+    pbr_input.V = v;
+    out.color = pbr_functions::main_pass_post_lighting_processing(pbr_input, vec4<f32>(select(colour, vec3<f32>(0.0), colour != colour), alpha));
     return out;
 }
 
@@ -108,33 +307,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let to_eye = view.world_position.xyz - p;
     let distance = length(to_eye);
     let v = to_eye / distance;
-    // Mist over a plunge pool (the crossed sheets `river_mesh` stands there): spray boiling
-    // up from the foot of the fall and thinning as it rises and drifts, lit by sun and sky
-    if half_width > 150.0 {
-        let up = in.uv.y;
-        let tm = globals.time;
-        let billow = value_noise(vec2<f32>(across * 2.3 + p.x * 0.11, up * 3.0 - tm * 0.45)) * 0.6
-            + value_noise(vec2<f32>(across * 5.5 - p.z * 0.17, up * 7.0 - tm * 0.8)) * 0.4;
-        let shape = (1.0 - across * across) * (1.0 - up) * smoothstep(0.0, 0.12, up) * (1.0 - smoothstep(0.55, 1.0, abs(across) + up * 0.6));
-        // (thin where the camera is in it or far from it)
-        // (thin: a veil the rock shows through, never a sheet)
-        var a = smoothstep(0.45, 0.95, billow + shape * 0.6) * shape * 0.5
-            * smoothstep(4.0, 22.0, distance) * (1.0 - smoothstep(700.0, 1500.0, distance));
-        let sun_m = lights.directional_lights[0].color.rgb * view.exposure;
-        let to_sun = lights.directional_lights[0].direction_to_light;
-        let lit = (sun_m * (0.25 + 0.5 * max(to_sun.y, 0.0)) + sun_m * vec3<f32>(0.14, 0.18, 0.25) * 0.8) * 0.06;
-        a = select(a, 0.0, a != a);
-        if a < 0.004 {
-            discard;
-        }
-        var pbr_m = pbr_types::pbr_input_new();
-        pbr_m.world_position = in.world_position;
-        pbr_m.frag_coord = in.position;
-        pbr_m.V = v;
-        var out_m: FragmentOutput;
-        out_m.color = pbr_functions::main_pass_post_lighting_processing(pbr_m, vec4<f32>(lit * (0.8 + 0.4 * billow), a));
-        return out_m;
-    }
+    if half_width > 350.0 { return beaten(in, v); }
+    if half_width > 250.0 { return falling(in, v, distance); }
+    if half_width > 150.0 { return spray(in, v, distance); }
     let lake = half_width > 39.0;
 
     // Flow: metres per second downstream, faster in the middle than at the banks
@@ -164,22 +339,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         * 0.6 + value_noise(vec2<f32>(x * 4.0, (along - t * speed * 1.3) * 0.7)) * 0.4;
     var foam = rapids * smoothstep(0.55 - 0.35 * rapids, 0.85, streak);
     foam = max(foam, falls * (0.75 + 0.25 * streak));
-    foam = max(foam, smoothstep(0.75, 0.95, abs(across)) * 0.25 * select(1.0, 0.2, lake) * (0.5 + streak));
-    // A plunge (`rivers::terrace`): water in the air. Strands falling at their own speeds,
-    // thick down the middle, parting into threads and gaps towards the edges
-    // (the slope is taken over some 20 m of course: a 40 m plunge reads about 2)
-    let plunge = smoothstep(1.1, 1.6, slope);
-    // (they sway as they fall, and come down in pulses: straight, steady strands were a
-    // picket fence)
-    let sway = x + 0.22 * sin(p.y * 0.31 + t * 1.3) + 0.3 * (value_noise(vec2<f32>(p.y * 0.12 + t * 0.9, 3.0)) - 0.5);
-    // (gouts a few times longer than wide, not stripes the height of the fall)
-    let strand = value_noise(vec2<f32>(sway * 1.6, (p.y + t * 9.0) * 0.3)) * 0.4
-        + value_noise(vec2<f32>(sway * 4.5, (p.y + t * 13.0) * 1.1)) * 0.35
-        + value_noise(vec2<f32>(sway * 11.0, (p.y + t * 16.0) * 2.4)) * 0.25;
-    let part = 0.18 + 0.5 * abs(across) * abs(across);
-    let curtain = smoothstep(part, part + 0.3, strand);
-    foam = mix(saturate(foam), 0.82 + 0.18 * strand, plunge);
-
+    // (along the banks only where it runs: on a pool it was a white hem)
+    foam = max(foam, smoothstep(0.75, 0.95, abs(across)) * 0.22 * smoothstep(0.02, 0.1, slope) * (0.5 + streak));
     // Clear water over a stony bed: deeper in the middle, red absorbed first
     // (a lake is deep: dark blue-green, its bed lost)
     // The real depth where the prepass gives it (no stripes from per-vertex guesses), else
@@ -193,9 +354,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // A lake's water is darker than a stream's (tannins, silt): its bed fades within metres
     let absorption = select(vec3<f32>(0.9, 0.45, 0.5), vec3<f32>(1.1, 0.55, 0.42), lake);
     let transmittance = exp(-absorption * depth * 2.2);
-    let sun = lights.directional_lights[0].color.rgb * view.exposure;
+    // The light that gets there: the sun past what stands in its way, the share of the sky its valley leaves it, what the
+    // sunlit leaves and walls send. (It had all of the sun and the sky wherever it ran: under the trees, where one's eyes
+    // open for the shade, every stream was milk)
     let towards_sun = lights.directional_lights[0].direction_to_light;
-    let light_in = sun * max(towards_sun.y, 0.0) + sun * vec3<f32>(0.14, 0.18, 0.25) * (0.12 + 0.88 * smoothstep(0.0, 0.4, towards_sun.y));
+    let full_sun = lights.directional_lights[0].color.rgb * view.exposure;
+    let view_z = dot(vec4<f32>(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), in.world_position);
+    let sun_here = fetch_directional_shadow(0u, in.world_position, vec3<f32>(0.0, 1.0, 0.0), view_z, in.position.xy);
+    let voxels = voxel_light(p + vec3<f32>(globals.origin.x, 1.5, globals.origin.y), vec3<f32>(0.0, 1.0, 0.0), voxel_ground, voxel_sunlit, voxel_sky, voxel_wrap);
+    let sky_here = mix(0.6, saturate(voxels.sky), voxels.weight);
+    let sun = full_sun * sun_here;
+    let skylight = full_sun * vec3<f32>(0.14, 0.18, 0.25) * (0.12 + 0.88 * smoothstep(0.0, 0.4, towards_sun.y)) * sky_here;
+    let light_in = sun * max(towards_sun.y, 0.0) + skylight + full_sun * max(towards_sun.y, 0.0) * voxels.sunlit * voxels.weight;
     // (clear but dark mountain water, a faint green from the forest above)
     let column = select(vec3<f32>(0.0006, 0.0016, 0.0009), vec3<f32>(0.0012, 0.005, 0.0085), lake);
     let in_water = bed / 3.14159 * light_in * transmittance + column * light_in * (1.0 - transmittance.g);
@@ -228,22 +398,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // (sunlit crowns and their shaded depths)
     let leaves = vec3<f32>(0.022, 0.045, 0.016) * (0.6 + 0.9 * value_noise(vec2<f32>(along_bank * 0.35, rise * 9.0)));
     // (at dusk the banks' forest is in the mountains' shade long before the sky dims)
-    let mirrored_forest = leaves * sun * 0.05 * (0.7 + 1.3 * max(towards_sun.y, 0.0)) * (0.15 + 0.85 * smoothstep(0.0, 0.35, towards_sun.y)) * forest;
+    let mirrored_forest = leaves * full_sun * (0.2 + 0.8 * sky_here) * 0.05 * (0.7 + 1.3 * max(towards_sun.y, 0.0)) * (0.15 + 0.85 * smoothstep(0.0, 0.35, towards_sun.y)) * forest;
 
     var pbr_input = pbr_types::pbr_input_new();
-    pbr_input.flags = 0u;
+    pbr_input.flags = MESH_FLAGS_SHADOW_RECEIVER_BIT;
     pbr_input.is_orthographic = view.clip_from_view[3].w == 1.0;
     pbr_input.V = v;
     pbr_input.frag_coord = in.position;
     pbr_input.world_position = in.world_position;
     pbr_input.world_normal = in.world_normal;
+    pbr_input.diffuse_occlusion = vec3<f32>(sky_here);
     pbr_input.N = n_water;
     pbr_input.material.base_color = vec4<f32>(vec3<f32>(0.92, 0.95, 0.96) * foam, 1.0);
     pbr_input.material.perceptual_roughness = mix(0.08, 0.75, foam);
     pbr_input.material.reflectance = vec3<f32>(mix(0.35, 0.5, foam));
     // The sky mirrored where the banks' forest leaves it in view: the environment map, so a
     // sunset's colours lie on the water (a fixed blue stood there before, glowing at dusk)
-    pbr_input.specular_occlusion = 1.0 - forest;
+    pbr_input.specular_occlusion = (1.0 - forest) * smoothstep(0.0, 0.35, sky_here);
     var colour = pbr_functions::apply_pbr_lighting(pbr_input).rgb;
 
     // (the sky's own reflection came with the lighting above, from the environment map, where
@@ -259,7 +430,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let body = mix(0.2, 0.93, saturate(depth / 0.9));
     let clear = max(mix(0.18, 0.6, fresnel), max(body, fresnel));
     var alpha = max(clear, foam * 0.9) * max(edge, falls);
-    alpha = mix(alpha, curtain * (1.0 - smoothstep(0.9, 1.0, abs(across))), plunge);
     // (streams vanish under the canopy from the air; the big rivers' water glints in their
     // gravel beds for kilometres, as from a plane)
     let big = smoothstep(5.0, 9.0, half_width);
@@ -271,8 +441,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let shallow_alpha = select(0.55, 0.0, measured >= 0.0);
     alpha = select(alpha, max(mix(shallow_alpha, 0.97, saturate(depth / 3.0)), clear * saturate(depth * 2.0)), lake);
     // A river's edge too, where its depth is known
-    // (not a fall: it hangs a hand's breadth off its rock)
-    alpha = select(alpha, alpha * mix(saturate(depth * 4.0), 1.0, plunge), !lake && measured >= 0.0);
+    alpha = select(alpha, alpha * saturate(depth * 4.0), !lake && measured >= 0.0);
 
     var out: FragmentOutput;
     colour = select(min(colour, vec3<f32>(4000.0)), vec3<f32>(0.0), colour != colour);

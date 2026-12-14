@@ -2777,6 +2777,25 @@ pub struct RiverMaterial {
     /// Unused; a material needs a binding.
     #[uniform(0)]
     pub tint: Vec4,
+    /// The light from voxels (`voxel_light.rs`): how much of the sky a fall in its gorge sees.
+    #[texture(1, dimension = "2d_array")]
+    #[sampler(4)]
+    pub voxel_ground: Handle<Image>,
+    #[texture(2, dimension = "3d")]
+    pub voxel_sunlit: Handle<Image>,
+    #[texture(3, dimension = "3d")]
+    pub voxel_sky: Handle<Image>,
+}
+
+impl RiverMaterial {
+    fn new() -> Self {
+        Self {
+            tint: Vec4::ONE,
+            voxel_ground: crate::voxel_light::GROUND,
+            voxel_sunlit: crate::voxel_light::SUNLIT,
+            voxel_sky: crate::voxel_light::SKY,
+        }
+    }
 }
 
 impl Material for RiverMaterial {
@@ -2799,6 +2818,133 @@ impl Material for RiverMaterial {
     }
 }
 
+/// A plunge (`rivers::terrace`): the water in the air between a lip and its pool, the foam it beats up there and the
+/// spray that hangs over it. What its shader is told: normal, the way it falls outwards (x, z) with half the width of the
+/// lip (y); first texture coordinates, its place across, -1 to 1, and how many metres it has fallen; second, the
+/// whole drop, and 300 and the number of the sheet. 400 is the foam on the pool, 200 a puff of spray.
+///
+/// Water leaves a lip at a walk and falls in a curve, over whatever of the wall stands in its way. (It was one flat pane from
+/// the lip to the pool, and the rock stood out through it in triangles.)
+#[allow(clippy::too_many_arguments)]
+fn falling_water(
+    dem: &Dem,
+    lip: &rivers::Point,
+    foot: &rivers::Point,
+    centre: Vec3,
+    positions: &mut Vec<[f32; 3]>,
+    normals: &mut Vec<[f32; 3]>,
+    uvs: &mut Vec<[f32; 2]>,
+    flow: &mut Vec<[f32; 2]>,
+    indices: &mut Vec<u32>,
+) {
+    let out = (foot.xz - lip.xz).normalize_or(Vec2::X);
+    let side = Vec2::new(-out.y, out.x);
+    let drop = lip.level - foot.level + 0.5;
+    let half = lip.half_width;
+    // (how far it has fanned out, as a share of the lip's width, after so much of its fall)
+    let fan = |fallen: f32| 1.0 + 0.85 * fallen.powf(0.8);
+    const ACROSS: usize = 5;
+    const DOWN: usize = 8;
+    // Where the wall lets it by: for a few places across and down, the first step out from the lip that is clear of rock
+    let clear: Vec<f32> = (0..DOWN * ACROSS)
+        .map(|k| {
+            let fallen = (k / ACROSS) as f32 / (DOWN - 1) as f32;
+            let u = (k % ACROSS) as f32 / (ACROSS - 1) as f32 * 2.0 - 1.0;
+            let from = lip.xz + side * (u * half * fan(fallen));
+            let level = lip.level - drop * fallen;
+            (0..=16).map(|step| step as f32 * 0.6).find(|d| dem.ground(from.x + out.x * d, from.y + out.y * d) < level - 0.2).unwrap_or(9.6)
+        })
+        .collect();
+    let rock = |u: f32, fallen: f32| {
+        let (x, y) = ((u.clamp(-1.0, 1.0) * 0.5 + 0.5) * (ACROSS - 1) as f32, fallen.clamp(0.0, 1.0) * (DOWN - 1) as f32);
+        let (i, j) = ((x as usize).min(ACROSS - 2), (y as usize).min(DOWN - 2));
+        let (fx, fy) = (x - i as f32, y - j as f32);
+        let at = |i: usize, j: usize| clear[j * ACROSS + i];
+        (at(i, j) * (1.0 - fx) + at(i + 1, j) * fx) * (1.0 - fy) + (at(i, j + 1) * (1.0 - fx) + at(i + 1, j + 1) * fx) * fy
+    };
+    // Three sheets, the one on the rock first: what is in front is drawn over what is behind
+    const ROWS: usize = 26;
+    const COLUMNS: usize = 12;
+    for (sheet, forward, wide) in [(0, -0.18, 1.12), (1, 0.12, 1.0), (2, 0.6, 1.18)] {
+        let first = positions.len() as u32;
+        let mut reached = vec![0.0f32; COLUMNS + 1];
+        for row in 0..=ROWS {
+            // (closer together at the lip, where it curves)
+            let fallen = (row as f32 / ROWS as f32).powf(1.5);
+            let metres = drop * fallen;
+            let seconds = ((1.2_f32 * 1.2 + 2.0 * 9.81 * metres).sqrt() - 1.2) / 9.81;
+            for column in 0..=COLUMNS {
+                let u = (column as f32 / COLUMNS as f32 * 2.0 - 1.0) * wide;
+                let thrown = 1.35 * seconds + 0.1 + forward * (fallen * 4.0).min(1.0);
+                let clear = rock(u, fallen) + (0.3 + forward).max(0.12) * (fallen * 6.0).min(1.0);
+                let d = thrown.max(clear).max(reached[column]);
+                reached[column] = d;
+                let at = lip.xz + out * (d - if row == 0 { 0.6 } else { 0.0 }) + side * (u * half * fan(fallen));
+                positions.push([at.x - centre.x, lip.level + 0.06 - metres - centre.y, at.y - centre.z]);
+                normals.push([out.x, half, out.y]);
+                uvs.push([u, metres]);
+                flow.push([drop, 300.0 + sheet as f32]);
+            }
+        }
+        let step = COLUMNS as u32 + 1;
+        for row in 0..ROWS as u32 {
+            for column in 0..COLUMNS as u32 {
+                let a = first + row * step + column;
+                let (b, c, d) = (a + 1, a + step, a + step + 1);
+                indices.extend_from_slice(&[a, c, b, b, c, d, a, b, c, b, d, c]);
+            }
+        }
+    }
+    let land = lip.xz + out * (1.35 * (2.0 * drop / 9.81).sqrt()).max(rock(0.0, 1.0) + 0.3);
+    // The foam it beats up where it lands
+    let reach = half * fan(1.0) + 1.4;
+    let first = positions.len() as u32;
+    for (u, v) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let at = land + side * (u * reach * 1.15) + out * (v * reach * 0.95 + reach * 0.25);
+        positions.push([at.x - centre.x, foot.level + 0.1 - centre.y, at.y - centre.z]);
+        normals.push([out.x, half, out.y]);
+        uvs.push([u, v]);
+        flow.push([drop, 400.0]);
+    }
+    indices.extend_from_slice(&[first, first + 1, first + 2, first + 2, first + 1, first + 3, first, first + 2, first + 1, first + 1, first + 2, first + 3]);
+    // Its spray: puffs that always face the eye, each at its own place (the shader unfolds them)
+    for (k, (aside, ahead, up, size)) in [(0.0, 0.2, 0.12, 0.30), (-0.8, 0.9, 0.08, 0.24), (0.8, 1.1, 0.1, 0.26), (0.1, 2.0, 0.06, 0.28), (-0.2, 0.4, 0.34, 0.24)].into_iter().enumerate() {
+        let size = (drop * size).clamp(3.0, 11.0);
+        let at = land + side * (aside * half * 1.3) + out * (ahead * 1.8);
+        let first = positions.len() as u32;
+        for (u, v) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            positions.push([at.x - centre.x, foot.level + size * 0.55 + drop * up - centre.y, at.y - centre.z]);
+            normals.push([size, k as f32, drop]);
+            uvs.push([u, v]);
+            flow.push([0.0, 200.0]);
+        }
+        indices.extend_from_slice(&[first, first + 1, first + 2, first + 2, first + 1, first + 3, first, first + 2, first + 1, first + 1, first + 2, first + 3]);
+    }
+}
+
+/// `FALLS_LIST=1`: every plunge that is drawn, the nearest to Papeete first: its height, how much water comes to it, and where
+/// to stand to look at it (`GAME_POSE` on foot).
+fn list_falls(dem: &Dem) {
+    let here = dem.world_at(-17.5370, -149.5760);
+    let mut falls: Vec<(f32, f32, f32, Vec2, f32)> = Vec::new();
+    for river in dem.rivers.rivers.iter().filter(|river| river.points.last().is_some_and(|p| p.area >= 3.0)) {
+        for pair in river.points.windows(2) {
+            let height = pair[1].plunge - pair[0].plunge;
+            if height < 8.0 {
+                continue;
+            }
+            let out = (pair[1].xz - pair[0].xz).normalize_or(Vec2::X);
+            let stand = pair[1].xz + out * (10.0 + height * 0.8);
+            falls.push((stand.distance(here), height, pair[0].area, stand, (-out.x).atan2(out.y).to_degrees()));
+        }
+    }
+    falls.sort_by(|a, b| a.0.total_cmp(&b.0));
+    info!("FALLS_LIST: {} plunges.", falls.len());
+    for (away, height, area, stand, yaw) in falls.iter().take(60) {
+        info!("FALLS_LIST: {:.1} km off, {height:.0} m, {area:.1} km2: GAME_POSE={:.0},0,{:.0},{yaw:.0}", away / 1000.0, stand.x, stand.y);
+    }
+}
+
 /// A river's ribbon: its water surface from bank to bank, a little past the water's edge so
 /// the banks hide its border.
 fn river_mesh(dem: &Dem, river: &rivers::River) -> Option<(Mesh, Vec3)> {
@@ -2809,7 +2955,7 @@ fn river_mesh(dem: &Dem, river: &rivers::River) -> Option<(Mesh, Vec3)> {
     // Vertices relative to the river's middle point, where its entity stands, so its
     // visibility range is measured from the river and not the world's origin
     let centre = p[p.len() / 2].xz.extend(p[p.len() / 2].level).xzy();
-    let (mut positions, mut uvs, mut flow) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut positions, mut normals, mut uvs, mut flow) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     // Where the river reaches the sea its ribbon ends, narrowing to nothing over its last 25 m
     // (the water sinks into the sand and spreads into the shore break): run on into the sea,
     // it ended in a square of river water lying on the waves
@@ -2844,41 +2990,33 @@ fn river_mesh(dem: &Dem, river: &rivers::River) -> Option<(Mesh, Vec3)> {
             let level = p[k].level.min(bed).min(bank);
             positions.push([xz.x - centre.x, level + 0.05 - centre.y, xz.y - centre.z]);
             uvs.push([s, along]);
-            flow.push([p[k].slope, p[k].half_width]);
+            normals.push([0.0, 1.0, 0.0]);
+            // (the pool under a plunge lies still: its slope, taken over some twenty metres of course, had the drop in it,
+            // and it was drawn as rapids, a white bar across the foot of every fall)
+            let slope = if p[k].plunge > 0.0 { p[k].slope.min(0.03) } else { p[k].slope };
+            flow.push([slope, p[k].half_width]);
         }
     }
+    // (from here to the next point the water is in the air: `falling_water`)
+    let plunges = |k: usize| k + 1 < p.len() && p[k + 1].plunge - p[k].plunge >= 8.0;
     let mut indices = Vec::new();
     for k in 0..p.len() as u32 - 1 {
+        if plunges(k as usize) {
+            continue;
+        }
         let (a, b, c, d) = (k * 2, k * 2 + 1, k * 2 + 2, k * 2 + 3);
         // Both windings: which side faces up depends on which way the river turns
         indices.extend_from_slice(&[a, c, b, b, c, d, a, b, c, b, d, c]);
     }
-    // Mist at the foot of each plunge (`rivers::terrace`): two upright sheets crossed over the
-    // pool, which the shader fills with drifting spray (a half width of 200 marks them)
-    for k in 1..p.len() {
-        let height = p[k].plunge - p[k - 1].plunge;
-        if height < 8.0 {
-            continue;
-        }
-        let dir = (p[k].xz - p[k - 1].xz).normalize_or(Vec2::X);
-        let foot = p[k].xz + dir * 2.0;
-        let (wide, tall) = ((height * 0.35).clamp(5.0, 14.0), (height * 0.45).clamp(6.0, 18.0));
-        for axis in [dir, Vec2::new(-dir.y, dir.x)] {
-            let base = positions.len() as u32;
-            for (u, v) in [(-1.0f32, 0.0f32), (1.0, 0.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let xz = foot + axis * wide * u;
-                positions.push([xz.x - centre.x, p[k].level - 1.0 + tall * v - centre.y, xz.y - centre.z]);
-                uvs.push([u, v]);
-                flow.push([0.0, 200.0]);
-            }
-            indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3, base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+    for k in 0..p.len() - 1 {
+        if plunges(k) {
+            falling_water(dem, &p[k], &p[k + 1], centre, &mut positions, &mut normals, &mut uvs, &mut flow, &mut indices);
         }
     }
-    let count = positions.len();
     Some((
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; count])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, flow)
             .with_inserted_indices(Indices::U32(indices)),
@@ -2896,7 +3034,10 @@ fn spawn_rivers(
     root: Entity,
 ) {
     use bevy::camera::visibility::VisibilityRange;
-    let material = materials.add(RiverMaterial { tint: Vec4::ONE });
+    let material = materials.add(RiverMaterial::new());
+    if std::env::var("FALLS_LIST").is_ok() {
+        list_falls(dem);
+    }
     for river in &dem.rivers.rivers {
         // Streams under 3 km2 stay under the canopy, unseen: no ribbon
         let area = river.points.last().map_or(1.0, |p| p.area);
