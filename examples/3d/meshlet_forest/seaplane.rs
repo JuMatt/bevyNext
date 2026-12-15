@@ -52,6 +52,11 @@ pub fn choose(on: bool) {
 
 /// A free flight in the seaplane is under way.
 pub fn flying(flight: Res<Flight>) -> bool {
+    aboard(&flight)
+}
+
+/// The same, for a system that has the flight at hand.
+pub fn aboard(flight: &Flight) -> bool {
     chosen() && flight.active == Some(Mode::Free) && !flight.on_foot
 }
 
@@ -150,6 +155,7 @@ struct EngineSound {
     rpm: sounds::Shared,
     volume: sounds::Shared,
     inside: sounds::Shared,
+    synthesised: bool,
 }
 
 /// A new free flight in the seaplane: in the air where the bird would have been, at 55 m/s with
@@ -611,7 +617,9 @@ pub fn animate(
     }
 }
 
-/// The engines heard: louder near, dulled from inside.
+/// The engines heard: recorded radials (`recordings::Engines`) when their loops are there, the
+/// synthesised ones (`sounds::Engine`) when not; from the pilot's seat, the cabin's drone. The
+/// air past it is the bird's wind, at the plane's airspeed (`apply_settings` sets its level).
 fn engine_sound(
     mut commands: Commands,
     flight: Res<Flight>,
@@ -619,18 +627,33 @@ fn engine_sound(
     plane: Res<Plane>,
     state: Res<State<Screen>>,
     sound: Option<Res<EngineSound>>,
+    clips: Res<recordings::Clips>,
     mut sources: ResMut<Assets<sounds::Engine>>,
+    mut recorded: ResMut<Assets<recordings::Engines>>,
+    winds: Option<Res<Sounds>>,
 ) {
-    let on = chosen() && flight.active == Some(Mode::Free) && !flight.on_foot && *state.get() == Screen::Playing;
+    let on = aboard(&flight) && *state.get() == Screen::Playing;
+    if on && let Some(w) = winds {
+        w.wind_speed.set(plane.airspeed);
+    }
     let Some(sound) = sound else {
-        if on {
-            let (rpm, volume, inside) = (sounds::Shared::new(0.0), sounds::Shared::new(0.0), sounds::Shared::new(0.0));
-            commands.spawn((AudioPlayer(sources.add(sounds::Engine { rpm: rpm.clone(), volume: volume.clone(), inside: inside.clone() })), PlaybackSettings::LOOP));
-            commands.insert_resource(EngineSound { rpm, volume, inside });
+        // (the choice waits for the loops' decoding, a second or two after the start)
+        if on && clips.decoded() {
+            let (rpm, volume, inside) = (sounds::Shared::new(plane.rpm), sounds::Shared::new(0.0), sounds::Shared::new(0.0));
+            let synthesised = !clips.have(&recordings::ENGINE_LOOPS);
+            // (endless: played once, not looped, see `sounds`)
+            if synthesised {
+                commands.spawn((AudioPlayer(sources.add(sounds::Engine { rpm: rpm.clone(), volume: volume.clone(), inside: inside.clone() })), PlaybackSettings::ONCE));
+            } else {
+                commands.spawn((AudioPlayer(recorded.add(recordings::Engines::new(&clips, rpm.clone(), inside.clone(), volume.clone()))), PlaybackSettings::ONCE));
+            }
+            commands.insert_resource(EngineSound { rpm, volume, inside, synthesised });
         }
         return;
     };
-    sound.rpm.set(if on { plane.rpm } else { 0.0 });
-    sound.volume.set(if on { 0.75 * settings.sfx_level as f32 / 10.0 } else { 0.0 });
+    // (the synthesised engines stop at rpm 0; the recorded keep their pitch and fall silent)
+    sound.rpm.set(if on || !sound.synthesised { plane.rpm } else { 0.0 });
+    let level = if sound.synthesised { 0.75 } else { 1.0 };
+    sound.volume.set(if on { level * settings.sfx_level as f32 / 10.0 } else { 0.0 });
     sound.inside.set(if plane.cockpit { 1.0 } else { 0.0 });
 }

@@ -43,6 +43,8 @@ mod dolphins;
 mod walk;
 /// The seaplane, a Grumman Goose, for free flight instead of the bird.
 mod seaplane;
+/// The recorded sounds: the sea, surf, forest and falls; the seaplane's engines, hull and radio.
+mod recordings;
 pub use walk::Eyes;
 #[path = "perched.rs"]
 mod perched;
@@ -640,7 +642,7 @@ impl Plugin for GamePlugin {
         }
         let (settings, bindings) = interface::load_options();
         let font = app.world().get_resource::<AssetServer>().map(|a| a.load("fonts/MonaSans-VariableFont.ttf")).unwrap_or_default();
-        app.add_plugins(seaplane::SeaplanePlugin);
+        app.add_plugins((seaplane::SeaplanePlugin, recordings::RecordingsPlugin));
         app.init_state::<Screen>()
             .insert_resource(settings)
             .insert_resource(bindings)
@@ -751,11 +753,12 @@ fn setup(
     let wind_volume = sounds::Shared::new(0.0);
     let music_volume = sounds::Shared::new(0.5);
     let music_track = sounds::Shared::new(1.0);
+    // (both endless: played once, not looped, see `sounds`)
     commands.spawn((
         AudioPlayer(winds.add(sounds::Wind { speed: wind_speed.clone(), volume: wind_volume.clone() })),
-        PlaybackSettings::LOOP,
+        PlaybackSettings::ONCE,
     ));
-    commands.spawn((AudioPlayer(musics.add(sounds::Music { volume: music_volume.clone(), track: music_track.clone() })), PlaybackSettings::LOOP));
+    commands.spawn((AudioPlayer(musics.add(sounds::Music { volume: music_volume.clone(), track: music_track.clone() })), PlaybackSettings::ONCE));
     if let Ok(dir) = std::env::var("MUSIC_DUMP") {
         use bevy::audio::Decodable;
         for track in 0..3 {
@@ -763,7 +766,7 @@ fn setup(
             sounds::dump(&format!("{dir}/music_{track}.wav"), m.decoder(), 20.0);
         }
         let w = sounds::Wind { speed: sounds::Shared::new(45.0), volume: sounds::Shared::new(1.0) };
-        sounds::dump(&format!("{dir}/wind_fast.wav"), w.decoder(), 6.0);
+        sounds::dump_channels(&format!("{dir}/wind_fast.wav"), w.decoder(), 6.0, 2);
         sounds::dump(&format!("{dir}/call.wav"), sounds::BirdCall.decoder(), 1.0);
     }
     commands.insert_resource(Sounds { wind_speed, wind_volume, music_volume, music_track, call: calls.add(sounds::BirdCall) });
@@ -1719,6 +1722,7 @@ fn apply_settings(
     sounds: Option<Res<Sounds>>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
     mut ui_scale: ResMut<UiScale>,
+    plane: Res<seaplane::Plane>,
 ) {
     use bevy::window::{MonitorSelection, WindowMode};
     if let Ok(mut window) = windows.single_mut() {
@@ -1746,11 +1750,15 @@ fn apply_settings(
         }
     }
     if let Some(s) = sounds {
-        // (the journey has its own score: the tunes of the other modes are not played over it)
-        let tunes = settings.music > 0 && flight.active != Some(Mode::Journey);
+        // (the journey has its own score, and the seaplane its radio: the tunes of the other modes
+        // are not played over them)
+        let aboard = seaplane::aboard(&flight);
+        let tunes = settings.music > 0 && flight.active != Some(Mode::Journey) && !aboard;
         s.music_volume.set(if tunes { 0.7 * settings.music_level as f32 / 10.0 } else { 0.0 });
-        // The wind only while flying, at the effects level
-        s.wind_volume.set(if playing { settings.sfx_level as f32 / 10.0 * (1.0 + 0.7 * air.asked) } else { 0.0 });
+        // The wind only while flying, at the effects level; past the seaplane, quieter (its
+        // engines are what is heard), and from its seat only a little (`seaplane` sets its speed)
+        let wind = if aboard { if plane.cockpit { 0.25 } else { 0.6 } } else { 1.0 + 0.4 * air.asked };
+        s.wind_volume.set(if playing { settings.sfx_level as f32 / 10.0 * wind } else { 0.0 });
         s.music_track.set(settings.music.saturating_sub(1) as f32);
     }
 }
@@ -1867,11 +1875,13 @@ fn start_flight(
     if let Ok(mut camera) = cameras.single_mut() {
         *camera = chase::from_the_start(&transform);
     }
-    // The tropicbird's call as it sets off
-    commands.spawn((
-        AudioPlayer(sounds.call.clone()),
-        PlaybackSettings::DESPAWN.with_volume(bevy::audio::Volume::Linear(settings.sfx_level as f32 / 10.0)),
-    ));
+    // The tropicbird's call as it sets off (not the seaplane's engines')
+    if !seaplane::aboard(&flight) {
+        commands.spawn((
+            AudioPlayer(sounds.call.clone()),
+            PlaybackSettings::DESPAWN.with_volume(bevy::audio::Volume::Linear(settings.sfx_level as f32 / 10.0)),
+        ));
+    }
     for e in &rings {
         commands.entity(e).despawn();
     }

@@ -234,12 +234,39 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
      (D-pad down, C): the pilot's seat (the right stick turns the head) or behind. It goes where its nose points; below 29 m/s it sinks. Afloat it rides the real waves (`SeaLevel::bed`),
      taxis, comes up onto the step, lifts off past 30 m/s with the stick back; it lands wherever there is water, a hard
      landing throws a splash; onto land or into trees it starts again where the flight began. Its hull draws a wake in the
-     water (`Ripples`), spray off its bows on the hump, foam behind the step (`afloat::Spray`). Its engines are heard
-     (`sounds::Engine`: nine firings in two turns, the blades' beat, the two engines out of step; dulled from inside).
+     water (`Ripples`), spray off its bows on the hump, foam behind the step (`afloat::Spray`). Its engines are heard:
+     recorded radials (below), the synthesised `sounds::Engine` (nine firings in two turns, the blades' beat, the two
+     engines out of step) when the recordings are not there.
+   - Its sounds and its radio (`recordings.rs`, asked 15 December with the repaint: "improve the sounds overall ... the
+     mixing is also all over the place", and "a jazzy 1950's instrumental track that could have been in a real plane at
+     that time"). Loops cut from public-domain (CC0) field recordings on Freesound by `docs/trade_wind/sound_loops.py`
+     (`fetch`, `loops`, `radio`; into `assets/trade_wind/audio`, not in the repository; credits in its `CREDITS.txt`):
+     outside, a propeller plane taxiing and a WWII fighter's radial run up; from the seat, a C-47's two radials idling
+     and run up, an airliner's takeoff power; each crossfaded over the rpm (equal power), its pitch with it, 9 dB from
+     idle to full. Water slapping the hull afloat, rushing past as it runs, higher the faster; a splash where it comes
+     down and where it lifts off. The radio: six of Kevin MacLeod's 1950s-style jazz pieces (incompetech.com, CC BY
+     4.0: "Night in Venice", "Cool Vibes", "George Street Shuffle", "Sidewalk Shade", "Vivacity", "Long Stroll"),
+     shuffled, each credited at the bottom of the screen as it starts ("ON THE RADIO ..."); clean from outside, from the
+     cockpit as a 1950s receiver gave the AM band (one channel, 300 Hz to 3 kHz, squeezed, a little hiss); paused with
+     the game, at the music's level. The bird's island tune, her call, her wings and her feet on the water are not heard
+     in the seaplane; the wind is, quieter.
+   - The world, for the bird too: the sea offshore (the Atlantic), surf on a tropical beach, water lapping at the shore,
+     a rainforest's morning, a big waterfall, all stereo, in place of the synthesised layers (their levels as before,
+     from `journey::world_sound`; the creatures' voices are still synthesised). The bird's wind: stereo now, its level
+     set by loudness and no longer clipping in a dive (it reached about -9 dBFS; -38 dB at a glide to -22 at 70 m/s).
+   - The mix, by loudness (LUFS, `recordings.rs`'s constants; each loop levelled to -20 by the script, its own level in
+     `levels.json`). Measured in the game with `SOUND_TAP=dir` (every source writes what it plays; the sum's short-term
+     loudness and peaks worked out from them): the seaplane outside, the engines about -21 at full power and the radio
+     about the same, the whole about -16 LUFS, peaks under -4 dBFS; from the cockpit the same within 2 dB; the bird at
+     25 m/s, the wind -27, her tune -24 to -29, the world about -32, the whole about -23; at 55 m/s, the wind -17.
+   - A leak found on the way: every endless sound was played looped (`PlaybackSettings::LOOP`), and a loop keeps all
+     it has played (rodio's `repeat_infinite` buffers its source to start it again): about 10 MB a minute for each of
+     six, some 3.5 GB an hour. They are played once now (they never end); the footprint stays flat in a long flight.
    - Looked at: from behind, flying and afloat; the cockpit; a takeoff from Huahine's lagoon and a landing at sea, filmed
      (`SEAPLANE_AUTO=takeoff|land|taxi` flies it for tests, `SEAPLANE_START=water`, `SEAPLANE_VIEW=cockpit`,
-     `SEAPLANE_LOG=1`; `FILM_BIRD=1` or films hide it with the bird). Not yet: the engines heard (made, not listened to),
-     the windshield's flat panes, the cockpit looked at in motion. Asked by the user while trying it (15 December): can
+     `SEAPLANE_LOG=1`; `FILM_BIRD=1` or films hide it with the bird). Not yet: the sounds listened to by a person,
+     the cockpit as finely made as the outside (its inner skin's arches, the windshield's flat panes, the panel's
+     colour), the cockpit looked at in motion. Asked by the user while trying it (15 December): can
      the water's waves give the takeoff and landing their drag where the hull meets them? (It rides them and draws its
      wake in them already; slams on each crest, spray off them, drag rising with the sea's state are not there.)
 1. **Free flight, after what the user finds in it** with the new light on. Once they are sure of it, what only the
@@ -971,7 +998,7 @@ Committed there since (branch `trade-wind`).
 - Light through the crests was narrowed to the peaks (it tinted the whole back of a swell
   teal); built, not yet looked at.
 - The perched bird's stand (`PERCH_STAND`, `PERCH_PITCH`): seen right on the masthead only.
-- The scratchpad (`/private/tmp/claude-501/s/868179190158/scratchpad/`: `build.sh`, `one.sh`,
+- The session's scratchpad (a temporary folder: `build.sh`, `one.sh`,
   `jstrip.sh`, `sea*.sh`, `analyse.py`, all stills) is temporary and may be gone: the scripts
   are a few lines each (build with the cargo line above; a still is the game run with
   `SCREENSHOT=path STILL_IMAGE=2 WARMUP_SECS=30` and the `JOURNEY*` switches).

@@ -1,6 +1,11 @@
-//! The flight game's sounds, synthesised as they play (no audio files): wind that rises with
-//! the bird's speed, a gentle island tune, the tropicbird's call at take-off, the journey's
-//! storm, and the world about the bird (sea, surf, forest, falls, birds, whales, the canoe).
+//! The flight game's sounds, synthesised as they play: wind that rises with the bird's speed, a
+//! gentle island tune, the tropicbird's call at take-off, the journey's storm, and the world
+//! about the bird (sea, surf, forest, falls, birds, whales, the canoe). Where recordings of the
+//! sea, the surf, the forest and the falls are there, they play instead (`recordings`).
+//!
+//! The sources here never end: they are played once (`PlaybackSettings::ONCE`), never looped,
+//! for a loop keeps every sample it has played (rodio's `repeat_infinite` buffers its source
+//! to start it again): some 10 MB a minute for each.
 
 use bevy::{
     audio::{ChannelCount, Decodable, SampleRate, Source},
@@ -62,6 +67,39 @@ macro_rules! mono_source {
     };
 }
 
+/// What a source plays, written as it plays when `SOUND_TAP=dir` is set: raw 32-bit floats at
+/// 44.1 kHz in `dir/name.f32` (`channels` interleaved), and in `dir/name.start` the second of
+/// the session it began at; so a flight's mix can be measured without ears (the game's own
+/// volume is in it, the sink's is not).
+pub struct Tap(Option<std::io::BufWriter<std::fs::File>>);
+
+impl Tap {
+    pub fn new(name: &str) -> Self {
+        static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let began = *BEGAN.get_or_init(std::time::Instant::now);
+        let Ok(dir) = std::env::var("SOUND_TAP") else {
+            return Self(None);
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(format!("{dir}/{name}.start"), format!("{}", began.elapsed().as_secs_f64()));
+        Self(std::fs::File::create(format!("{dir}/{name}.f32")).ok().map(std::io::BufWriter::new))
+    }
+    #[inline]
+    pub fn push(&mut self, x: f32) {
+        if let Some(w) = &mut self.0 {
+            use std::io::Write;
+            let _ = w.write_all(&x.to_le_bytes());
+        }
+    }
+}
+
+/// Rounds off what is loud instead of clipping it (all but untouched below a quarter of full
+/// scale, never past it).
+#[inline]
+pub fn soft(x: f32) -> f32 {
+    x / (1.0 + x * x).sqrt()
+}
+
 // ---- Wind ----
 
 /// Wind past the bird: `speed` in m/s, `volume` 0 to 1.
@@ -74,44 +112,94 @@ pub struct Wind {
 pub struct WindDecoder {
     wind: Wind,
     noise: Noise,
-    low: [f32; 3],
+    /// Each ear's three low-pass stages.
+    low: [[f32; 3]; 2],
     speed: f32,
     gust: f32,
     gust_target: f32,
+    /// The filtered noise's mean square, followed slowly: the level is set from it, so how loud
+    /// the wind is does not hang on how bright it is.
+    power: f32,
+    right: Option<f32>,
     t: u32,
+    tap: Tap,
 }
 
 impl Iterator for WindDecoder {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
+        if let Some(r) = self.right.take() {
+            return Some(r);
+        }
         // Follow the speed smoothly (a step in it would click)
         self.speed += (self.wind.speed.get() - self.speed) * 0.0005;
-        // Gusts: a slow random walk towards a new target every second or so
+        // Gusts: a slow random walk towards a new target every half second or so
         self.t += 1;
         if self.t % (RATE / 2) == 0 {
             self.gust_target = 0.6 + 0.4 * (self.noise.next() * 0.5 + 0.5);
         }
         self.gust += (self.gust_target - self.gust) * 0.00003;
         let s = (self.speed / 50.0).clamp(0.0, 1.5);
-        // Faster air: louder, and brighter (a higher cut-off)
+        // Faster air: brighter (a higher cut-off)
         let cutoff = 150.0 + 2200.0 * s * s * self.gust;
         let k = 1.0 - (-std::f32::consts::TAU * cutoff / RATE as f32).exp();
-        let mut x = self.noise.next();
-        for l in &mut self.low {
-            *l += (x - *l) * k;
-            x = *l;
+        // (the two ears hear mostly the same rush and a little of their own: wide, not split)
+        let common = self.noise.next();
+        let mut out = [0.0f32; 2];
+        for (side, o) in out.iter_mut().enumerate() {
+            let mut x = common * 0.8 + self.noise.next() * 0.6;
+            for l in &mut self.low[side] {
+                *l += (x - *l) * k;
+                x = *l;
+            }
+            *o = x;
         }
-        let level = (0.08 + 0.9 * s * s) * self.gust * self.wind.volume.get();
-        // (balanced against the music: at full speed about four times its level, not eight)
-        Some((x * level * 1.5).clamp(-1.0, 1.0))
+        self.power += ((out[0] * out[0] + out[1] * out[1]) * 0.5 - self.power) * 0.00005;
+        // How loud: a breath at a glide, a roar in a dive, rising ever more gently with speed
+        // (-38 dB at 10 m/s, -32 at 20, -27 at 35, -24 at 50, -22 at 70; a little louder than
+        // that as heard, the faster air being the brighter), give or take the gusts
+        let v = self.speed.max(0.0);
+        let db = -40.0 + 2.0 * (v / 10.0).min(1.0) + 18.0 * (1.0 - (-(v - 10.0).max(0.0) / 25.0).exp());
+        let level = 10f32.powf(db / 20.0) * (0.75 + 0.35 * self.gust) * self.wind.volume.get();
+        let norm = (1.0 / (self.power + 1.0e-7).sqrt()).min(80.0);
+        let [l, r] = out.map(|x| soft(x * norm * level));
+        self.tap.push(l);
+        self.tap.push(r);
+        self.right = Some(r);
+        Some(l)
     }
 }
-mono_source!(WindDecoder);
+
+impl Source for WindDecoder {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::new(2).unwrap()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        SampleRate::new(RATE).unwrap()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
 
 impl Decodable for Wind {
     type Decoder = WindDecoder;
     fn decoder(&self) -> WindDecoder {
-        WindDecoder { wind: self.clone(), noise: Noise(0x1234_5678), low: [0.0; 3], speed: 0.0, gust: 0.8, gust_target: 0.8, t: 0 }
+        WindDecoder {
+            wind: self.clone(),
+            noise: Noise(0x1234_5678),
+            low: [[0.0; 3]; 2],
+            speed: 0.0,
+            gust: 0.8,
+            gust_target: 0.8,
+            power: 0.003,
+            right: None,
+            t: 0,
+            tap: Tap::new("wind"),
+        }
     }
 }
 
@@ -130,6 +218,7 @@ pub struct Engine {
 }
 
 pub struct EngineDecoder {
+    tap: Tap,
     engine: Engine,
     noise: Noise,
     rpm: f32,
@@ -187,7 +276,9 @@ impl Iterator for EngineDecoder {
         // (a gentle top cut and a soft clip: it is loud, not harsh)
         self.out_low += (mix - self.out_low) * 0.35;
         let loud = (0.25 + 0.75 * (self.rpm / 2200.0).min(1.0)) * self.level;
-        Some((self.out_low * loud * 0.9).tanh() * 0.8)
+        let x = (self.out_low * loud * 0.9).tanh() * 0.8;
+        self.tap.push(x);
+        Some(x)
     }
 }
 mono_source!(EngineDecoder);
@@ -207,6 +298,7 @@ impl Decodable for Engine {
             cylinders: [1.0, 0.86, 0.95, 0.78, 1.0, 0.9, 0.82, 0.97, 0.88],
             hum: [0.0; 2],
             out_low: 0.0,
+            tap: Tap::new("engine_synth"),
         }
     }
 }
@@ -342,6 +434,7 @@ impl Pluck {
 }
 
 pub struct MusicDecoder {
+    tap: Tap,
     music: Music,
     track: u32,
     ambient: Ambient,
@@ -379,7 +472,9 @@ impl Iterator for MusicDecoder {
             self.lead.clear();
         }
         if track > 0 {
-            return Some((self.ambient.next() * self.music.volume.get()).clamp(-1.0, 1.0));
+            let x = (self.ambient.next() * self.music.volume.get()).clamp(-1.0, 1.0);
+            self.tap.push(x);
+            return Some(x);
         }
         // 84 beats a minute, eighth notes; a chord per bar
         let eighth = (RATE as f32 * 60.0 / 84.0 / 2.0) as u64;
@@ -437,7 +532,9 @@ impl Iterator for MusicDecoder {
             out += (p.sin() + 0.3 * (2.0 * p).sin()) * *env * 0.09;
             *env *= 0.99985;
         }
-        Some((out * self.music.volume.get()).clamp(-1.0, 1.0))
+        let x = (out * self.music.volume.get()).clamp(-1.0, 1.0);
+        self.tap.push(x);
+        Some(x)
     }
 }
 mono_source!(MusicDecoder);
@@ -455,6 +552,7 @@ impl Decodable for Music {
             lead: Vec::new(),
             bass: (0.0, 0.0, 0.0),
             sample: 0,
+            tap: Tap::new("music"),
         }
     }
 }
@@ -709,7 +807,16 @@ pub struct Scene {
     pub village: Shared,
     pub flap: Shared,
     pub beat: Shared,
+    /// Calm water at a shore (a lagoon's): its lapping, heard only from the recordings.
+    pub lapping: Shared,
+    /// 1 when the recorded sea, surf, forest and falls play (`recordings`): their synthesised
+    /// layers are left out then.
+    pub recorded: Shared,
 }
+
+/// The world's sound levels, shared with whatever else plays from them (the recordings).
+#[derive(Resource, Clone)]
+pub struct SceneLevels(pub Scene);
 
 /// A one-pole low-pass's coefficient for a cut-off in hertz.
 fn pole(cutoff: f32) -> f32 {
@@ -782,6 +889,7 @@ struct Breaker {
 }
 
 pub struct SceneDecoder {
+    tap: Tap,
     scene: Scene,
     noise: Noise,
     t: u64,
@@ -973,6 +1081,7 @@ impl Iterator for SceneDecoder {
         let wanted = [s.sea.get(), s.surf.get(), s.skim.get(), s.forest.get(), s.falls.get(), s.colony.get(), s.whale.get(), s.dolphin.get(), s.canoe.get(), s.village.get(), s.flap.get()];
         let volume = s.volume.get();
         let beat = s.beat.get();
+        let recorded = s.recorded.get() > 0.5;
         let mut heard = 0.0f32;
         for (l, w) in self.level.iter_mut().zip(wanted) {
             *l += (w.clamp(0.0, 1.0) - *l) * 0.00012;
@@ -998,7 +1107,7 @@ impl Iterator for SceneDecoder {
         let mut out = 0.0;
 
         // The sea under the bird: the swell's slow wash, a hiss at each crest
-        if sea > 0.001 {
+        if sea > 0.001 && !recorded {
             let swell = 0.5 + 0.5 * (time * TAU_F / 8.3 + 1.3 * (time * TAU_F / 23.0).sin()).sin();
             let l0 = self.lp(0, a, 330.0);
             let l1 = self.lp(1, b, 1100.0);
@@ -1009,7 +1118,7 @@ impl Iterator for SceneDecoder {
         }
 
         // Surf: one wave after another rising, breaking and running out
-        if surf > 0.001 {
+        if surf > 0.001 && !recorded {
             let l3 = self.lp(3, a, 150.0);
             let l4 = self.lp(4, c, 650.0);
             let l5 = self.lp(5, c, 5200.0);
@@ -1043,7 +1152,7 @@ impl Iterator for SceneDecoder {
         }
 
         // The forest: leaves in the wind, insects, and its birds
-        if forest > 0.001 {
+        if forest > 0.001 && !recorded {
             let l8 = self.lp(8, b, 900.0);
             let l9 = self.lp(9, b, 3800.0);
             let leaves = (l9 - l8) * (0.3 + 0.7 * self.gust) * 0.16;
@@ -1059,7 +1168,7 @@ impl Iterator for SceneDecoder {
         }
 
         // Falling water: a steady roar, with a rumble under it
-        if falls > 0.001 {
+        if falls > 0.001 && !recorded {
             let l11 = self.lp(11, a, 140.0);
             let l12 = self.lp(12, c, 2600.0);
             let l13 = self.lp(13, c, 260.0);
@@ -1179,7 +1288,9 @@ impl Iterator for SceneDecoder {
         }
         let x = out * volume;
         // (loud moments are rounded off, not clipped)
-        Some(x / (1.0 + x.abs() * 0.6))
+        let x = x / (1.0 + x.abs() * 0.6);
+        self.tap.push(x);
+        Some(x)
     }
 }
 mono_source!(SceneDecoder);
@@ -1212,6 +1323,7 @@ impl Decodable for Scene {
             wing: 0.0,
             gust: 0.5,
             gust_target: 0.5,
+            tap: Tap::new("scene"),
         }
     }
 }
@@ -2150,7 +2262,12 @@ impl Decodable for Score {
 
 /// Writes `seconds` of a decoder to a 16-bit mono WAV (`MUSIC_DUMP`, for checking levels).
 pub fn dump(path: &str, samples: impl Iterator<Item = f32>, seconds: f32) {
-    let n = (seconds * RATE as f32) as usize;
+    dump_channels(path, samples, seconds, 1);
+}
+
+/// [`dump`] for a source of `channels` channels (interleaved).
+pub fn dump_channels(path: &str, samples: impl Iterator<Item = f32>, seconds: f32, channels: u16) {
+    let n = (seconds * RATE as f32) as usize * channels as usize;
     let data: Vec<i16> = samples.take(n).map(|x| (x.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
     let mut out = Vec::with_capacity(44 + data.len() * 2);
     let bytes = (data.len() * 2) as u32;
@@ -2159,10 +2276,10 @@ pub fn dump(path: &str, samples: impl Iterator<Item = f32>, seconds: f32) {
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
     out.extend_from_slice(&RATE.to_le_bytes());
-    out.extend_from_slice(&(RATE * 2).to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&(RATE * 2 * channels as u32).to_le_bytes());
+    out.extend_from_slice(&(2 * channels).to_le_bytes());
     out.extend_from_slice(&16u16.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&bytes.to_le_bytes());

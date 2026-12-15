@@ -3728,7 +3728,8 @@ struct StormSound {
 fn storm_sound(mut commands: Commands, mut storms: ResMut<Assets<crate::sounds::Storm>>) {
     let rain = crate::sounds::Shared::new(0.0);
     let thunder = crate::sounds::Shared::new(0.0);
-    commands.spawn((AudioPlayer(storms.add(crate::sounds::Storm { rain: rain.clone(), thunder: thunder.clone() })), PlaybackSettings::LOOP));
+    // (endless: played once, not looped, see `sounds`)
+    commands.spawn((AudioPlayer(storms.add(crate::sounds::Storm { rain: rain.clone(), thunder: thunder.clone() })), PlaybackSettings::ONCE));
     commands.insert_resource(StormSound { rain, thunder, claps: 0.0 });
 }
 
@@ -3882,7 +3883,7 @@ struct ScoreSound(crate::sounds::Score);
 
 fn score_setup(mut commands: Commands, mut scores: ResMut<Assets<crate::sounds::Score>>) {
     let score = crate::sounds::Score::default();
-    commands.spawn((AudioPlayer(scores.add(score.clone())), PlaybackSettings::LOOP));
+    commands.spawn((AudioPlayer(scores.add(score.clone())), PlaybackSettings::ONCE));
     commands.insert_resource(ScoreSound(score));
 }
 
@@ -4207,7 +4208,8 @@ fn world_sound_setup(mut commands: Commands, mut scenes: ResMut<Assets<crate::so
     use crate::sounds::{Scene, Shot, ShotKind};
     use bevy::audio::Decodable as _;
     let scene = Scene::default();
-    commands.spawn((AudioPlayer(scenes.add(scene.clone())), PlaybackSettings::LOOP));
+    commands.spawn((AudioPlayer(scenes.add(scene.clone())), PlaybackSettings::ONCE));
+    commands.insert_resource(crate::sounds::SceneLevels(scene.clone()));
     let mut shot = |kind, size| shots.add(Shot { kind, size });
     let sound = WorldSound {
         scene,
@@ -4316,12 +4318,16 @@ fn world_sound(
     // The sea: loud close over it, gone a few hundred metres up or inland
     let shore = if at_sea { dem.coast_distance(x, z) } else { dem.inland_distance(x, z) };
     let low = (-(here.y - 1.0).max(0.0) / 70.0).exp();
-    s.sea.set(if at_sea { 0.25 + 0.75 * low } else { near(shore, 120.0) * (-(here.y - ground).max(0.0) / 120.0).exp() * 0.6 });
+    s.sea.set(if at_sea { 0.1 + 0.9 * low } else { near(shore, 120.0) * (-(here.y - ground).max(0.0) / 120.0).exp() * 0.6 });
     // Surf: on the shore and on the reef's crest, by how hard the sea breaks there
     let reef = if at_sea { dem.reef_offset(x, z).abs() } else { 1.0e6 };
     let breaking = near(shore, 110.0).max(near(reef, 140.0));
     s.surf.set(breaking * (0.35 + 0.65 * dem.surf(x, z)) * (-(here.y - ground).max(0.0) / 260.0).exp());
-    let flying = matches!(bird.perch, Perch::Flying);
+    // Calm water at the shore (a lagoon's, where the sea does not break): its lapping, close
+    let calm = 1.0 - dem.surf(x, z).clamp(0.0, 1.0);
+    s.lapping.set(near(shore, 35.0) * calm * (-(here.y - ground).max(0.0) / 30.0).exp());
+    // (the bird's own: her feet on the water, her wings; not the seaplane's)
+    let flying = matches!(bird.perch, Perch::Flying) && !super::seaplane::aboard(&flight);
     s.skim.set(if flying && at_sea && here.y < 0.75 { (bird.speed / 22.0).clamp(0.3, 1.0) } else { 0.0 });
     // The forest: under and just over the trees
     let over = (here.y - ground).max(0.0);
