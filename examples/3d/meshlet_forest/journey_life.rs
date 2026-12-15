@@ -337,6 +337,11 @@ pub struct Rig {
 }
 
 impl Rig {
+    /// The rig of a bird whose model (the scene under it) is `model`: its wings `phase` radians
+    /// into their beat, its streamers `wave` into their ripple.
+    pub fn new(model: Entity, phase: f32, wave: f32) -> Self {
+        Self { model: Some(model), phase, wave, ..default() }
+    }
     /// Its wings are shut.
     pub fn shut(&self) -> bool {
         self.fold > 0.965

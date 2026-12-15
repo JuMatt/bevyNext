@@ -4386,9 +4386,14 @@ fn world_sound(
         }
     };
     let mut played = 0;
+    // (free flight hears only the calls of the birds that come out to meet her: `visitors.rs`)
+    let free = flight.active == Some(Mode::Free);
     for (kind, size, at) in heard {
-        if !journey || played >= 3 {
+        if played >= 3 {
             break;
+        }
+        if !journey && !(free && kind == ShotKind::Reply) {
+            continue;
         }
         let d = at.distance(here);
         match kind {
@@ -4413,7 +4418,7 @@ fn world_sound(
                     play(&mut commands, &sound.reply[((size - 0.9) / 0.3 * 2.99).clamp(0.0, 2.0) as usize], near(d, 140.0).max(0.3));
                     played += 1;
                     // (its visual twin: a caption, and a tick at the screen's edge toward it)
-                    captions.push("ANSWER", Some(origin.render(at)));
+                    captions.push(if journey { "ANSWER" } else { "CALL" }, Some(origin.render(at)));
                 }
             }
             ShotKind::Chime => {

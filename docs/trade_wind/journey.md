@@ -228,6 +228,26 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
   view over Taha'a is back to 38.5 ms (44.1 with every tree marked, 38.8 with none); along the shores the trees
   behind the beaches keep the finer detail within 120 m of the eye.
 
+### 15 December, night: birds that come out to meet her
+
+- "did you add the birds comign sometimes to fly near me ?": no, only the story had them (wild terns that join the
+  flock when called). Then: "yeah but only when i approach a island from the city, they need to stay around 30
+  seconds, and enter and exit the camera gracefully" (read as "from the sea"). `visitors.rs`, free flight only, as
+  the bird: once she has been out on the open sea, more than 1.8 km from any land, and comes in towards a coast,
+  1.2 km off it, closing on it, below 400 m, two or three of her kind come (the first approach of a flight always,
+  one in two after that; `VISITORS=2` every time, `VISITORS=0` never). Each sets out from where the camera does not
+  see it, behind her and above, wide on its own side (other ways round if the camera looks there), overtakes in a
+  long shallow glide, calls on the way (the story's answering call, now heard in free flight too, and only that),
+  and settles a few metres to her side and a little ahead, where the picture has it (a share of the camera's width,
+  so it stays in the picture whatever the speed and the lens). Half a minute there, drifting about its place, then
+  each in turn banks away outwards and falls behind, and is taken away only once the picture no longer has it (or
+  1.5 km off). If she lands, walks or boards the seaplane they leave at once. The story's flock birds: the player's
+  model, the story's wing work (`journey_life::rigs`, run in free flight as well). The model is loaded at the start
+  and kept, and drawn even out of the picture: in the first film the birds were in their places some seconds before
+  they were drawn there (their model loading behind Moorea's trees as they streamed in), which would have been a
+  pop. `VISITORS_LOG=1` says what they do, `2` where each is about her four times a second: on the way in they keep
+  within 0.3 to 0.6 m of their path, in place within 0.1 to 0.2 m. Not yet judged by the user.
+
 ### What remains, in this order
 
 0. **The seaplane: first version in** (asked 15 December, after the Leeward Islands: a Grumman G-21 Goose, "about
@@ -1117,6 +1137,7 @@ set up (sky, props, flock): judge looks from runs that start at the chapter's fi
 | `chase.rs` | The camera behind the bird, of free flight and of the journey, and the player's turn round her. |
 | `journey_air.rs` | Rising air: ridge lift from the elevation model, placed thermals, wave lift, the gust front, valley wind. One function, `air_at`. |
 | `journey_life.rs` | Everything alive or afloat: the canoe and its crew, the flock, the bird pile, the frigatebird, flying fish, the whales, rays, drift, the settlement of the epilogue. |
+| `visitors.rs` | Free flight: two or three birds of her kind that come out to meet her when she comes in to an island from the open sea, stay half a minute beside her and go. |
 | `dolphins.rs` | The dolphins: how they swim, breathe, leap and spin, their pods (feeding, at the bows, resting), what they do to the water. Their skin is `trade_wind_dolphin.wesl`. |
 | `afloat.rs` | The sea as what flies, floats and swims meets it: its height, read back from the GPU (`SeaLevel`), and the drops and foam thrown up (`Spray`). |
 | `boil.rs`, `wave.rs` | A school of small fish driven to the surface (chapter 2); the wave at Teahupo'o (chapter 6 and free flight). |
@@ -1388,6 +1409,8 @@ Added on 12 and 13 December:
   much of the picture jumped.
 - `PLANT_LIST=x,z`: the plants nearest to that place, and where to stand to see each crown from
   `PLANT_FAR` metres.
+- `VISITORS=0` or `2`: never, or at every approach, the birds that come out to meet her (`visitors.rs`);
+  `VISITORS_LOG=1`: what they do; `2`: where each is about her, four times a second.
 - `DOLPHINS=0`: none in free flight. `DOLPHIN_CAM=metres,height,bearing[,which]`: the eye keeps with
   one of them. `DOLPHIN_LOG=2`: small red balls where the sea is thought to be.
 - `SEA_LEVEL=1`: the same about the bird and under the canoe. `CREST_SPRAY=rate` (26).

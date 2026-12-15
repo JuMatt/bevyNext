@@ -45,6 +45,8 @@ mod walk;
 mod seaplane;
 /// The recorded sounds: the sea, surf, forest and falls; the seaplane's engines, hull and radio.
 mod recordings;
+/// Birds of her kind that come out to meet her as she comes in to an island from the sea.
+mod visitors;
 pub use walk::Eyes;
 #[path = "perched.rs"]
 mod perched;
@@ -674,7 +676,7 @@ impl Plugin for GamePlugin {
                 shift_game.after(super::origin::rebase).before(bevy::transform::TransformSystems::Propagate),
             )
             .add_systems(Startup, setup)
-            .add_plugins((afloat::AfloatPlugin, perched::PerchedPlugin, boil::BoilPlugin, wave::WavePlugin, dolphins::DolphinsPlugin))
+            .add_plugins((afloat::AfloatPlugin, perched::PerchedPlugin, boil::BoilPlugin, wave::WavePlugin, dolphins::DolphinsPlugin, visitors::VisitorsPlugin))
             .add_systems(Last, log_pose.run_if(|| std::env::var("GAME_LOG").is_ok()))
             .add_systems(Update, chase::log.after(interface::pause).run_if(|| std::env::var_os("CAMERA_LOG").is_some()).run_if(in_state(Screen::Playing)))
             .add_systems(Update, (read_controls, build_course).chain())
