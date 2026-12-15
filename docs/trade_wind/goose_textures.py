@@ -240,13 +240,15 @@ for (s0, s1, t0, t1, both) in ((6.62, 7.44, 0.40, 0.74, False), (0.35, 0.85, 0.8
         edge = inside & ~core
         hull.height[edge] = -0.002
         hull.dirt[edge] *= 0.5
-# The main wheels' wells: a dark recess round each wheel (at station 4.55, parameter 0.36), its rim
-for at in (0.36 / 2, 1 - 0.36 / 2):
-    ds = (ss - 4.55) / 0.40
-    dt = (hull.u - at) * 4.2 / 0.40
+# Round the main wheels' wells (station 4.55, parameter 0.454; the wells are geometry): grime
+# thrown off the tyres, darkest just outside the lips, a little more below and behind them
+for at in (0.454 / 2, 1 - 0.454 / 2):
+    ds = ss - 4.55
+    dt = (hull.u - at) * 4.24
     r = np.sqrt(ds * ds + dt * dt)
-    hull.paint(np.clip((1.0 - r) / 0.04, 0, 1), srgb((22, 22, 24)), rough=0.8, metal=0.0)
-    hull.height = np.where(np.abs(r - 1.0) < 0.03, -0.002, hull.height)
+    below = (hull.u < at) if at < 0.5 else (hull.u > at)
+    ring = np.exp(-((r - 0.42) / 0.035) ** 2) * 0.35 + np.exp(-((r - 0.45) / 0.16) ** 2) * below * (0.6 + 0.4 * (ds > 0)) * 0.22
+    hull.paint(np.clip(ring * (0.7 + 0.3 * fractal(hull.u.shape, 30, 77, 3)), 0, 1), srgb((70, 66, 60)), rough=0.7)
 # Wear: along the seams, the chines, the nose (spray), round the door
 near = np.clip(1.0 - hull.dirt, 0, 1) * 3.0 + np.exp(-((tt - T_CHINE) / 0.02) ** 2) + 0.8 * np.clip(1.0 - ss / 1.2, 0, 1)
 hull.wear(near, 0.55, 11)
@@ -286,6 +288,38 @@ for f in (0.12, 0.45, 0.70):
         wing.seam_v(at)
         wing.rivets_along_u(at)
 wing.wear(np.clip(1.0 - wing.dirt, 0, 1) * 2.0 + np.exp(-((xc - 0.0) / 0.04) ** 2) * 1.5, 0.35, 21)
+
+
+def stencil(skin, words, font, x0, chord, height_m, colour, metres_u, metres_v):
+    """A stencil on the wing's top: `words` from span x0 (m) outboard, at chord fraction `chord`,
+    `height_m` tall, read standing at the trailing edge (its top towards the leading edge)."""
+    f = ImageFont.truetype(font, 160)
+    box = f.getbbox(words)
+    tw, th = box[2] - box[0] + 8, box[3] - box[1] + 8
+    img = Image.new("L", (tw, th), 0)
+    ImageDraw.Draw(img).text((4 - box[0], 4 - box[1]), words, font=f, fill=255)
+    t = np.asarray(img, np.float32) / 255.0
+    width_m = height_m * tw / th
+    # (the left wing's are written from the tip in: x0 is where the words begin, reading rightwards)
+    u0 = (x0 + HALF) / metres_u
+    u1 = u0 + width_m / metres_u
+    v_mid = 0.5 * (1 - chord)
+    v_top = v_mid + 0.5 * height_m / metres_v
+    v_bot = v_mid - 0.5 * height_m / metres_v
+    sel = (skin.u >= u0) & (skin.u <= u1) & (skin.v >= v_bot) & (skin.v <= v_top)
+    xx = (skin.u[sel] - u0) / (u1 - u0)
+    yy = (v_top - skin.v[sel]) / (v_top - v_bot)
+    a = t[np.clip((yy * (th - 1)).astype(int), 0, th - 1), np.clip((xx * (tw - 1)).astype(int), 0, tw - 1)]
+    mask = np.zeros(skin.u.shape, np.float32)
+    mask[sel] = a
+    skin.paint(mask * 0.9, colour, rough=0.4, metal=0.0)
+
+
+# Stencils: NO STEP outboard of the walkways near the trailing edge; the fuel caps' grade beside them
+for x0 in (-1.95, 1.40):
+    stencil(wing, "NO STEP", futura, x0, 0.80, 0.055, srgb((24, 24, 26)), SPAN, 2 * ROOT_C)
+for x in (-3.35, -1.45, 1.45, 3.35):
+    stencil(wing, "FUEL  100 OCT.", futura, x + 0.11, 0.32, 0.03, DEEP_RED, SPAN, 2 * ROOT_C)
 wing.write()
 
 # ------------------------------------------------------------------------------------------------

@@ -204,6 +204,20 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
   Huahine. Not looked at: sunset there, on foot there, the motus close to.
 
 
+### 15 December, evening: the lagoons' coral, the forest's middle distance
+
+- "the rocks under water look ok up close but kinda bad from far away ... like a repeted ugly asset": the lagoon
+  floor's coral heads were the terrain shader's `crowns`, one dome in every 26 m cell, all of a size; seen from a
+  few hundred metres up, a grid of dots. Now `coral_heads`: each cell's head its own height (most low, a few tall:
+  sand between), size and long axis, in fields and runs (a 230 m and a 75 m pattern) with bare sand between.
+  Judged on stills over Taha'a's lagoon from 800 m, before and after.
+- "i wish the jungle details drawing distance would be more generous in the 30m - 400m area, less blocky": past
+  a hundred metres or so a crown is drawn with its coarser levels (voxel faces where its leaves were), as the 2 px
+  error allows. Tried and not kept: 1 px everywhere (13 ms more a frame, 39 to 51, and the middle distance mushier,
+  its leaves under a pixel); half the error within 150 m, the whole from 400 m (`cull_shared.wesl`, consistent:
+  the allowed error rises with distance), 7 ms more for a change seen only side by side. Waiting for the user's
+  capture of what reads as blocky to them.
+
 ### What remains, in this order
 
 0. **The seaplane: first version in** (asked 15 December, after the Leeward Islands: a Grumman G-21 Goose, "about
@@ -259,6 +273,21 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
      loudness and peaks worked out from them): the seaplane outside, the engines about -21 at full power and the radio
      about the same, the whole about -16 LUFS, peaks under -4 dBFS; from the cockpit the same within 2 dB; the bird at
      25 m/s, the wind -27, her tune -24 to -29, the world about -32, the whole about -23; at 55 m/s, the wind -17.
+   - After the user's flight in it (15 December, evening): "i saw you kept the bird inside the plane ... get rid of
+     that": `perched::change` showed her flying model again every frame (it knew nothing of the seaplane), so she rode
+     inside the hull; both of hers stay hidden while it flies. Its speeds the G-21's ("Max Speed: 201 mph ... 323
+     km/h, Cruise Speed: ~191 mph ... 307 km/h"): the air's drag 0.686 (was 1.05, which held it near 275 km/h level
+     at full throttle, faster only diving), so full throttle settles at 323 km/h and nine tenths of it, where a flight
+     in the air now begins, at 306 (checked: it holds 85 m/s hands off); no faster than some 400 km/h in a dive.
+     "make the seaplane more detailed, also the wheel look like shit. add fine details overall": the main wheels in
+     real wells cut in the hull (a dark cup, a lip), each a ribbed tyre with its sidewall bead on a cast wheel of
+     fourteen spokes, hub cap, bolts and nut, the brake drum behind, as the user's reference film shows them; the tail
+     wheel a tyre in a fork on its castor; the engines' faces grey nose cases and heads on dark finned barrels, two
+     pushrod tubes each, the ignition harness's ring and leads, behind a dark cowl lining; the radio's wire from the
+     mast to the fin with its insulators and the loop aerial's housing on the roof; fuel caps, NO STEP and FUEL 100
+     OCT. stencils on the wing; the landing light in the left wing's leading edge; the oil coolers' scoops; the bow's
+     cleat, the towing eye, the cabin door's handle (`build_fine_details`, placed by rays onto the parts). Not yet:
+     the cockpit as fine as the outside (its inner skin round the glazing reads as wide flat arches).
    - A leak found on the way: every endless sound was played looped (`PlaybackSettings::LOOP`), and a loop keeps all
      it has played (rodio's `repeat_infinite` buffers its source to start it again): about 10 MB a minute for each of
      six, some 3.5 GB an hour. They are played once now (they never end); the footprint stays flat in a long flight.

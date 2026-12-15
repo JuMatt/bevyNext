@@ -292,6 +292,42 @@ fn crowns(p: vec2<f32>, size: f32) -> vec3<f32> {
     return best;
 }
 
+/// Coral heads as a lagoon has them, one at most in each cell `size` across, but how tall each
+/// stands (most low, a few tall: cells of sand between), how big it is and which way it is drawn
+/// out (up to 1.6 times as long as wide) are the cell's own: never a pattern, near or far (the
+/// user: "they look like a repeated ugly asset from far away"). (slope x, slope y, height) as
+/// `crowns`; no head reaches past the next cell, so the 3 x 3 search finds them all.
+fn coral_heads(p: vec2<f32>, size: f32) -> vec3<f32> {
+    let g = p / size;
+    let cell = floor(g);
+    var best = vec3<f32>(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let c = cell + vec2<f32>(f32(i), f32(j));
+            // (wrapped every 4096 cells: map coordinates are too large for the hash's `sin`)
+            let w = c - 4096.0 * floor(c / 4096.0);
+            let r = hash2(w);
+            let s = hash2(w + vec2<f32>(17.0, 31.0));
+            let centre = c + 0.2 + r * 0.6;
+            let a = s.x * 6.2832;
+            let axis = vec2<f32>(cos(a), sin(a));
+            let o = g - centre;
+            let local = vec2<f32>(dot(o, axis), dot(o, vec2<f32>(-axis.y, axis.x)));
+            let stretch = 1.0 + 0.6 * fract(s.y * 7.13 + r.y);
+            let radius = 0.28 + 0.47 * r.x * r.x;
+            let d = local / (radius * vec2<f32>(stretch, 1.0 / sqrt(stretch)));
+            let h = 1.0 - dot(d, d);
+            let dome = sqrt(max(h, 0.0));
+            let tall = 0.2 + 1.1 * s.y * s.y;
+            if dome * tall > best.z {
+                let slope = d / max(dome, 0.25);
+                best = vec3<f32>(slope.x * axis.x - slope.y * axis.y, slope.x * axis.y + slope.y * axis.x, dome * tall);
+            }
+        }
+    }
+    return best;
+}
+
 /// The nearest plant of a scatter `size` metres apart around `p`: (offset from its centre over
 /// its radius, x and y; its height, 0 in the gaps to 1 at its top; its own number, 0 to 1).
 fn plant_cell(p: vec2<f32>, size: f32) -> vec4<f32> {
@@ -1357,13 +1393,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // blurred black smudge)
         let much = 1.0 - saturate(sand_share);
         let sway = (vec2<f32>(value_noise(pm / 3.7 + 51.0), value_noise(pm / 3.7 + 83.0)) - 0.5) * 3.2;
-        let wide = crowns(q * 0.5 + sway, 13.0);
-        let some = crowns(r * pm + sway * 0.8, 5.2);
+        let wide = coral_heads(q * 0.5 + sway, 13.0);
+        let some = coral_heads(r * pm + sway * 0.8, 5.2);
         let few = crowns(pm + sway * 0.4 + 17.0, 1.9);
         let w_some = 1.0 - smoothstep(1.6, 4.6, size);
         let w_few = 1.0 - smoothstep(0.6, 1.7, size);
-        let stands = 0.5 * wide.z + 0.3 * mix(0.6, some.z, w_some) + 0.2 * mix(0.6, few.z, w_few)
-            + (value_noise(pm / 27.0 + 7.0) - 0.5) * 0.5 + (mix(0.5, value_noise(pm / 1.1 + 3.0), w_few) - 0.5) * 0.16;
+        // (and in fields and runs, sand between: they stand where the lagoon's currents and floor
+        // let them, thick in one place, none for a hundred metres in the next)
+        let fields = value_noise(pm / 230.0 + 4.0) * 0.6 + value_noise(r * pm / 75.0 + 8.0) * 0.4;
+        let stands = 0.5 * wide.z + 0.3 * mix(0.45, some.z, w_some) + 0.2 * mix(0.6, few.z, w_few) + (fields - 0.42) * 0.85
+            + (value_noise(pm / 27.0 + 7.0) - 0.5) * 0.4 + (mix(0.5, value_noise(pm / 1.1 + 3.0), w_few) - 0.5) * 0.16;
         let line = mix(0.98, 0.14, pow(much, 0.8));
         let soft = 0.025 + 0.05 * saturate(size / 2.0);
         let living = smoothstep(line - soft, line + soft, stands) * step(0.02, much);

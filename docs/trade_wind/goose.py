@@ -308,6 +308,69 @@ def in_opening(s, t):
     return any(a <= s <= b and c <= t <= d for (a, b, c, d) in OPENINGS)
 
 
+# The main wheels' wells: round holes in the hull's sides forward of the step, low under the wing
+# (as on the Goose: the wheel folds up into its well, its outer side at the skin), each a dark cup
+WHEEL_S, WHEEL_T = 4.55, 0.454      # the wells' middles: station, section parameter
+WELL_R = 0.37                       # the hole's radius over the skin (m)
+
+
+def _arc_table(s, t0=0.15, t1=0.80, n=650):
+    ts = [t0 + (t1 - t0) * k / n for k in range(n + 1)]
+    pts = section(s, ts)
+    acc = [0.0]
+    for (x0, z0), (x1, z1) in zip(pts, pts[1:]):
+        acc.append(acc[-1] + math.hypot(x1 - x0, z1 - z0))
+    return ts, acc
+
+
+_WT, _WA = _arc_table(WHEEL_S)
+
+
+def _arc_at(t):
+    """Metres along the wells' section, from its first sample to parameter t."""
+    ts, acc = _WT, _WA
+    if t <= ts[0]:
+        return acc[0] - (ts[0] - t) * 2.0
+    if t >= ts[-1]:
+        return acc[-1] + (t - ts[-1]) * 2.0
+    k = min(max(int((t - ts[0]) / (ts[-1] - ts[0]) * (len(ts) - 1)), 0), len(ts) - 2)
+    f = (t - ts[k]) / (ts[k + 1] - ts[k])
+    return acc[k] + (acc[k + 1] - acc[k]) * f
+
+
+def _t_at_arc(a):
+    ts, acc = _WT, _WA
+    if a <= acc[0]:
+        return ts[0]
+    if a >= acc[-1]:
+        return ts[-1]
+    lo, hi = 0, len(acc) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if acc[mid] < a:
+            lo = mid
+        else:
+            hi = mid
+    return ts[lo] + (ts[hi] - ts[lo]) * (a - acc[lo]) / max(acc[hi] - acc[lo], 1e-9)
+
+
+WELL_ARC = _arc_at(WHEEL_T)
+
+
+def in_well(s, t, r=WELL_R):
+    """Whether a point of the skin (station, parameter) lies within r of a well's middle."""
+    ds = s - WHEEL_S
+    if abs(ds) > r + 0.05:
+        return False
+    du = _arc_at(t) - WELL_ARC
+    return ds * ds + du * du < r * r
+
+
+def on_skin(ds, du, side, out=0.0):
+    """The skin `ds` metres aft and `du` metres up it from a well's middle (`out` off it)."""
+    return hull_point(WHEEL_S + ds, _t_at_arc(WELL_ARC + du), side, out)
+
+
 def build_hull():
     stations = hull_stations()
     ts = hull_params()
@@ -330,6 +393,7 @@ def build_hull():
     vs = [[bm.verts.new(p) for p in ring] for ring in rings]
     uv_layer = bm.loops.layers.uv.verify()
     faces_glass = []
+    faces_well = []
     for i in range(len(rings) - 1):
         s_mid = 0.5 * (stations[i] + stations[i + 1])
         for j in range(n):
@@ -354,6 +418,8 @@ def build_hull():
                 loop[uv_layer].uv = ((tj[b] if side[b] > 0 else 2.0 - tj[b]) * 0.5, stations[a] / LENGTH)
             if key == "glass":
                 faces_glass.append(f)
+            elif in_well(s_mid, t_mid):
+                faces_well.append(f)
     # Close the bow and the stern with fans
     for ring_vs, rev in ((vs[0], True), (vs[-1], False)):
         c = bm.verts.new(sum((v.co for v in ring_vs), Vector()) / len(ring_vs))
@@ -369,7 +435,7 @@ def build_hull():
         nv = [glass_bm.verts.new(c) for c in coords]
         glass_bm.faces.new(nv)
     bmesh.ops.remove_doubles(glass_bm, verts=glass_bm.verts[:], dist=1e-5)
-    bmesh.ops.delete(bm, geom=faces_glass, context="FACES_ONLY")
+    bmesh.ops.delete(bm, geom=faces_glass + faces_well, context="FACES_ONLY")
     hull = new_object("hull", bm, smooth_angle=35)
     for key, idx in sorted(o_mats.items(), key=lambda kv: kv[1]):
         # ("hull": the painted skin, put on by `paint_skin`)
@@ -658,6 +724,36 @@ PROP_S = 2.05     # propeller plane station
 COWL_R = 0.66
 
 
+MAT["well"] = material("goose_well", srgb(36, 37, 38), 0.2, 0.8, double=True)
+MAT["wheel"] = material("goose_wheel", srgb(58, 60, 62), 0.6, 0.42, double=True)
+MAT["tyre"] = material("goose_tyre", srgb(31, 31, 32), 0.0, 0.8, double=True)
+MAT["lip"] = material("goose_lip", srgb(236, 233, 224), 0.0, 0.32, double=True)
+MAT["engine_grey"] = material("goose_engine_grey", srgb(128, 130, 133), 0.85, 0.38)
+
+
+def tube(bm, p0, p1, r, segments=8, mat=None):
+    """A round bar from p0 to p1."""
+    axis = p1 - p0
+    side = axis.cross(Vector((0, 0, 1)))
+    if side.length < 1e-6:
+        side = axis.cross(Vector((1, 0, 0)))
+    rings = lathe([(0.0, r), (axis.length, r)], segments, p0, axis, side)
+    loft(bm, rings, closed=True, cap_start=True, cap_end=True, mat_of=(lambda i, j: mat) if mat is not None else None)
+
+
+def bar(bm, p0, p1, across, w0, w1, d, mat=None):
+    """A flat bar from p0 to p1, `w0` to `w1` wide along `across`, `d` deep."""
+    axis = (p1 - p0).normalized()
+    deep = axis.cross(across).normalized()
+    rings = []
+    for (p, w) in ((p0, w0), (p1, w1)):
+        rings.append([p + across * (sx * w / 2) + deep * (sy * d / 2) for (sx, sy) in ((1, 1), (-1, 1), (-1, -1), (1, -1))])
+    loft(bm, rings, closed=True, cap_start=True, cap_end=True, mat_of=(lambda i, j: mat) if mat is not None else None)
+
+
+MAT["cowl_lining"] = material("goose_cowl_lining", srgb(40, 40, 42), 0.5, 0.6, double=True)
+
+
 def build_nacelle(sgn):
     bm = bmesh.new()
     axis_pt = P(sgn * ENGINE_X, PROP_S, ENGINE_H)
@@ -667,11 +763,13 @@ def build_nacelle(sgn):
              (1.35, 0.56), (1.65, 0.46), (1.95, 0.33), (2.20, 0.18), (2.36, 0.04)]
     rings = lathe(outer, 48, axis_pt, axis, Vector((1, 0, 0)))
     loft(bm, rings, closed=True, cap_end=True, mat_of=lambda i, j: 1 if i < 3 else 0)
-    # the cowl's inner lip (seen from in front): a short sleeve inward
-    inner = [(0.30, 0.56), (0.36, 0.53), (0.55, 0.52)]
-    rings = lathe(inner, 48, axis_pt, axis, Vector((1, 0, 0)))
-    loft(bm, list(reversed(rings)), closed=True)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    # the cowl's lining seen in its mouth, a dark sleeve, its own object (not the skin's paint)
+    lb = bmesh.new()
+    inner = [(0.30, 0.56), (0.36, 0.53), (0.55, 0.52), (0.62, 0.515)]
+    loft(lb, list(reversed(lathe(inner, 48, axis_pt, axis, Vector((1, 0, 0))))), closed=True)
+    lining = new_object("cowl_lining_left" if sgn < 0 else "cowl_lining_right", lb, smooth_angle=40)
+    lining.data.materials.append(MAT["cowl_lining"])
     o = new_object("nacelle_left" if sgn < 0 else "nacelle_right", bm, smooth_angle=40)
     o.data.materials.append(MAT["paint"])
     o.data.materials.append(MAT["stripe"])
@@ -679,18 +777,28 @@ def build_nacelle(sgn):
 
 
 def build_engine(sgn):
-    """The engine face behind the cowl's mouth: the nose case and nine finned cylinders."""
+    """The engine face behind the cowl's mouth: the grey nose case, nine dark finned cylinders with
+    their grey heads, two pushrod tubes each in front of them, the ignition harness's ring round
+    the nose case and a lead from it to each cylinder."""
     bm = bmesh.new()
+    GREY, DARK, BRIGHT = 0, 1, 2
     c = P(sgn * ENGINE_X, PROP_S, ENGINE_H)
     axis = Vector((0, -1, 0))
     # nose case (reduction gear dome) and crankcase
     dome = [(0.12, 0.0), (0.13, 0.08), (0.16, 0.13), (0.22, 0.16), (0.32, 0.18), (0.42, 0.26), (0.62, 0.27), (0.70, 0.0)]
-    rings = lathe(dome, 32, c, axis, Vector((1, 0, 0)))
-    loft(bm, rings, closed=True)
-    # cylinders: barrel with fins and a head, radially at 40 degree steps
+    loft(bm, lathe(dome, 32, c, axis, Vector((1, 0, 0))), closed=True, mat_of=lambda i, j: GREY)
+    # the harness's ring round the nose case
+    ring_c = c + axis * 0.44
+    for q in range(36):
+        a0, a1 = 2 * math.pi * q / 36, 2 * math.pi * (q + 1) / 36
+        p0 = ring_c + (Vector((1, 0, 0)) * math.cos(a0) + Vector((0, 0, 1)) * math.sin(a0)) * 0.285
+        p1 = ring_c + (Vector((1, 0, 0)) * math.cos(a1) + Vector((0, 0, 1)) * math.sin(a1)) * 0.285
+        tube(bm, p0, p1, 0.013, 6, mat=BRIGHT)
     for k in range(9):
         a = 2 * math.pi * k / 9
         d = Vector((math.cos(a), 0, math.sin(a)))
+        u = Vector((0, 1, 0))
+        v = d.cross(u).normalized()
         base = c + axis * 0.58 + d * 0.21
         for f in range(13):
             r = 0.082 if f % 2 == 0 else 0.066
@@ -698,19 +806,24 @@ def build_engine(sgn):
             z0 = 0.02 * f
             ring_pts = []
             seg = 16
-            u = Vector((0, 1, 0))
-            v = d.cross(u).normalized()
             for side_r, off in ((r0, z0), (r, z0 + 0.004), (r, z0 + 0.026), (r0, z0 + 0.03)):
                 ring_pts.append([base + d * off + (u * math.cos(2 * math.pi * q / seg) + v * math.sin(2 * math.pi * q / seg)) * side_r for q in range(seg)])
-            loft(bm, ring_pts, closed=True)
+            loft(bm, ring_pts, closed=True, mat_of=lambda i, j: DARK)
         # head with its rocker boxes
         head = base + d * 0.26
         hr = [(0.0, 0.085), (0.04, 0.09), (0.09, 0.075), (0.11, 0.0)]
-        rings = lathe(hr, 16, head, d, Vector((0, 1, 0)))
-        loft(bm, rings, closed=True)
+        loft(bm, lathe(hr, 16, head, d, Vector((0, 1, 0))), closed=True, mat_of=lambda i, j: GREY)
+        for sx in (-1, 1):
+            box = head + d * 0.06 + v * (sx * 0.05) - axis * 0.06
+            bar(bm, box - d * 0.03, box + d * 0.03, v, 0.05, 0.05, 0.04, mat=GREY)
+            # the pushrod tube, in front of the barrel from the crankcase to the rocker box
+            tube(bm, c + axis * 0.47 + d * 0.22 + v * (sx * 0.035), box - axis * 0.01, 0.011, 6, mat=BRIGHT)
+        # the plug lead from the harness to the head
+        tube(bm, ring_c + d * 0.285, head + d * 0.02 - axis * 0.075, 0.006, 5, mat=DARK)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     o = new_object("engine_left" if sgn < 0 else "engine_right", bm, smooth_angle=50)
-    o.data.materials.append(MAT["dark_metal"])
+    for key in ("engine_grey", "dark_metal", "metal"):
+        o.data.materials.append(MAT[key])
     return o
 
 
@@ -947,33 +1060,83 @@ tailplane, elevator = build_tailplane()
 # Wheels in their wells, the tail wheel, lights, the pitot and the radio mast
 
 def build_wheels():
+    """The main wheels folded up into their wells, as the Goose's ride: a ribbed tyre, a cast
+    wheel of fourteen spokes, its hub cap and bolts, the brake drum behind; the cup of the well
+    and its lip. The tail wheel in its fork under the hull's tail."""
+    slots = ["tyre", "wheel", "metal", "dark_metal", "well", "lip"]
+    T, W, M, D, WL, PT = range(6)
     bm = bmesh.new()
-    for sgn in (1, -1):
-        s, h = 4.55, 0.78
-        (x, z), = section(s, [0.36])
-        # (its outer face out at the skin, as the Goose's wheels sit in their wells)
-        c = P(sgn * (x + 0.0), s, h)
-        tyre = []
-        for k in range(32):
-            a = 2 * math.pi * k / 32
-            tyre.append((0.075 * math.cos(a), 0.29 + 0.07 * math.sin(a)))
-        rings = []
-        for k in range(32):
-            a = 2 * math.pi * k / 32
-            rad = Vector((0, math.cos(a), math.sin(a)))
-            rings.append([c + Vector((sgn * ty, 0, 0)) + rad * tr for (ty, tr) in tyre])
-        loft(bm, rings, closed=True)
-    # tail wheel
-    c = P(0, 9.6, keel(9.6) - 0.05)
-    rings = []
-    for k in range(24):
-        a = 2 * math.pi * k / 24
-        rad = Vector((0, math.cos(a), math.sin(a)))
-        rings.append([c + Vector((0.04 * math.cos(2 * math.pi * q / 12), 0, 0)) + rad * (0.13 + 0.04 * math.sin(2 * math.pi * q / 12)) for q in range(12)])
-    loft(bm, rings, closed=True)
+    def at(i, j, m):
+        return m
+    for side in (1, -1):
+        c0 = on_skin(0.0, 0.0, side)
+        n0 = (on_skin(0.0, 0.0, side, 0.05) - c0).normalized()
+        fwd = Vector((0, 1, 0))
+        fwd = (fwd - n0 * n0.dot(fwd)).normalized()
+        up = n0.cross(fwd).normalized()
+        circle = [2 * math.pi * k / 48 for k in range(48)]
+        # the well: a cup 30 cm deep, dark; its lip a raised ring over the hole's edge
+        rim = [on_skin(-(WELL_R - 0.015) * math.cos(a), (WELL_R - 0.015) * math.sin(a), side, -0.004) for a in circle]
+        back = [p - n0 * 0.30 for p in rim]
+        loft(bm, [rim, back], closed=True, mat_of=lambda i, j: WL)
+        middle = bm.verts.new(c0 - n0 * 0.30)
+        vb = [bm.verts.new(p) for p in back]
+        for k in range(48):
+            f = bm.faces.new((middle, vb[(k + 1) % 48], vb[k]))
+            f.material_index = WL
+        lip = []
+        for (r, out) in ((WELL_R - 0.026, -0.012), (WELL_R - 0.02, 0.003), (WELL_R + 0.004, 0.0045), (WELL_R + 0.026, 0.0012), (WELL_R + 0.031, -0.001)):
+            lip.append([on_skin(-r * math.cos(a), r * math.sin(a), side, out) for a in circle])
+        loft(bm, lip, closed=True, mat_of=lambda i, j: PT)
+        # the wheel: its axle 6.5 cm in, so the tyre's outer side stands 3 cm out of the skin
+        axle = c0 - n0 * 0.065
+        tyre = [(-0.07, 0.20), (-0.088, 0.225), (-0.095, 0.26), (-0.092, 0.295), (-0.08, 0.32), (-0.06, 0.334),
+                (-0.045, 0.337), (-0.04, 0.332), (-0.033, 0.332), (-0.028, 0.339), (-0.008, 0.340), (-0.004, 0.335),
+                (0.004, 0.335), (0.008, 0.340), (0.028, 0.339), (0.033, 0.332), (0.04, 0.332), (0.045, 0.337),
+                (0.06, 0.334), (0.08, 0.32), (0.092, 0.295), (0.095, 0.26), (0.088, 0.225), (0.07, 0.20)]
+        loft(bm, lathe(tyre, 72, axle, n0, fwd), closed=True, mat_of=lambda i, j: T)
+        # the sidewall's raised bead ring
+        loft(bm, lathe([(0.0937, 0.278), (0.0975, 0.282), (0.0965, 0.288), (0.0928, 0.29)], 72, axle, n0, fwd), closed=True, mat_of=lambda i, j: T)
+        # the rim and its flange, the hub, the brake drum's face behind the spokes
+        rim_prof = [(-0.07, 0.20), (-0.06, 0.18), (0.05, 0.178), (0.074, 0.186), (0.083, 0.198), (0.081, 0.206), (0.072, 0.203)]
+        loft(bm, lathe(rim_prof, 72, axle, n0, fwd), closed=True, mat_of=lambda i, j: W)
+        loft(bm, lathe([(-0.05, 0.085), (0.055, 0.085), (0.064, 0.074)], 32, axle, n0, fwd), closed=True, mat_of=lambda i, j: W)
+        loft(bm, lathe([(0.0, 0.085), (0.0, 0.178)], 48, axle, n0, fwd), closed=True, mat_of=lambda i, j: D)
+        cap = [(0.064, 0.07), (0.076, 0.068), (0.087, 0.056), (0.095, 0.036), (0.098, 0.012), (0.0985, 0.0)]
+        loft(bm, lathe(cap, 32, axle, n0, fwd), closed=True, mat_of=lambda i, j: M)
+        # fourteen spokes, dished a little: further out at the hub than at the rim
+        for k in range(14):
+            a = 2 * math.pi * (k + 0.25) / 14
+            d = fwd * math.cos(a) + up * math.sin(a)
+            across = n0.cross(d).normalized()
+            bar(bm, axle + d * 0.082 + n0 * 0.058, axle + d * 0.181 + n0 * 0.044, across, 0.024, 0.014, 0.012, mat=W)
+        # six bolts round the hub cap, the axle's nut
+        for k in range(6):
+            a = 2 * math.pi * k / 6
+            d = fwd * math.cos(a) + up * math.sin(a)
+            p = axle + d * 0.075 + n0 * 0.066
+            tube(bm, p, p + n0 * 0.012, 0.008, 6, mat=M)
+        tube(bm, axle + n0 * 0.096, axle + n0 * 0.112, 0.02, 6, mat=D)
+    # The tail wheel: a small ribbed tyre in a fork under the hull's tail, on its castor
+    st = 9.55
+    kz = keel(st)
+    centre = P(0, st, kz - 0.07)
+    xa = Vector((1, 0, 0))
+    small = [(-0.035, 0.07), (-0.042, 0.085), (-0.044, 0.105), (-0.036, 0.122), (-0.02, 0.13), (0.0, 0.131),
+             (0.02, 0.13), (0.036, 0.122), (0.044, 0.105), (0.042, 0.085), (0.035, 0.07)]
+    loft(bm, lathe(small, 40, centre, xa, Vector((0, 1, 0))), closed=True, mat_of=lambda i, j: T)
+    loft(bm, lathe([(-0.036, 0.07), (-0.03, 0.05), (0.03, 0.05), (0.036, 0.07)], 32, centre, xa, Vector((0, 1, 0))), closed=True, mat_of=lambda i, j: W)
+    for sx in (-1, 1):
+        p0 = centre + xa * (sx * 0.06)
+        p1 = P(sx * 0.06, st - 0.12, kz + 0.06)
+        bar(bm, p0, p1, Vector((0, 1, 0)), 0.05, 0.06, 0.014, mat=D)
+        tube(bm, centre + xa * (sx * 0.075), centre + xa * (sx * 0.045), 0.02, 8, mat=D)
+    bar(bm, P(-0.075, st - 0.12, kz + 0.06), P(0.075, st - 0.12, kz + 0.06), Vector((0, 1, 0)), 0.07, 0.07, 0.03, mat=D)
+    tube(bm, P(0, st - 0.12, kz + 0.06), P(0, st - 0.10, kz + 0.25), 0.03, 10, mat=D)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-    o = new_object("wheels", bm, smooth_angle=50)
-    o.data.materials.append(MAT["rubber"])
+    o = new_object("wheels", bm, smooth_angle=40)
+    for key in slots:
+        o.data.materials.append(MAT[key])
     return o
 
 
@@ -1549,34 +1712,120 @@ def build_cowl_details():
 build_cowl_details()
 
 
-def build_wheel_hubs():
-    """The main wheels' hubs and spokes in their wells, as a working aeroplane's show."""
+def hit(obj, origin, direction, distance=8.0):
+    """Where a ray from `origin` along `direction` first meets `obj` (built in place: its frame is
+    the world's), and the surface's normal there; None if it misses."""
+    ok, loc, nrm, _ = obj.ray_cast(origin, direction.normalized(), distance=distance)
+    return (loc, nrm.normalized()) if ok else None
+
+
+def frame_of(n):
+    """Two directions across a normal."""
+    a = n.cross(Vector((0, 0, 1)))
+    if a.length < 1e-3:
+        a = n.cross(Vector((1, 0, 0)))
+    a.normalize()
+    return a, n.cross(a).normalized()
+
+
+def build_fine_details():
+    """What a close look finds: the radio's wire from the mast to the fin, with its insulators, and
+    the loop aerial's housing on the roof (the radio the jazz comes in on); the fuel tanks' caps on
+    the wing; the landing light in the left wing's leading edge; the oil coolers' scoops under the
+    nacelles; the bow's mooring cleat and the towing eye on the stem; the cabin door's handle."""
+    bpy.context.view_layer.update()
     bm = bmesh.new()
-    for sgn in (1, -1):
-        s, h = 4.55, 0.78
-        (x, z), = section(s, [0.36])
-        c = P(sgn * (x + 0.0), s, h)
-        out = Vector((sgn, 0, 0))
-        # hub disc and drum
-        for (off, r0, r1) in ((0.045, 0.0, 0.13), (0.05, 0.13, 0.24)):
-            rings = []
-            for r in (r0, r1):
-                rings.append([c + out * off + (Vector((0, math.cos(2 * math.pi * k / 32), math.sin(2 * math.pi * k / 32)))) * r for k in range(32)])
-            loft(bm, rings, closed=True)
-        # twelve spokes
-        for k in range(12):
-            a = 2 * math.pi * k / 12
-            d = Vector((0, math.cos(a), math.sin(a)))
-            t = Vector((0, -math.sin(a), math.cos(a)))
-            q = [c + out * 0.06 + d * 0.06 + t * 0.012, c + out * 0.06 + d * 0.24 + t * 0.012,
-                 c + out * 0.06 + d * 0.24 - t * 0.012, c + out * 0.06 + d * 0.06 - t * 0.012]
-            bm.faces.new([bm.verts.new(v) for v in q])
+    CH, BK, GL, RD, DK, WH = range(6)
+    # the wire: from the mast's tip to the fin's leading edge near its top
+    m0 = P(0, 2.55, 2.12)
+    tip = m0 + Vector((0, -0.4, 1)).normalized() * 0.42
+    at_fin = hit(fin, P(0, FIN_TOP_S - 1.5, FIN_TOP_H - 0.12), Vector((0, -1, 0)))
+    end = at_fin[0] + Vector((0, 0.01, 0)) if at_fin else P(0, FIN_TOP_S + 0.1, FIN_TOP_H - 0.12)
+    tube(bm, tip, end, 0.0045, 6, mat=BK)
+    for f in (0.06, 0.94):
+        q = tip.lerp(end, f)
+        d = (end - tip).normalized()
+        tube(bm, q - d * 0.04, q + d * 0.04, 0.012, 8, mat=WH)
+    # the loop aerial's teardrop on the roof behind the cockpit
+    roof = hit(hull, P(0, 3.25, 3.5), Vector((0, 0, -1)))
+    if roof:
+        base = roof[0]
+        drop = [(-0.24, 0.0), (-0.22, 0.03), (-0.15, 0.06), (-0.04, 0.07), (0.08, 0.06), (0.18, 0.035), (0.24, 0.0)]
+        loft(bm, lathe(drop, 20, base + Vector((0, 0, 0.11)), Vector((0, -1, 0)), Vector((1, 0, 0))), closed=True, mat_of=lambda i, j: RD)
+        bar(bm, base - Vector((0, 0, 0.01)), base + Vector((0, 0, 0.06)), Vector((0, 1, 0)), 0.16, 0.12, 0.02, mat=RD)
+    # fuel caps: two each side, on the wing's top a third back
+    for x in (-3.35, -1.45, 1.45, 3.35):
+        c, le, h, tw, th = wing_station(abs(x))
+        top = hit(wing, P(x, le + 0.32 * c, h + 1.0), Vector((0, 0, -1)))
+        if not top:
+            continue
+        p0, n = top
+        a, b = frame_of(n)
+        loft(bm, lathe([(0.0, 0.072), (0.006, 0.07), (0.009, 0.055), (0.011, 0.02), (0.0115, 0.0)], 24, p0 - n * 0.002, n, a), closed=True, mat_of=lambda i, j: CH)
+        bar(bm, p0 + n * 0.012 - a * 0.035, p0 + n * 0.012 + a * 0.035, b, 0.014, 0.014, 0.008, mat=BK)
+    # the landing light in the left wing's leading edge
+    c, le, h, tw, th = wing_station(3.75)
+    front = hit(wing, P(-3.75, le - 1.0, h + 0.01), Vector((0, -1, 0)))
+    if front:
+        p0, n = front
+        a, b = frame_of(n)
+        loft(bm, lathe([(-0.03, 0.10), (0.002, 0.10), (0.004, 0.092), (0.0, 0.085)], 32, p0, n, a), closed=True, mat_of=lambda i, j: CH)
+        loft(bm, lathe([(-0.03, 0.085), (-0.03, 0.0)], 32, p0, n, a), closed=True, mat_of=lambda i, j: CH)
+        loft(bm, lathe([(-0.004, 0.086), (-0.004, 0.0)], 32, p0, n, a), closed=True, mat_of=lambda i, j: GL)
+    # the oil coolers' scoops under the nacelles, behind the cowls
+    for sgn, nac in zip((-1, 1), nacelles):
+        under = hit(nac, P(sgn * ENGINE_X, PROP_S + 1.05, ENGINE_H - 2.0), Vector((0, 0, 1)))
+        if not under:
+            continue
+        z0 = under[0].z
+        rings = []
+        for (ds, w, lo, hi) in ((0.92, 0.12, -0.11, 0.03), (0.98, 0.125, -0.115, 0.03), (1.25, 0.11, -0.09, 0.03), (1.55, 0.07, -0.02, 0.03)):
+            y = S0 - (PROP_S + ds)
+            rings.append([Vector((sgn * ENGINE_X + w * sx, y, z0 + (lo if sz < 0 else hi))) for (sx, sz) in ((1, 1), (-1, 1), (-1, -1), (1, -1))])
+        loft(bm, rings, closed=True, cap_start=True, mat_of=lambda i, j: RD)
+        # (its mouth dark)
+        y = S0 - (PROP_S + 0.925)
+        q = [Vector((sgn * ENGINE_X + 0.105 * sx, y, z0 + (0.0 if sz > 0 else -0.095))) for (sx, sz) in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+        f = bm.faces.new([bm.verts.new(v) for v in q])
+        f.material_index = BK
+    # the bow's mooring cleat, and the towing eye on the stem
+    deck = hit(hull, P(0, 0.62, 3.0), Vector((0, 0, -1)))
+    if deck:
+        p0, n = deck
+        bar(bm, p0 + Vector((0, 0.07, 0)), p0 - Vector((0, 0.07, 0)), Vector((1, 0, 0)), 0.045, 0.045, 0.012, mat=CH)
+        for sy in (-1, 1):
+            post = p0 + Vector((0, 0.025 * sy, 0))
+            tube(bm, post, post + n * 0.05, 0.011, 8, mat=CH)
+            bar(bm, post + n * 0.05, post + n * 0.05 + Vector((0, 0.06 * sy, 0)), Vector((1, 0, 0)), 0.016, 0.01, 0.014, mat=CH)
+    stem = hit(hull, P(0, -1.0, 0.72), Vector((0, -1, 0)))
+    if stem:
+        p0, n = stem
+        a, b = frame_of(n)
+        centre = p0 + n * 0.03
+        for q in range(16):
+            a0, a1 = 2 * math.pi * q / 16, 2 * math.pi * (q + 1) / 16
+            tube(bm, centre + (n * math.cos(a0) + Vector((0, 0, 1)) * math.sin(a0)) * 0.028,
+                 centre + (n * math.cos(a1) + Vector((0, 0, 1)) * math.sin(a1)) * 0.028, 0.007, 6, mat=CH)
+    # the cabin door's handle (left side, aft of the wing)
+    p0 = hull_point(7.30, 0.57, -1, 0.0)
+    p1 = hull_point(7.30, 0.57, -1, 0.05)
+    n = (p1 - p0).normalized()
+    along = Vector((0, -1, 0))
+    for d in (-0.05, 0.05):
+        tube(bm, p0 + along * d, p0 + along * d + n * 0.03, 0.007, 6, mat=CH)
+    tube(bm, p0 + along * -0.065 + n * 0.03, p0 + along * 0.065 + n * 0.03, 0.009, 8, mat=CH)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-    o = new_object("wheel_hubs", bm, smooth_angle=40)
-    o.data.materials.append(MAT["metal"])
+    o = new_object("fine_details", bm, smooth_angle=45)
+    for key in ("cap", "black", "glass", "red", "dark_metal", "paint"):
+        o.data.materials.append(MAT[key])
+    return o
 
 
-build_wheel_hubs()
+# (the small fittings: aluminium worn dull, not a mirror: polished, the caps showed the sky's blue)
+MAT["cap"] = material("goose_cap", srgb(176, 178, 182), 0.8, 0.42)
+build_fine_details()
+
+
 
 # ------------------------------------------------------------------------------------------------
 # Skin detail: panel seams and rivet heads as normal maps, drawn along the parts' own parameters
@@ -1829,6 +2078,11 @@ if PREVIEW:
         "nose": ((3.2, 7.5, 1.4), (0, 2.0, 0.6), "PERSP", 0),
         "cockpit": (tuple(P(*EYE)), tuple(P(EYE[0] + 0.05, 1.0, 1.36)), "PERSP", -1),
         "panel": (tuple(P(-0.15, 2.05, 1.45)), tuple(P(-0.15, 1.6, 1.02)), "PERSP", -2),
+        "wheel": (tuple(P(2.3, 4.0, 0.75)), tuple(P(0.8, 4.55, 0.86)), "PERSP", 0),
+        "wheel_low": (tuple(P(1.9, 5.6, 0.2)), tuple(P(0.8, 4.55, 0.86)), "PERSP", 0),
+        "tailwheel": (tuple(P(1.2, 8.6, 0.6)), tuple(P(0, 9.55, 1.15)), "PERSP", 0),
+        "engine": (tuple(P(ENGINE_X + 1.6, PROP_S - 3.2, ENGINE_H + 0.5)), tuple(P(ENGINE_X, PROP_S + 0.3, ENGINE_H)), "PERSP", 0),
+        "tail": (tuple(P(2.5, 12.6, 2.6)), tuple(P(0, 9.8, 2.2)), "PERSP", 0),
     }
     for name, (pos, target, kind, scale) in shots.items():
         cam.location = pos

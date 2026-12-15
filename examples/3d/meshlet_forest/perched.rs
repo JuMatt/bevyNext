@@ -73,6 +73,7 @@ fn add_hers(mut commands: Commands, server: Res<AssetServer>, birds: Query<Entit
 fn change(
     time: Res<Time>,
     controls: Res<Controls>,
+    flight: Res<super::Flight>,
     birds: Query<(&Bird, &Transform), Without<Perched>>,
     mut flying: Query<&mut Visibility, (With<RiggedBird>, Without<Perched>)>,
     mut stood: Query<(&mut Perched, &mut Transform, &mut Visibility), (With<Hers>, Without<RiggedBird>)>,
@@ -90,7 +91,8 @@ fn change(
     } && perched.weights.is_some();
     let wanted = if on { Visibility::Inherited } else { Visibility::Hidden };
     visible.set_if_neq(wanted);
-    let other = if on { Visibility::Hidden } else { Visibility::Inherited };
+    // (neither of hers while the seaplane flies in her place: it carries her entity)
+    let other = if on || super::seaplane::aboard(&flight) { Visibility::Hidden } else { Visibility::Inherited };
     for mut v in &mut flying {
         v.set_if_neq(other);
     }

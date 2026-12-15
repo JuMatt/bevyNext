@@ -35,7 +35,13 @@ const DRAFT: f32 = 0.45;
 /// (m/s)^2): some 85 m/s flat out level, 300 km/h, about the Goose's.
 const MASS: f32 = 3600.0;
 const THRUST: f32 = 10000.0;
-const AIR_DRAG: f32 = 1.05;
+/// Its drag in the air (N per (m/s)^2): with [`THRUST`]'s fall with speed, level flight at full
+/// throttle settles at 323 km/h and at nine tenths (the cruise, where a flight begins) at 306,
+/// the G-21's 201 and 191 mph.
+const AIR_DRAG: f32 = 0.686;
+/// The cruise's throttle and speed, where a flight in the air begins.
+const CRUISE_THROTTLE: f32 = 0.9;
+const CRUISE: f32 = 85.0;
 /// Below this airspeed (m/s) the wing gives way.
 const STALL: f32 = 29.0;
 
@@ -110,8 +116,8 @@ pub struct Plane {
 impl Default for Plane {
     fn default() -> Self {
         Self {
-            throttle: 0.65,
-            rpm: 1900.0,
+            throttle: CRUISE_THROTTLE,
+            rpm: 650.0 + 1550.0 * CRUISE_THROTTLE,
             velocity: Vec3::ZERO,
             airspeed: 0.0,
             on_water: false,
@@ -158,8 +164,8 @@ struct EngineSound {
     synthesised: bool,
 }
 
-/// A new free flight in the seaplane: in the air where the bird would have been, at 55 m/s with
-/// two thirds of the throttle; the eye behind it.
+/// A new free flight in the seaplane: in the air where the bird would have been, at its cruise
+/// (306 km/h, nine tenths of the throttle); the eye behind it.
 fn begin(mut commands: Commands, new: Option<Res<NewFlight>>, flight: Res<Flight>, mut plane: ResMut<Plane>, mut birds: Query<&mut Transform, With<Bird>>) {
     if new.is_none() {
         return;
@@ -172,7 +178,7 @@ fn begin(mut commands: Commands, new: Option<Res<NewFlight>>, flight: Res<Flight
     let keep = plane.bird_scale;
     // (`SEAPLANE_VIEW=cockpit`: from the pilot's seat from the start)
     let cockpit = plane.cockpit || env_or("SEAPLANE_VIEW", String::new()) == "cockpit";
-    *plane = Plane { velocity: *t.forward() * 55.0, airspeed: 55.0, start: *t, bird_scale: keep, cockpit, ..default() };
+    *plane = Plane { velocity: *t.forward() * CRUISE, airspeed: CRUISE, throttle: CRUISE_THROTTLE, rpm: 650.0 + 1550.0 * CRUISE_THROTTLE, start: *t, bird_scale: keep, cockpit, ..default() };
     // `SEAPLANE_START=water`: afloat under the spot, the engines idling, the nose level
     if env_or("SEAPLANE_START", String::new()) == "water" {
         let dir = t.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
@@ -411,7 +417,8 @@ pub fn fly(
         // Speed: thrust against drag, gravity along the path
         let f = *t.forward();
         let accel = (thrust - AIR_DRAG * speed * speed) / MASS - 9.81 * f.y;
-        let new_speed = (speed + accel * dt).clamp(0.0, 130.0);
+        // (and in a dive no faster than some 400 km/h)
+        let new_speed = (speed + accel * dt).clamp(0.0, 110.0);
         // where it points, and a sink as the wing gives way
         let sink_target = (1.0 - lift) * 14.0;
         let sink_now = (f.y * plane.airspeed - plane.velocity.y).max(0.0);
@@ -440,9 +447,9 @@ pub fn fly(
             let top = ground + canopy;
             if !over_water && keel < top {
                 *t = plane.start;
-                plane.velocity = *t.forward() * 55.0;
-                plane.airspeed = 55.0;
-                plane.throttle = 0.65;
+                plane.velocity = *t.forward() * CRUISE;
+                plane.airspeed = CRUISE;
+                plane.throttle = CRUISE_THROTTLE;
             }
         }
     }
