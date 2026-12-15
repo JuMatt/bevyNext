@@ -227,6 +227,36 @@ fn value_noise(p: vec2<f32>) -> f32 {
     );
 }
 
+/// The clumps a crown's leaves hang in, at `q` (metres, in the plant's own space), `cell` metres apart: which way the
+/// clump's own surface turns here (`.xyz`, in that space, from its middle out), and how far this point lies from the
+/// crease where it meets the next (`.w`, 0 in the crease to 1 well inside it). Seen from a couple of hundred metres
+/// it is they that make a tree a tree, each lit on its own side and dark where it meets the next: drawn without them
+/// a crown was one smooth dome, broccoli.
+fn crown_clumps(q: vec3<f32>, cell: f32) -> vec4<f32> {
+    let g = q / cell;
+    let i = floor(g);
+    var d1 = 8.0;
+    var d2 = 8.0;
+    var middle = vec3<f32>(0.0);
+    for (var x = -1; x <= 1; x++) {
+        for (var y = -1; y <= 1; y++) {
+            for (var z = -1; z <= 1; z++) {
+                let c = i + vec3<f32>(f32(x), f32(y), f32(z));
+                let at = c + vec3<f32>(hash3(c), hash3(c + 17.3), hash3(c + 41.9)) * 0.8 + 0.1;
+                let d = distance(at, g);
+                if d < d1 {
+                    d2 = d1;
+                    d1 = d;
+                    middle = at;
+                } else if d < d2 {
+                    d2 = d;
+                }
+            }
+        }
+    }
+    return vec4<f32>(normalize(g - middle + vec3<f32>(0.0, 0.15, 0.0)), smoothstep(0.0, 0.45, d2 - d1));
+}
+
 @if(MESHLET_MESH_MATERIAL_PASS)
 struct Foliage {
     albedo: vec3<f32>,
@@ -348,6 +378,19 @@ fn foliage(in: MeshletOutput, leaf_albedo: vec3<f32>, leaf_normal: vec3<f32>) ->
         sun_cavity = cavity;
         out.albedo = t.rgb * tone;
         out.normal = normalize(form_n * (m.b + 0.25) + tu * (m.r * 2.0 - 1.0) + tv * (m.g * 2.0 - 1.0));
+    }
+    // The clumps the leaves hang in, from where single leaves are no longer told apart: each turned its own way, lit on its
+    // own side, dark where it meets the next. (Near by the leaves themselves and the shadow maps draw them)
+    let clumpy = smoothstep(55.0, 110.0, distance) * (1.0 - under);
+    if clumpy > 0.0 {
+        let own = vec3<f32>(dot(rel, ax) / wide, dot(rel, up), dot(rel, az) / length(az));
+        let clump = crown_clumps(own + vec3<f32>(origin.w * 0.37), 1.6 + 0.9 * hash2(origin.xz + globals.origin));
+        let turned = normalize(ax / wide * clump.x + up * clump.y + az / length(az) * clump.z);
+        out.normal = normalize(mix(out.normal, normalize(out.normal + turned * 0.9), clumpy));
+        // (as light in sum as without them: what the creases take the clumps' tops give back)
+        cavity *= mix(1.0, (0.5 + 0.5 * clump.w) / 0.86, clumpy);
+        sun_cavity *= mix(1.0, (0.55 + 0.45 * clump.w) * (0.55 + 0.45 * smoothstep(-0.4, 0.5, dot(turned, sun))) / 0.7, clumpy);
+        out.albedo *= mix(1.0, 0.85 + 0.3 * hash3(floor((own + vec3<f32>(origin.w * 0.37)) / 1.6)), clumpy);
     }
     let bent = normalize(form_n + up * 0.6);
     out.sky = open * cavity;

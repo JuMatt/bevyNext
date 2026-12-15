@@ -120,11 +120,23 @@ The program at the usual place has all of it (the version before, which they had
    motion; brightness eased off (`sun_road`), and white, not cream, where the sun is high. Films, 130 km/h towards the sun
    at midday, 8 m up: the sea flickers by 32 % of its brightness where it was 46, and no part of it is burnt out (it was 1 %). Looked
    at from 6, 8, 25 and 40 m, at both hours. `SEA_FRAME`, `SEA_SPARKS`, `SEA_SUN` try other amounts without a build.
-3. **Mountains up close** ("terrain and texture change a lot wen flying real close to it, and the change is visible in real
-   timen ... look sometimes just better from afar than up close"). Not begun. (Seen from the lagoon off Papeete: two summits
-   with thin hooks of rock on top)
-4. **Trees from some 200 m** ("look too blocky, they dont relay the feel of a real tree seen from that distance, its subtle").
-   Not begun. Find the real distance first.
+3. **Mountains up close: done, for them to judge** ("terrain and texture change a lot wen flying real close to it, and the change
+   is visible in real timen ... look sometimes just better from afar than up close"). Found on a film flown level at a wall at 100 km/h
+   (`pops2.py` in the scratchpad: the share of the picture that jumps in a frame, followed by the optical flow): at one frame, 29 % of
+   it. The fine patch came in by the height of the eye over the ground under it, so flown level over a valley it came in all at once a
+   hundred metres from the wall; and the ground's meshes had their own normals only, so slopes, light and rock against plants changed
+   at once wherever a level took over (`grid_mesh` packs the next level's normal beside its own now, `ground_normal` goes over from
+   one to the other as the points do; the patch comes in by the nearest ground within 210 m). Now: 1 % at the worst, and that the
+   tool's own error along a ridge's edge; a ridge and an inland flight at 200 km/h under 1 %. Up close the walls were a net of
+   scratches (the fractures' scan at 7.6 m a tile) with straight seams down them (each plane's texture shift went with its rank, not
+   the plane: where a wall turned through 45 degrees the picture jumped, `plane_shift`). Now near by they are broken into blocks a
+   couple of metres and a few tens of centimetres across, each face lit its own way, with plants in the open joints and on the ledges
+   (`rock_blocks`). Judged on stills of two walls from 15 m to 1.4 km, midday. Not looked at: sunset. The two hooked summits seen from
+   the lagoon are the fitted skyline (`fit_skyline.py`), as the user's photographs have them; left so.
+4. **Trees from some 200 m: done, for them to judge** ("look too blocky ... its subtle"). From some 60 m on, where single leaves are no
+   longer told apart, the crowns hang in clumps of 1.6 to 2.5 m, each turned its own way, lit on its side and dark where it meets the
+   next (`crown_clumps` in `trade_wind_tree.wesl`); as light in sum as before. A subtle change, as asked; stills of one crown from 60 to
+   300 m and of two forest views, and two films (no more jumps than without it).
 
 5. **Waterfalls: done** (the user's capture of 19:52: "look too white, not like a real waterfall"). `falling_water` in
    `tahiti.rs`, `falling`, `beaten` and `spray` in `trade_wind_river.wesl`: three curved sheets that follow the rock, gouts with their
