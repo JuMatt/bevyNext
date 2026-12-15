@@ -197,9 +197,28 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
 
 ### What remains, in this order
 
-0. **The seaplane** (asked 15 December, after the Leeward Islands): a choice next to the bird in free flight, a Grumman
-   G-21 Goose (twin radial engines on a high wing, a boat hull with a step, floats under the wing tips, a high tail),
-   "about fulfilling a fantasy, not a pure fly simulator", "ultra details (also cockpit view)". Off water and onto it.
+0. **The seaplane: first version in** (asked 15 December, after the Leeward Islands: a Grumman G-21 Goose, "about
+   fulfilling a fantasy, not a pure fly simulator", "ultra details (also cockpit view)", "the fly part can be arcade ...
+   just need to feel good"). FREE FLIGHT's list ends with FLYING THE BIRD / THE SEAPLANE.
+   - The model: `docs/trade_wind/goose.py` builds it in Blender from parametric sections at the G-21A's size (11.7 m,
+     14.95 m span): the hull with its chines and step, its windows open; the wing with ailerons; the R-985s' nine finned
+     cylinders inside their cowls, exhaust stacks; two-blade propellers, their hubs, and the disc they blur into; floats on
+     struts; fin and tailplane with rudder and elevator; wheels in their wells; lights, pitot, mast. Inside: the panel with
+     19 instruments (dials, ticks and figures as geometry, needles, the attitude ball, the heading card), switches, two
+     control wheels, the throttles, propeller and mixture levers hanging from the ceiling as on the Goose, pedals, seats,
+     the cabin's seats. 170,000 faces; `assets/trade_wind/goose/goose.glb` (not in the repository, as the other models).
+   - The flight (`seaplane.rs`): the bird's entity carries it (the chase camera follows it farther back); the stick sets a
+     bank and the wings level when it is let go, as the bird's; the flap and brake buttons open and close the throttles;
+     the barrel rolls' buttons, held, are the rudder; the camera button: the pilot's seat (the right stick turns the head)
+     or behind. It goes where its nose points; below 29 m/s it sinks. Afloat it rides the real waves (`SeaLevel::bed`),
+     taxis, comes up onto the step, lifts off past 30 m/s with the stick back; it lands wherever there is water, a hard
+     landing throws a splash; onto land or into trees it starts again where the flight began. Its hull draws a wake in the
+     water (`Ripples`), spray off its bows on the hump, foam behind the step (`afloat::Spray`). Its engines are heard
+     (`sounds::Engine`: nine firings in two turns, the blades' beat, the two engines out of step; dulled from inside).
+   - Looked at: from behind, flying and afloat; the cockpit; a takeoff from Huahine's lagoon and a landing at sea, filmed
+     (`SEAPLANE_AUTO=takeoff|land|taxi` flies it for tests, `SEAPLANE_START=water`, `SEAPLANE_VIEW=cockpit`,
+     `SEAPLANE_LOG=1`; `FILM_BIRD=1` or films hide it with the bird). Not yet: the engines heard (made, not listened to),
+     panel lines and rivets, the windshield's flat panes, the cockpit looked at in motion.
 1. **Free flight, after what the user finds in it** with the new light on. Once they are sure of it, what only the
    old light needs can go, or stay as the way for slower machines. (2 to 7 are the story, and wait.)
 2. **Chapter 6, the pass.**

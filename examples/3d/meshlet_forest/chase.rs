@@ -193,7 +193,8 @@ pub(super) fn chase_camera(
     // The journey's (design section 15) sits closer and lower: skimming, within 8 m of the water, it drops to just
     // over the bird's back and tilts up a little, so the surface rushes under the frame; in a dive it falls back
     // to about 6 m. Free flight has it too, for who wants it: its button eases over from its own to this one
-    let nearer = if journey || view.settings.camera_near { 1.0 } else { 0.0 };
+    // (not for the seaplane: just over its back is inside its hull; its button is the cockpit's)
+    let nearer = if journey || (view.settings.camera_near && !super::seaplane::chosen()) { 1.0 } else { 0.0 };
     let near = near.get_or_insert(nearer);
     *near = if journey { 1.0 } else { *near + (nearer - *near) * (1.0 - (-4.5 * dt).exp()) };
     let near = *near;

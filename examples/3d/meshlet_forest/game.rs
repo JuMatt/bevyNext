@@ -41,6 +41,8 @@ mod wave;
 mod dolphins;
 /// On foot: the island through a walker's eyes.
 mod walk;
+/// The seaplane, a Grumman Goose, for free flight instead of the bird.
+mod seaplane;
 pub use walk::Eyes;
 #[path = "perched.rs"]
 mod perched;
@@ -638,6 +640,7 @@ impl Plugin for GamePlugin {
         }
         let (settings, bindings) = interface::load_options();
         let font = app.world().get_resource::<AssetServer>().map(|a| a.load("fonts/MonaSans-VariableFont.ttf")).unwrap_or_default();
+        app.add_plugins(seaplane::SeaplanePlugin);
         app.init_state::<Screen>()
             .insert_resource(settings)
             .insert_resource(bindings)
@@ -698,10 +701,18 @@ impl Plugin for GamePlugin {
             Update,
             (
                 walk::up_or_down,
-                (near_or_far, fly, autopilot).chain().run_if(not(walk::on_foot)),
+                (near_or_far, fly, autopilot).chain().run_if(not(walk::on_foot)).run_if(not(seaplane::flying)),
+                (seaplane::fly, seaplane::wake).chain().run_if(seaplane::flying),
                 walk::walk.run_if(walk::on_foot),
                 (rig_bird, animate_bird, bird_clips).chain(),
-                (water_trail, chase_camera).chain().run_if(not(walk::on_foot)),
+                (
+                    water_trail.run_if(not(seaplane::flying)),
+                    chase_camera.run_if(not(seaplane::in_cockpit)),
+                    seaplane::cockpit_camera.run_if(seaplane::in_cockpit),
+                    seaplane::animate.run_if(seaplane::flying),
+                )
+                    .chain()
+                    .run_if(not(walk::on_foot)),
                 rings,
                 hud,
                 interface::overlay,
@@ -1793,6 +1804,10 @@ fn start_flight(
         course.spot = i.min(course.spots.len().saturating_sub(1));
     }
     *transform = flight_start(mode, flight.on_foot, &course);
+    // (the seaplane, if it is flown, takes the flight from here: `seaplane::begin`)
+    if mode == Mode::Free && !flight.on_foot {
+        commands.insert_resource(seaplane::NewFlight);
+    }
     // `GAME_POSE=x,y,z,yaw[,pitch]`: start there (map coordinates), heading `yaw` degrees (0
     // north, 90 east), level or climbing `pitch` degrees
     if let Ok(pose) = std::env::var("GAME_POSE") {

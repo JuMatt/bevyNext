@@ -655,6 +655,10 @@ fn menu_items(screen: Screen, c: &Ctx) -> Vec<Item> {
             let mut items: Vec<Item> = c.course.map(|c| c.starts(on_foot).iter().map(|s| item(&s.0.to_uppercase())).collect()).unwrap_or_default();
             // (the hour free flight is flown at, each with its own light: picked here, it stays)
             items.push(item(if journey::free_midday() { "TIME OF DAY   MIDDAY" } else { "TIME OF DAY   SUNSET" }));
+            // (and what flies it: the bird, or the seaplane)
+            if !on_foot {
+                items.push(item(if super::seaplane::chosen() { "FLYING   THE SEAPLANE" } else { "FLYING   THE BIRD" }));
+            }
             items.push(item("BACK"));
             items
         }
@@ -997,7 +1001,7 @@ pub(super) fn spawn_menu(
                     }
                     // (smaller rows for longer lists: free flight's thirteen spots, under their map)
                     let rows = items.len() - marks;
-                    let size = if rows > 13 { SIZE_ROW - 2.0 } else if rows > 8 { SIZE_ROW + 2.0 } else { SIZE_ITEM };
+                    let size = if rows > 15 { SIZE_ROW - 3.0 } else if rows > 13 { SIZE_ROW - 2.0 } else if rows > 8 { SIZE_ROW + 2.0 } else { SIZE_ITEM };
                     for (i, it) in items.iter().enumerate().skip(marks) {
                         list_row(m, font, i, &it.label, size);
                     }
@@ -1309,7 +1313,7 @@ pub(super) fn menu_input(
                 if let Some(c) = course.as_mut() {
                     c.spot = at;
                 }
-                if journey::finished() && !flight.on_foot {
+                if journey::finished() && !flight.on_foot && !super::seaplane::chosen() {
                     // After the credits, free flight is the journey's own (its swell, wind,
                     // flock and sights), from the spot chosen
                     let from = course.as_ref().and_then(|c| c.spots.get(at)).map(|s| origin.map(s.1.translation));
@@ -1322,6 +1326,8 @@ pub(super) fn menu_input(
                 }
             } else if at == spots {
                 journey::set_free_midday(!journey::free_midday());
+            } else if at == spots + 1 && !flight.on_foot {
+                super::seaplane::choose(!super::seaplane::chosen());
             } else {
                 go(&mut nav, Screen::Menu);
             }

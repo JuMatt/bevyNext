@@ -115,6 +115,102 @@ impl Decodable for Wind {
     }
 }
 
+// ---- The seaplane's engines ----
+
+/// The Goose's two Pratt & Whitney R-985s: nine cylinders, four strokes, so four and a half
+/// firings a turn (at 2,200 rpm, 165 a second), a bark through short stacks; their direct-drive
+/// two-blade propellers beat twice a turn; the right engine a little off the left, so the two
+/// beat against each other. `rpm` the engines' turns a minute (0: stopped), `volume` 0 to 1,
+/// `inside` 0 to 1 (from the cockpit: the hull dulls the bark and brings up the drone).
+#[derive(Asset, TypePath, Clone)]
+pub struct Engine {
+    pub rpm: Shared,
+    pub volume: Shared,
+    pub inside: Shared,
+}
+
+pub struct EngineDecoder {
+    engine: Engine,
+    noise: Noise,
+    rpm: f32,
+    level: f32,
+    inside: f32,
+    /// Per engine: the firing phase (in firings), the propeller's phase (turns), the bark's filter.
+    fire: [f32; 2],
+    prop: [f32; 2],
+    bark: [[f32; 2]; 2],
+    /// Each cylinder's own strength (a radial's uneven beat), and the hum's low filter.
+    cylinders: [f32; 9],
+    hum: [f32; 2],
+    out_low: f32,
+}
+
+impl Iterator for EngineDecoder {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        let target = self.engine.rpm.get().max(0.0);
+        self.rpm += (target - self.rpm) * 0.00008;
+        self.level += (self.engine.volume.get() - self.level) * 0.0004;
+        self.inside += (self.engine.inside.get() - self.inside) * 0.0004;
+        if self.level < 1e-4 && self.rpm < 1.0 {
+            return Some(0.0);
+        }
+        let mut sum = 0.0;
+        for e in 0..2 {
+            let rpm = self.rpm * if e == 0 { 1.0 } else { 1.0067 };
+            let firings = rpm / 60.0 * 4.5;
+            let before = self.fire[e];
+            self.fire[e] += firings / RATE as f32;
+            self.prop[e] = (self.prop[e] + rpm / 60.0 / RATE as f32).fract();
+            // a firing: a sharp pulse, its cylinder's own strength, then the stack rings down
+            let k = (self.fire[e].floor() as i64).rem_euclid(9) as usize;
+            let since = self.fire[e].fract() / firings.max(1.0);
+            let pulse = if before.floor() != self.fire[e].floor() { 1.0 } else { 0.0 };
+            let ring = (-since * 900.0).exp() * self.cylinders[k];
+            let raw = ring * (0.65 + 0.35 * self.noise.next()) + pulse * 0.4;
+            // the bark: low-passed, about 500 Hz outside, 220 inside
+            let cut = 520.0 - 300.0 * self.inside;
+            let a = 1.0 - (-std::f32::consts::TAU * cut / RATE as f32).exp();
+            self.bark[e][0] += (raw - self.bark[e][0]) * a;
+            self.bark[e][1] += (self.bark[e][0] - self.bark[e][1]) * a;
+            // the propeller: two blades a turn, a soft thump and air
+            let blade = (self.prop[e] * 2.0 * std::f32::consts::TAU).sin();
+            let air = self.noise.next() * (0.5 + 0.5 * blade) * (rpm / 2200.0).min(1.2);
+            sum += self.bark[e][1] * 1.6 + blade * 0.08 * (rpm / 2200.0) + air * 0.05;
+        }
+        // the drone of the whole: a low hum that fills the hull from inside
+        let hum_cut = 120.0;
+        let a = 1.0 - (-std::f32::consts::TAU * hum_cut / RATE as f32).exp();
+        self.hum[0] += (sum - self.hum[0]) * a;
+        self.hum[1] += (self.hum[0] - self.hum[1]) * a;
+        let mix = sum * (1.0 - 0.55 * self.inside) + self.hum[1] * (0.6 + 1.4 * self.inside);
+        // (a gentle top cut and a soft clip: it is loud, not harsh)
+        self.out_low += (mix - self.out_low) * 0.35;
+        let loud = (0.25 + 0.75 * (self.rpm / 2200.0).min(1.0)) * self.level;
+        Some((self.out_low * loud * 0.9).tanh() * 0.8)
+    }
+}
+mono_source!(EngineDecoder);
+
+impl Decodable for Engine {
+    type Decoder = EngineDecoder;
+    fn decoder(&self) -> EngineDecoder {
+        EngineDecoder {
+            engine: self.clone(),
+            noise: Noise(0x0bad_cafe),
+            rpm: 0.0,
+            level: 0.0,
+            inside: 0.0,
+            fire: [0.0, 0.37],
+            prop: [0.0, 0.21],
+            bark: [[0.0; 2]; 2],
+            cylinders: [1.0, 0.86, 0.95, 0.78, 1.0, 0.9, 0.82, 0.97, 0.88],
+            hum: [0.0; 2],
+            out_low: 0.0,
+        }
+    }
+}
+
 // ---- Storm ----
 
 /// The journey's weather: rain on the sea (`rain` 0 to 1, its level) and thunder (a clap each
