@@ -2080,6 +2080,7 @@ if PREVIEW:
         "panel": (tuple(P(-0.15, 2.05, 1.45)), tuple(P(-0.15, 1.6, 1.02)), "PERSP", -2),
         "wheel": (tuple(P(2.3, 4.0, 0.75)), tuple(P(0.8, 4.55, 0.86)), "PERSP", 0),
         "wheel_low": (tuple(P(1.9, 5.6, 0.2)), tuple(P(0.8, 4.55, 0.86)), "PERSP", 0),
+        "wheel_graze": (tuple(P(1.25, 3.05, 0.95)), tuple(P(0.86, 4.55, 0.86)), "PERSP", 0),
         "tailwheel": (tuple(P(1.2, 8.6, 0.6)), tuple(P(0, 9.55, 1.15)), "PERSP", 0),
         "engine": (tuple(P(ENGINE_X + 1.6, PROP_S - 3.2, ENGINE_H + 0.5)), tuple(P(ENGINE_X, PROP_S + 0.3, ENGINE_H)), "PERSP", 0),
         "tail": (tuple(P(2.5, 12.6, 2.6)), tuple(P(0, 9.8, 2.2)), "PERSP", 0),
