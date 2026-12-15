@@ -1,8 +1,14 @@
 # Trade Wind engine notes
 
-Working notes for the Bevy fork behind Trade Wind, an albatross flight game over
-Tahiti and Moorea rebuilt 1:1. Read this first when picking the work up. The state of the game and
-the tasks that remain are in the first section of `docs/trade_wind/journey.md`.
+Working notes for the Bevy fork behind the game, over the Society Islands rebuilt 1:1. Read this first
+when picking the work up.
+
+**Since 15 December 2026 the game is a seaplane game,** Alizé Air (working title): a pilot for hire in
+1936 who builds a small airline. It is no longer Trade Wind, the bird's flight this file was first written
+for. The design is the user's
+[Seaplane game design document](https://claude.ai/artifact/U3R6DRoK84Lfax2NYouwpb#021039ac-ba84). The
+game in brief, what the build has for it, and the tech reference are in `docs/trade_wind/journey.md`. The
+sections below are the engine's history; where they speak of the bird, read the plane.
 
 ## Start here (for a new session)
 
@@ -431,6 +437,13 @@ Added from 12 to 14 December 2026:
     stands before a point and eight taps. The shafts in the air read them too. Ordinary meshes keep to the
     cascades, and both are multiplied. As the sun moves, the near levels follow whenever they are drawn,
     the far ones one at a time.
+39. **Finer near detail on marked instances** (15 December; `MeshletNearDetail` in `meshlet/mod.rs`, the
+    flag `MESH_FLAGS_MESHLET_NEAR_DETAIL_BIT` (bit 25) set in `instance_manager.rs`, `near_error_share`
+    in `cull_shared.wesl`). An instance with the component is allowed half the pixel error out to 120 m,
+    back to the whole by 200 m; the allowed error never falls with distance, so the cut through the levels
+    stays consistent. The game marks the trees of every 64 m cell within 300 m of the sea
+    (`SHORE_DETAIL`). With every tree marked it cost 5 ms low over the forest (39 to 44 ms); marked
+    along the shores only, nothing measurable inland.
 
 ### Forest-patch proxies (HLOD), in the bench
 
