@@ -5,8 +5,9 @@
 //!
 //! It is flown as the bird is, from the same entity (`Bird`, whose transform it moves, and the
 //! same chase camera, farther off): the stick sets a bank, held while held, the wings level when it
-//! is let go, and a bank turns it; the stick's other axis pitches; the triggers (or Space and Shift)
-//! open and close the throttles; the barrel-roll buttons are the rudder. It goes where its nose
+//! is let go, and a bank turns it; the stick's other axis pitches; the flap button (Cross, R1, Space)
+//! opens the throttles and the brake (Circle, L1, Shift) closes them; the barrel rolls' (L2 and R2,
+//! Q and E) are the rudder. It goes where its nose
 //! points, faster with more throttle and downhill, slower uphill, and below some 30 m/s it sinks
 //! and drops its nose. Wherever there is water it floats, taxis, takes off past some 30 m/s with
 //! the stick back, and lands, any landing it can float from; onto land it does not: it starts
@@ -280,9 +281,11 @@ pub fn fly(
         plane.cockpit = !plane.cockpit;
         plane.look = Vec2::ZERO;
     }
-    // Throttles: the triggers (Space and Shift) open and close them, a second end to end
-    let up = controls.flap.max(controls.trigger);
-    let down = controls.brake.max(controls.dive).max(controls.slow);
+    // Throttles: the flap button opens them (Cross, R1, Space), the brake closes them (Circle, L1,
+    // Shift), a second and a half end to end. (Not the triggers: in free flight they are the barrel
+    // rolls', the rudder here; on both, right rudder opened the throttles)
+    let up = controls.flap;
+    let down = controls.brake;
     plane.throttle = (plane.throttle + (up - down) * 0.6 * dt).clamp(0.0, 1.0);
     // `SEAPLANE_AUTO=takeoff`: a pilot for tests, from the water (with `SEAPLANE_START=water`):
     // the throttles open, the nose comes up past 31 m/s, it climbs out to 120 m and levels

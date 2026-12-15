@@ -117,8 +117,8 @@ MAT = {
     "black": material("goose_black", srgb(20, 20, 22), 0.0, 0.55),               # anti-glare, blades
     "prop_tip": material("goose_prop_tip", srgb(240, 190, 20), 0.0, 0.4),
     "rubber": material("goose_rubber", srgb(25, 25, 25), 0.0, 0.85),
-    "prop_disc": material("goose_prop_disc", srgb(40, 40, 42), 0.0, 0.5, alpha=0.16, double=True),
-    "prop_disc_tip": material("goose_prop_disc_tip", srgb(240, 190, 20), 0.0, 0.5, alpha=0.30, double=True),
+    "prop_disc": material("goose_prop_disc", srgb(40, 40, 42), 0.0, 0.5, alpha=0.09, double=True),
+    "prop_disc_tip": material("goose_prop_disc_tip", srgb(240, 190, 20), 0.0, 0.5, alpha=0.14, double=True),
     "glass": material("goose_glass", srgb(150, 170, 180), 0.0, 0.05, alpha=0.18, double=True),
     "interior": material("goose_interior", srgb(96, 104, 92), 0.0, 0.7, double=True),  # cockpit grey-green
     "headliner": material("goose_headliner", srgb(128, 136, 122), 0.0, 0.85, double=True),  # cabin roof lining
@@ -340,7 +340,7 @@ def build_hull():
                 key = "paint"
             f.material_index = o_mats.setdefault(key, len(o_mats))
             for loop, (a, b) in zip(f.loops, ((i, j), (i, k), (i + 1, k), (i + 1, j))):
-                loop[uv_layer].uv = (tj[b] if side[b] > 0 else 2.0 - tj[b], stations[a] / LENGTH)
+                loop[uv_layer].uv = ((tj[b] if side[b] > 0 else 2.0 - tj[b]) * 0.5, stations[a] / LENGTH)
             if key == "glass":
                 faces_glass.append(f)
     # Close the bow and the stern with fans
@@ -641,7 +641,7 @@ aileron_l, aileron_r = build_aileron(-1), build_aileron(1)
 # finned cylinders and the nose case seen through the cowl; exhaust stacks; two-blade propellers.
 
 ENGINE_X = 2.36
-ENGINE_H = 2.38
+ENGINE_H = 2.62
 PROP_S = 2.05     # propeller plane station
 COWL_R = 0.66
 
@@ -654,7 +654,7 @@ def build_nacelle(sgn):
     outer = [(0.30, 0.56), (0.32, 0.62), (0.36, 0.655), (0.45, COWL_R), (0.75, COWL_R), (1.05, 0.625),
              (1.35, 0.56), (1.65, 0.46), (1.95, 0.33), (2.20, 0.18), (2.36, 0.04)]
     rings = lathe(outer, 48, axis_pt, axis, Vector((1, 0, 0)))
-    loft(bm, rings, closed=True, cap_end=True)
+    loft(bm, rings, closed=True, cap_end=True, mat_of=lambda i, j: 1 if i < 3 else 0)
     # the cowl's inner lip (seen from in front): a short sleeve inward
     inner = [(0.30, 0.56), (0.36, 0.53), (0.55, 0.52)]
     rings = lathe(inner, 48, axis_pt, axis, Vector((1, 0, 0)))
@@ -662,6 +662,7 @@ def build_nacelle(sgn):
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     o = new_object("nacelle_left" if sgn < 0 else "nacelle_right", bm, smooth_angle=40)
     o.data.materials.append(MAT["paint"])
+    o.data.materials.append(MAT["stripe"])
     return o
 
 
@@ -876,7 +877,7 @@ def build_fin():
     loft(bm, [fin_ring(h, RUDDER_HINGE, 1.0) for h in hs], closed=True, cap_start=True, cap_end=True)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     rudder = new_object("rudder", bm, smooth_angle=30)
-    rudder.data.materials.append(MAT["trim"])
+    rudder.data.materials.append(MAT["stripe"])
     le, c = fin_station((FIN_ROOT_H + FIN_TOP_H) / 2)
     hinge = P(0, FIN_ROOT_S + RUDDER_HINGE * FIN_ROOT_C, FIN_ROOT_H)
     for v in rudder.data.vertices:
@@ -918,7 +919,7 @@ def build_tailplane():
     loft(bm, [tail_ring(x, ELEV_HINGE, 1.0) for x in xs], closed=True, cap_start=True, cap_end=True)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     elevator = new_object("elevator", bm, smooth_angle=30)
-    elevator.data.materials.append(MAT["trim"])
+    elevator.data.materials.append(MAT["stripe"])
     hinge = P(0, TAIL_S + ELEV_HINGE * TAIL_C, TAIL_H)
     for v in elevator.data.vertices:
         v.co -= hinge
@@ -1353,6 +1354,218 @@ for (s_wall, door) in ((2.75, 0.30), (7.4, 0.0)):
 seats.finish()
 panel_obj = panel.finish(smooth_angle=60)
 
+
+# ------------------------------------------------------------------------------------------------
+# Skin detail: panel seams and rivet heads as normal maps, drawn along the parts' own parameters
+# (the hull's stations and section parameter, the wing's span and chord), so the lines follow the
+# structure: frames every 52 cm down the hull and seams along it, the door and the bow hatch; ribs
+# every 50 cm along the wing and the spars' lines; rivets 35 mm apart beside every seam.
+
+import numpy as np
+
+
+def normal_image(name, height, metres_u, metres_v):
+    """A tangent-space normal map (OpenGL: +Y up the texture) from a height field in metres,
+    `metres_u` and `metres_v` the texture's extent across and up."""
+    hgt, wid = height.shape
+    du = metres_u / wid
+    dv = metres_v / hgt
+    gx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) / (2 * du)
+    gy = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) / (2 * dv)
+    n = np.stack([-gx, -gy, np.ones_like(height)], axis=-1)
+    n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    rgba = np.concatenate([n * 0.5 + 0.5, np.ones((hgt, wid, 1))], axis=-1).astype(np.float32)
+    img = bpy.data.images.new(name, width=wid, height=hgt, alpha=False, float_buffer=False)
+    img.colorspace_settings.name = "Non-Color"
+    img.pixels.foreach_set(rgba.ravel())
+    img.pack()
+    return img
+
+
+def seam(h, coord, at, width_px, depth):
+    """A groove along constant `coord` (an array of each texel's coordinate, in texels) at `at`."""
+    d = np.abs(coord - at)
+    np.minimum(h, -depth * np.exp(-(d / width_px) ** 2), out=h)
+
+
+def rivets(h, along, across, at, spacing_px, offset_px, radius_px, height):
+    """Rows of rivet heads either side of a seam at `across` == `at`, every `spacing_px` along."""
+    for off in (-offset_px, offset_px):
+        row = np.abs(across - (at + off)) < radius_px * 1.5
+        if not row.any():
+            continue
+        a = ((along[row] / spacing_px + 0.5) % 1.0 - 0.5) * spacing_px
+        c = across[row] - (at + off)
+        r2 = (a * a + c * c) / (radius_px * radius_px)
+        dome = np.where(r2 < 1.0, height * np.sqrt(np.clip(1.0 - r2, 0.0, 1.0)), 0.0)
+        h[row] = np.maximum(h[row], dome)
+
+
+def grime_image(name, height, extra=None):
+    """The paint's shade: 1 on clean paint, less in the seams and round the rivets' heads (the
+    dirt that lies in them), times `extra` (stains)."""
+    shade = np.clip(1.0 + height * 180.0, 0.72, 1.0) * np.clip(1.0 - np.maximum(height, 0.0) * 60.0, 0.9, 1.0)
+    if extra is not None:
+        shade = shade * extra
+    hgt, wid = height.shape
+    rgba = np.concatenate([np.repeat(shade[..., None], 3, axis=-1), np.ones((hgt, wid, 1))], axis=-1).astype(np.float32)
+    img = bpy.data.images.new(name, width=wid, height=hgt, alpha=False)
+    img.pixels.foreach_set(rgba.ravel())
+    img.pack()
+    return img
+
+
+def with_normal_map(obj, img, strength=1.0, grime=None):
+    """Gives `obj` its own copies of its materials, each with the normal map (and the grime,
+    multiplying its colour)."""
+    for i, m in enumerate(obj.data.materials):
+        if m is None or m.name in ("goose_glass",):
+            continue
+        c = m.copy()
+        c.name = m.name + "_" + obj.name
+        nt = c.node_tree
+        bsdf = nt.nodes["Principled BSDF"]
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        tex.image = img
+        nm = nt.nodes.new("ShaderNodeNormalMap")
+        nm.inputs["Strength"].default_value = strength
+        nt.links.new(tex.outputs["Color"], nm.inputs["Color"])
+        nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
+        if grime is not None:
+            colour = tuple(bsdf.inputs["Base Color"].default_value)
+            g = nt.nodes.new("ShaderNodeTexImage")
+            g.image = grime
+            mix = nt.nodes.new("ShaderNodeMix")
+            mix.data_type = "RGBA"
+            mix.blend_type = "MULTIPLY"
+            mix.inputs["Factor"].default_value = 1.0
+            mix.inputs["A"].default_value = colour
+            nt.links.new(g.outputs["Color"], mix.inputs["B"])
+            nt.links.new(mix.outputs["Result"], bsdf.inputs["Base Color"])
+        obj.data.materials[i] = c
+
+
+def hull_detail():
+    W, H = 2048, 4096          # u across the girth (both sides), v along the hull
+    v = np.arange(H, dtype=np.float32)[:, None] + 0.5
+    u = np.arange(W, dtype=np.float32)[None, :] + 0.5
+    v = np.broadcast_to(v, (H, W))
+    u = np.broadcast_to(u, (H, W))
+    h = np.zeros((H, W), np.float32)
+    px_v = LENGTH / H                      # metres a texel along
+    px_u = 6.4 / W                         # about, round both sides
+    groove, rivet = 0.0012, 0.0007
+    # frames across the hull
+    for k in range(1, 22):
+        st = 0.40 + k * 0.52
+        if abs(st - STEP) < 0.15:
+            continue
+        seam(h, v, st / LENGTH * H, 0.7, groove)
+        rivets(h, u, v, st / LENGTH * H, 0.035 / px_u, 0.012 / px_v, 0.0022 / px_v, rivet)
+    # seams along it, both sides (u = t/2 on the right, 1 - t/2 on the left)
+    for t in (0.30, 0.40, 0.46, 0.60, 0.77, 0.90):
+        for at in (t / 2 * W, (1 - t / 2) * W):
+            seam(h, u, at, 0.7, groove)
+            rivets(h, v, u, at, 0.035 / px_v, 0.012 / px_u, 0.0022 / px_u, rivet)
+    # the door, on the left aft of the wing, and the bow's mooring hatch on top
+    def outline(s0, s1, u0, u1):
+        inside = (v > s0 / LENGTH * H) & (v < s1 / LENGTH * H) & (u > u0 * W) & (u < u1 * W)
+        edge = inside & ~((v > s0 / LENGTH * H + 1.5) & (v < s1 / LENGTH * H - 1.5) & (u > u0 * W + 1.5) & (u < u1 * W - 1.5))
+        h[edge] = -groove * 1.6
+    outline(6.62, 7.44, 1 - 0.74 / 2, 1 - 0.40 / 2)
+    outline(0.35, 0.85, 0.44, 0.56)
+    img = normal_image("goose_hull_normal", h, 6.4, LENGTH)
+    # a waterline's stain along both sides, a little above the chines, and its fading
+    tt = np.minimum(u / W, 1.0 - u / W) * 2.0
+    stain = 1.0 - 0.10 * np.exp(-((tt - 0.255) / 0.012) ** 2) - 0.04 * np.exp(-((tt - 0.24) / 0.04) ** 2)
+    with_normal_map(hull, img, grime=grime_image("goose_hull_grime", h, stain))
+
+
+def wing_detail():
+    W, H = 4096, 1024          # u along the span, v round the chord (upper TE 0, LE 0.5, lower TE 1)
+    v = np.broadcast_to(np.arange(H, dtype=np.float32)[:, None] + 0.5, (H, W))
+    u = np.broadcast_to(np.arange(W, dtype=np.float32)[None, :] + 0.5, (H, W))
+    h = np.zeros((H, W), np.float32)
+    px_u = SPAN / W
+    px_v = 2 * ROOT_C / H
+    groove, rivet = 0.0012, 0.0007
+    for k in range(-14, 15):
+        x = k * 0.5
+        at = (x + HALF) / SPAN * W
+        seam(h, u, at, 0.6, groove)
+        rivets(h, v, u, at, 0.035 / px_v, 0.012 / px_u, 0.0022 / px_u, rivet)
+    for xc in (0.12, 0.45, 0.70):
+        for at in ((0.5 * (1 - xc)) * H, (0.5 + 0.5 * xc) * H):
+            seam(h, v, at, 0.6, groove)
+            rivets(h, u, v, at, 0.035 / px_u, 0.012 / px_v, 0.0022 / px_v, rivet)
+    img = normal_image("goose_wing_normal", h, SPAN, 2 * ROOT_C)
+    # The wing's UVs from its points: span across, chord round
+    me = wing.data
+    uvl = me.uv_layers.new(name="UVMap") if not me.uv_layers else me.uv_layers[0]
+    for poly in me.polygons:
+        for li in poly.loop_indices:
+            co = me.vertices[me.loops[li].vertex_index].co
+            x = co.x
+            c, le, hh, tw, th = wing_station(abs(x))
+            s_ = S0 - co.y
+            xc = min(max((s_ - le) / max(c, 1e-3), 0.0), 1.0)
+            upper = (co.z + H0) > hh
+            uvl.data[li].uv = ((x + HALF) / SPAN, 0.5 * (1 - xc) if upper else 0.5 + 0.5 * xc)
+    with_normal_map(wing, img, grime=grime_image("goose_wing_grime", h))
+
+
+hull_detail()
+wing_detail()
+
+
+def hull_x(s, z):
+    """The hull's half-width at station s and height z on its side (bisecting its parameter)."""
+    lo, hi = T_FLARE, 0.85
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        (x, zz), = section(s, [mid])
+        if zz < z:
+            lo = mid
+        else:
+            hi = mid
+    return section(s, [0.5 * (lo + hi)])[0][0]
+
+
+def registration(text="F-OTWD", s0=7.55, height=0.30):
+    """The aircraft's mark on both sides of the rear hull, each letter's points laid onto the skin."""
+    bm = bmesh.new()
+    cu = bpy.data.curves.new("reg", "FONT")
+    cu.body = text
+    cu.size = height
+    cu.align_y = "CENTER"
+    ob = bpy.data.objects.new("reg", cu)
+    scene.collection.objects.link(ob)
+    dg = bpy.context.evaluated_depsgraph_get()
+    me = ob.evaluated_get(dg).to_mesh()
+    zc = interp(WIDE_H, s0 + 0.8) + 0.06
+    for side in (1, -1):
+        for poly in me.polygons:
+            pts = []
+            for i in poly.vertices:
+                a, b = me.vertices[i].co.x, me.vertices[i].co.y
+                # (reading towards the nose on the right side, towards the tail on the left)
+                st = s0 + (1.55 - a if side > 0 else a)
+                z = zc + b
+                x = hull_x(st, z) + 0.004
+                pts.append(P(side * x, st, z))
+            if side < 0:
+                pts.reverse()
+            bm.faces.new([bm.verts.new(q) for q in pts])
+    ob.evaluated_get(dg).to_mesh_clear()
+    bpy.data.objects.remove(ob)
+    bpy.data.curves.remove(cu)
+    o = new_object("registration", bm)
+    o.data.materials.append(MAT["stripe"])
+    return o
+
+
+registration()
+
 # ------------------------------------------------------------------------------------------------
 # Everything under one root, then out
 
@@ -1365,7 +1578,7 @@ for o in list(scene.collection.objects):
 stats = (sum(len(o.data.polygons) for o in scene.objects if o.type == "MESH"))
 print(f"goose: {len([o for o in scene.objects if o.type == 'MESH'])} parts, {stats} faces")
 
-bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_yup=True, export_apply=False)
+bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_yup=True, export_apply=False, export_tangents=True)
 print("goose: written", OUT)
 
 if PREVIEW:

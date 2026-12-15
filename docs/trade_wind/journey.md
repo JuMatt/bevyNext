@@ -207,10 +207,14 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
      19 instruments (dials, ticks and figures as geometry, needles, the attitude ball, the heading card), switches, two
      control wheels, the throttles, propeller and mixture levers hanging from the ceiling as on the Goose, pedals, seats,
      the cabin's seats. 170,000 faces; `assets/trade_wind/goose/goose.glb` (not in the repository, as the other models).
+     Its skin: panel seams and rivet rows as normal maps drawn along the hull's stations and section and the wing's span
+     and chord (frames every 52 cm, ribs every 50 cm, the spars' lines, the door, the bow hatch), dirt in the seams and a
+     waterline's stain multiplying the paint; cream with a deep blue cheatline, cowl lips, rudder and elevator; the mark
+     F-OTWD (made up, French Polynesia's prefix) laid on the rear hull.
    - The flight (`seaplane.rs`): the bird's entity carries it (the chase camera follows it farther back); the stick sets a
-     bank and the wings level when it is let go, as the bird's; the flap and brake buttons open and close the throttles;
-     the barrel rolls' buttons, held, are the rudder; the camera button: the pilot's seat (the right stick turns the head)
-     or behind. It goes where its nose points; below 29 m/s it sinks. Afloat it rides the real waves (`SeaLevel::bed`),
+     bank and the wings level when it is let go, as the bird's; the flap button (Cross, R1, Space) opens the throttles,
+     the brake (Circle, L1, Shift) closes them; the barrel rolls' (L2, R2; Q, E), held, are the rudder; the camera button
+     (D-pad down, C): the pilot's seat (the right stick turns the head) or behind. It goes where its nose points; below 29 m/s it sinks. Afloat it rides the real waves (`SeaLevel::bed`),
      taxis, comes up onto the step, lifts off past 30 m/s with the stick back; it lands wherever there is water, a hard
      landing throws a splash; onto land or into trees it starts again where the flight began. Its hull draws a wake in the
      water (`Ripples`), spray off its bows on the hump, foam behind the step (`afloat::Spray`). Its engines are heard
@@ -218,7 +222,9 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
    - Looked at: from behind, flying and afloat; the cockpit; a takeoff from Huahine's lagoon and a landing at sea, filmed
      (`SEAPLANE_AUTO=takeoff|land|taxi` flies it for tests, `SEAPLANE_START=water`, `SEAPLANE_VIEW=cockpit`,
      `SEAPLANE_LOG=1`; `FILM_BIRD=1` or films hide it with the bird). Not yet: the engines heard (made, not listened to),
-     panel lines and rivets, the windshield's flat panes, the cockpit looked at in motion.
+     the windshield's flat panes, the cockpit looked at in motion. Asked by the user while trying it (15 December): can
+     the water's waves give the takeoff and landing their drag where the hull meets them? (It rides them and draws its
+     wake in them already; slams on each crest, spray off them, drag rising with the sea's state are not there.)
 1. **Free flight, after what the user finds in it** with the new light on. Once they are sure of it, what only the
    old light needs can go, or stay as the way for slower machines. (2 to 7 are the story, and wait.)
 2. **Chapter 6, the pass.**
