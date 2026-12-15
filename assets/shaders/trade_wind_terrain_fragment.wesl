@@ -1345,11 +1345,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let piece = (1.0 - smoothstep(radius - aa, radius + aa, lumpy)) * step(h2.y, 0.6 * strewn);
         // (where the pieces shrink under a pixel, their share of the floor)
         let rubble = mix(0.02 * strewn, piece, close) * 0.75;
-        var sand_floor = pbr_input.material.base_color.rgb * (0.8 + 0.4 * drift);
-        sand_floor = mix(sand_floor, sand_floor * vec3<f32>(0.5, 0.55, 0.34), weed * 0.65);
-        // (coral rubble, grey-brown, each piece its own shade; not black)
-        let rubble_colour = vec3<f32>(0.1, 0.09, 0.07) * (0.6 + 0.8 * h.y);
-        sand_floor = mix(sand_floor, rubble_colour, rubble * 0.9);
+        // (clean coral sand: its drifts gentle, little weed and rubble on it; "make the lagoon
+        // more blue, i dont like those kinda muddy sandy patch")
+        var sand_floor = pbr_input.material.base_color.rgb * (0.9 + 0.2 * drift);
+        sand_floor = mix(sand_floor, sand_floor * vec3<f32>(0.62, 0.72, 0.62), weed * 0.22);
+        // (coral rubble, pale grey, each piece its own shade)
+        let rubble_colour = vec3<f32>(0.2, 0.2, 0.18) * (0.7 + 0.6 * h.y);
+        sand_floor = mix(sand_floor, rubble_colour, rubble * 0.35);
         // Coral: heads and patches of three sizes, each with its edge. The map says only how
         // thickly they stand, on cells of some twenty metres (drawn as it is, every one was a
         // blurred black smudge)
@@ -1367,8 +1369,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let living = smoothstep(line - soft, line + soft, stands) * step(0.02, much);
         // (brown, ochre and olive, some in a dusky violet; their tops lit, their feet dark)
         let kind = value_noise(pm / 8.0 + 61.0) * 0.6 + value_noise(pm / 2.7 + 33.0) * 0.4;
-        var coral = mix(vec3<f32>(0.060, 0.050, 0.024), vec3<f32>(0.135, 0.098, 0.042), smoothstep(0.3, 0.62, kind));
-        coral = mix(coral, vec3<f32>(0.072, 0.056, 0.062), smoothstep(0.66, 0.8, value_noise(pm / 5.3 + 91.0)) * 0.7);
+        // (grey and soft ochre more than brown: from above, through the water, heads in a lagoon
+        // read as darker blue, not as mud)
+        var coral = mix(vec3<f32>(0.095, 0.092, 0.075), vec3<f32>(0.19, 0.17, 0.12), smoothstep(0.3, 0.62, kind));
+        coral = mix(coral, vec3<f32>(0.11, 0.10, 0.11), smoothstep(0.66, 0.8, value_noise(pm / 5.3 + 91.0)) * 0.7);
         let top = saturate((stands - line) / 0.35);
         coral *= (0.5 + 0.75 * top) * (0.62 + 0.76 * mix(0.5, value_noise(pm / 0.55 + 29.0), close));
         // (the outer slope's rock, going down into the blue, as the map has it)

@@ -1018,7 +1018,7 @@ impl Dem {
             // A lagoon's own depths, from a picture of it, where it has them: coral heads on its
             // flats finer than its texels, and shoaling to the beaches as below
             if let Some(fine) = self.fine_depth(x, z) {
-                let heads = fbm(x / 38.0 + 4.0, z / 38.0, 3) * 0.5 * (1.0 - smooth(1.5, 4.0, fine));
+                let heads = fbm(x / 38.0 + 4.0, z / 38.0, 3) * 0.22 * (1.0 - smooth(1.5, 4.0, fine));
                 let shore = 0.25 + 0.05 * d + 0.0003 * d * d;
                 let crest = 0.4 + 0.012 * inside;
                 return (fine + heads).max(0.3).min(shore).min(crest.max(0.4));
@@ -1328,7 +1328,8 @@ impl Dem {
         // (off a black beach the floor is the same basalt sand, paler out in the lagoon
         // where the reef's own sand takes over)
         let white = self.white_sand(x, z).max(((coast - 60.0) / 240.0).clamp(0.0, 1.0));
-        let sand = Vec3::new(0.2, 0.2, 0.19).lerp(Vec3::new(0.56, 0.53, 0.44), white) * (0.9 + 0.2 * fbm(x / 25.0, z / 25.0, 2));
+        // (white coral sand: the lagoon's turquoise is the water over it, not a beige of its own)
+        let sand = Vec3::new(0.2, 0.2, 0.19).lerp(Vec3::new(0.62, 0.61, 0.54), white) * (0.94 + 0.12 * fbm(x / 25.0, z / 25.0, 2));
         let coral = Vec3::new(0.13, 0.11, 0.07) * (0.7 + 0.6 * fbm(x / 9.0 + 3.0, z / 9.0, 3));
         let rock = Vec3::new(0.05, 0.055, 0.05);
         // Coral heads: scattered on the back reef, denser towards the crest
@@ -1347,6 +1348,14 @@ impl Dem {
         // a head here and there)
         let heads_up = if atoll && reef < -ATOLL_CREST - 150.0 { ((1.8 - depth) / 0.8).clamp(0.0, 1.0) * (patch_reefs(x, z) * 3.0).min(1.0) } else { 0.0 };
         let scattered = if atoll { scattered * ((reef + 330.0) / 160.0).clamp(0.12, 1.0) } else { scattered };
+        // (fewer of them than the satellite pictures have: the user found the patches muddy. On the
+        // Leeward Islands' broad lagoons, the heads sparse and the pavement only at the crest)
+        let leeward = self.leeward_flat(x, z).is_some();
+        let (scattered, pavement, fringe) = if leeward {
+            (scattered * 0.25, pavement * ((reef + 60.0) / 40.0).clamp(0.0, 1.0), fringe * 0.3)
+        } else {
+            (scattered * 0.5, pavement, fringe * 0.5)
+        };
         let living = scattered.max(pavement).max(fringe).max(heads_up);
         let bare = ((reef - 60.0) / 140.0).clamp(0.0, 1.0).max(((depth - 28.0) / 30.0).clamp(0.0, 1.0));
         let c = sand.lerp(coral, living).lerp(rock, bare);
@@ -3634,7 +3643,9 @@ pub fn spawn_fft_surface(
     // Only a transmissive material compiles the library's optics (bevy_fft
     // docs/water_rendering.md); `BEVY_FFT_WATER_VIEW` shows its stages for debugging
     extension.optics.enabled = 1;
-    extension.optics.extinction = JerlovWaterType::OceanI.extinction();
+    // (red taken a little faster than the clearest ocean's: over the lagoons' white sand the water
+    // goes turquoise within a metre or two, as on photographs, not beige)
+    extension.optics.extinction = JerlovWaterType::OceanI.extinction() + Vec3::new(0.14, 0.008, 0.0);
     extension.optics.max_distance = 160.0;
     extension.optics.trace_steps = 6;
     if let Some(calm) = &calm {
