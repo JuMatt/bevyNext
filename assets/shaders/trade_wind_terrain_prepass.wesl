@@ -12,7 +12,7 @@ import bevy_pbr::{
         io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     },
 };
-import super::trade_wind_ground::{ground_level, ground_point};
+import super::trade_wind_ground::{ground_level, ground_point, ground_normal};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fade: vec4<f32>;
 /// The fine patch's inner rectangle (min x, min z, max x, max z).
@@ -54,7 +54,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     @if(VERTEX_UVS_B)
     out.uv_b = vec2<f32>(canopy, ground.share);
     @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS)
-    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(ground_normal(vertex.normal, level), vertex_in.instance_index);
     @if(VERTEX_COLORS)
     out.color = vertex.color;
     // The terrain does not move: last frame's position is this frame's (the canopy's sinking

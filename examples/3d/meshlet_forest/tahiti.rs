@@ -2346,7 +2346,15 @@ fn grid_mesh(here: &[Ground], next: &[Ground], quads: usize, step: Vec2, patch: 
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (a, b) in here.iter().zip(next) {
         positions.push(a.at.to_array());
-        normals.push(a.normal.to_array());
+        // (this level's normal and the next's, x and z of each, for the vertex shader to go over from the one to the other
+        // as it does with the positions: the normal it had of its own changed at once where a level took over, and the
+        // fine patch came in over a mountain's whole face at once, other slopes, other light, other rock)
+        let packed = |n: Vec3| {
+            let n = n.normalize_or(Vec3::Y);
+            (n.x * 0.5 + 0.5, n.z * 0.5 + 0.5)
+        };
+        let ((ax, az), (bx, bz)) = (packed(a.normal), packed(b.normal));
+        normals.push([pair(ax, bx), pair(az, bz), 0.0]);
         colours.push([0, 1, 2, 3].map(|k| pair((a.colour[k] * 0.5).max(0.0).sqrt(), (b.colour[k] * 0.5).max(0.0).sqrt())));
         // (sideways 32 m each way at most: `flutes`)
         let aside = (b.at - a.at) / 64.0 + 0.5;
@@ -4152,10 +4160,20 @@ fn update_patch(
     waters: &mut Assets<bevy_fft::prelude::WaterSurfaceMaterial>,
 ) {
     let dem = island.dem.clone();
+    // How near the ground is anywhere the patch would draw it near by: a mountain's face beside or ahead is as near as
+    // the ground under the eye. (By that alone it came in over a whole wall at once, a hundred metres from it, flown at
+    // level over the valley below)
     let above = if std::env::var("PATCH").is_ok_and(|v| v == "0") {
         f32::INFINITY
     } else {
-        eye.y - dem.ground(eye.x, eye.z).max(0.0)
+        let mut least = eye.y - dem.ground(eye.x, eye.z).max(0.0);
+        for ring in [70.0_f32, 140.0, 210.0] {
+            for k in 0..12 {
+                let q = eye.xz() + Vec2::from_angle((k as f32 + ring / 70.0 * 0.5) / 12.0 * std::f32::consts::TAU) * ring;
+                least = least.min(Vec2::new(ring, (eye.y - dem.ground(q.x, q.y).max(0.0)).max(0.0)).length());
+            }
+        }
+        least
     };
     // (the shader compares it with world positions: in render coordinates)
     let set_rect = |materials: &mut Assets<TerrainMaterial>, handle: &Handle<TerrainMaterial>, rect: Vec4| {

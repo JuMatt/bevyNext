@@ -48,6 +48,16 @@ fn ground_point(uv: vec2<f32>, uv_b: vec2<f32>, level: f32) -> GroundPoint {
     return out;
 }
 
+/// The ground's normal as its mesh's level has it and as the next has it, gone over into the latter by `level`
+/// (`grid_mesh`: x and z of each, the up of it worked out, for the ground faces up).
+fn ground_normal(packed: vec3<f32>, level: f32) -> vec3<f32> {
+    let here = vec3<f32>(here(packed.x), 0.0, here(packed.y)) * 2.0 - 1.0;
+    let next = vec3<f32>(next(packed.x), 0.0, next(packed.y)) * 2.0 - 1.0;
+    let a = vec3<f32>(here.x, sqrt(max(1.0 - here.x * here.x - here.z * here.z, 0.0)), here.z);
+    let b = vec3<f32>(next.x, sqrt(max(1.0 - next.x * next.x - next.z * next.z, 0.0)), next.z);
+    return normalize(mix(a, b, level));
+}
+
 fn ground_colour(packed: vec4<f32>, level: f32) -> vec4<f32> {
     let a = vec4<f32>(here(packed.x), here(packed.y), here(packed.z), here(packed.w));
     let b = vec4<f32>(next(packed.x), next(packed.y), next(packed.z), next(packed.w));

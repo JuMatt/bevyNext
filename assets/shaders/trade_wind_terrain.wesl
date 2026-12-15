@@ -10,7 +10,7 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
     mesh_view_bindings::view,
 };
-import super::trade_wind_ground::{ground_level, ground_point, ground_colour};
+import super::trade_wind_ground::{ground_level, ground_point, ground_colour, ground_normal};
 
 /// x, y: distances where the canopy rises from the under-canopy to full height; z, w: where it
 /// rises from the ground to the under-canopy, in metres.
@@ -54,7 +54,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // clear colour, new ones each frame while the camera moved (pale blue specks over the
     // dark forest in fast, low flight)
     out.position.z *= 1.00002;
-    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(ground_normal(vertex.normal, level), vertex_in.instance_index);
     // The canopy texture's coordinates (the map's, a tile every 32 m), from a point near the
     // camera (a multiple of 64 m, so the tiles stay where they were): small numbers, where
     // world positions tens of kilometres from the origin step by 2 mm, coarser than a grain
