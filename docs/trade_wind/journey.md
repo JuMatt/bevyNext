@@ -214,9 +214,12 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
 - "i wish the jungle details drawing distance would be more generous in the 30m - 400m area, less blocky": past
   a hundred metres or so a crown is drawn with its coarser levels (voxel faces where its leaves were), as the 2 px
   error allows. Tried and not kept: 1 px everywhere (13 ms more a frame, 39 to 51, and the middle distance mushier,
-  its leaves under a pixel); half the error within 150 m, the whole from 400 m (`cull_shared.wesl`, consistent:
-  the allowed error rises with distance), 7 ms more for a change seen only side by side. Waiting for the user's
-  capture of what reads as blocky to them.
+  its leaves under a pixel); half the error within 150 m, the whole from 400 m, 7 ms more for a change seen only
+  side by side. Then the user: "maybe instead of 200M, lets try 120m". Kept: half the error out to 120 m, the
+  whole again by 200 m (`near_error_share` in `crates/bevy_pbr/src/meshlet/cull_shared.wesl`; the allowed error
+  never falls with distance, so the cut stays consistent), so a tree at 120 m has the detail one at 60 m had:
+  finer leaves, rounder crowns, fewer flat facets. 5 ms more a frame low over the forest (39 to 44 ms in the held
+  view over Taha'a, `GAME_HOLD=1 GAME_BLUR=0`), nothing over the sea. For the user to judge in flight.
 
 ### What remains, in this order
 
