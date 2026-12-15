@@ -16,7 +16,7 @@ make those new render feature default when i launch the game", and before that: 
 now. i just care about the free flight mode". So the story's part of the list below waits.
 
 **Everything is saved.** This repository: branch `trade-wind-0.20`, pushed to the user's fork. The
-water library, `../bevy_fft`: branch `trade-wind`, committed on this machine only (84a752d). The
+water library, `../bevy_fft`: branch `trade-wind`, committed on this machine only (5675aaf). The
 game does not build without it. The tag `trade-wind-before-vsm-gi`, in both, is the render as it was
 before the lighting was touched.
 
