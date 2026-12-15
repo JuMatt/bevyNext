@@ -5105,6 +5105,16 @@ static TWIGS_OUT: std::sync::LazyLock<(f32, f32)> = std::sync::LazyLock::new(|| 
     let text = super::env_or("TWIGS_OUT", String::new());
     text.split_once(',').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))).unwrap_or((28.0, 64.0))
 });
+/// The trees within this many metres of the sea (`SHORE_DETAIL`, 0 for none) keep their finer
+/// detail further from the camera ([`MeshletNearDetail`]: as at 60 m out to 120 m): the trees behind
+/// a beach, as one sees them from the lagoon, not blocky. The island's inside keeps the usual, for
+/// the frame rate (the user: "only trees that are within 300M from the shore, rest of the islands
+/// could use the old setting").
+fn shore_detail() -> f32 {
+    static REACH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *REACH.get_or_init(|| super::env_or("SHORE_DETAIL", 300.0))
+}
+
 /// Trees stand within this many metres of the camera (`TREE_RADIUS`); the canopy the terrain
 /// draws carries the forest past them.
 ///
@@ -5296,7 +5306,7 @@ pub fn stream_trees(
     floor: Res<CloudFloor>,
     tiles: Option<Res<FoliageTiles>>,
 ) {
-    use bevy::pbr::experimental::meshlet::{MeshletCell, MeshletFade, MeshletMesh3d, MeshletTwoSided, MeshletWindSway};
+    use bevy::pbr::experimental::meshlet::{MeshletCell, MeshletFade, MeshletMesh3d, MeshletNearDetail, MeshletTwoSided, MeshletWindSway};
     let (Some(mut forest), Some(island), Some(camera), Some(tree_bake)) =
         (forest, island, cameras.iter().next(), tree_bake)
     else {
@@ -5361,6 +5371,16 @@ pub fn stream_trees(
     };
     let (kinds, baked) = (&forest.kinds, &forest.baked);
     let root = origin.root;
+    // (whether a cell stands within `shore_detail` of the sea, any of its corners or its middle)
+    let dem = &island.dem;
+    let reach = shore_detail();
+    let near_shore = |key: (i32, i32), cell: usize| -> bool {
+        let c = cell_corner(key, cell);
+        reach > 0.0 && [Vec2::splat(0.5), Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE].iter().any(|f| {
+            let p = c + *f * TREE_CELL;
+            dem.inland_distance(p.x, p.y) < reach
+        })
+    };
     let leaving = &mut forest.leaving;
     leaving.retain_mut(|(frames, drawn)| {
         *frames -= 1;
@@ -5374,9 +5394,8 @@ pub fn stream_trees(
     });
     // The forest's edge, tree by tree, over the canopy the terrain draws under it ([`canopy_fade`])
     let edge = (tree_radius() * 0.86, tree_radius() * 0.99);
-    let leaves = |commands: &mut Commands, kind: usize, trees: MeshletCell| {
-        commands
-            .spawn((
+    let leaves = |commands: &mut Commands, kind: usize, trees: MeshletCell, near: bool| {
+        let mut e = commands.spawn((
                 ChildOf(root),
                 MeshletMesh3d(kinds[kind].leaves.clone()),
                 MeshMaterial3d(baked[kind].1.clone()),
@@ -5388,22 +5407,27 @@ pub fn stream_trees(
                     MeshletFade { from, to, together: false }
                 },
                 trees,
-            ))
-            .id()
+            ));
+        if near {
+            e.insert(MeshletNearDetail);
+        }
+        e.id()
     };
-    let bark = |commands: &mut Commands, kind: usize, trees: MeshletCell| {
-        commands
-            .spawn((
-                ChildOf(root),
-                MeshletMesh3d(kinds[kind].bark.clone()),
-                MeshMaterial3d(baked[kind].0.clone()),
-                MeshletWindSway(super::TREE_SWAY),
-                MeshletFade { from: BARK_IN.0, to: BARK_IN.1, together: false },
-                trees,
-            ))
-            .id()
+    let bark = |commands: &mut Commands, kind: usize, trees: MeshletCell, near: bool| {
+        let mut e = commands.spawn((
+            ChildOf(root),
+            MeshletMesh3d(kinds[kind].bark.clone()),
+            MeshMaterial3d(baked[kind].0.clone()),
+            MeshletWindSway(super::TREE_SWAY),
+            MeshletFade { from: BARK_IN.0, to: BARK_IN.1, together: false },
+            trees,
+        ));
+        if near {
+            e.insert(MeshletNearDetail);
+        }
+        e.id()
     };
-    let twigs = |commands: &mut Commands, kind: usize, trees: MeshletCell| {
+    let twigs = |commands: &mut Commands, kind: usize, trees: MeshletCell, near: bool| {
         let mesh = kinds[kind].twigs.clone()?;
         let twigs = (
             ChildOf(root),
@@ -5413,11 +5437,18 @@ pub fn stream_trees(
             MeshletFade { from: TWIGS_OUT.0, to: TWIGS_OUT.1, together: true },
             trees,
         );
-        Some(commands.spawn(twigs).id())
+        let mut e = commands.spawn(twigs);
+        if near {
+            e.insert(MeshletNearDetail);
+        }
+        Some(e.id())
     };
-    let draw = |commands: &mut Commands, trees: &BlockTrees, whole: bool| -> Drawn {
+    let draw = |commands: &mut Commands, key: (i32, i32), trees: &BlockTrees, whole: bool| -> Drawn {
         if !whole {
-            let cells = trees.iter().map(|cell| [cell.iter().map(|(kind, t)| leaves(commands, *kind, t.clone())).collect(), Vec::new(), Vec::new()]);
+            let cells = trees.iter().enumerate().map(|(k, cell)| {
+                let near = near_shore(key, k);
+                [cell.iter().map(|(kind, t)| leaves(commands, *kind, t.clone(), near)).collect(), Vec::new(), Vec::new()]
+            });
             return Drawn::Cells(cells.collect());
         }
         let mut all: Vec<Vec<Transform>> = vec![Vec::new(); kinds.len()];
@@ -5431,7 +5462,7 @@ pub fn stream_trees(
             }
         }
         let some = all.into_iter().enumerate().filter(|(_, t)| !t.is_empty());
-        Drawn::Whole(some.map(|(kind, t)| leaves(commands, kind, MeshletCell::new(t))).collect())
+        Drawn::Whole(some.map(|(kind, t)| leaves(commands, kind, MeshletCell::new(t), false)).collect())
     };
     forest.blocks.retain(|key, block| {
         let d = distance(block_corner(*key), BLOCK);
@@ -5452,7 +5483,7 @@ pub fn stream_trees(
             }
             return true;
         } else if matches!(block.drawn, Drawn::Hidden) {
-            block.drawn = draw(&mut commands, &block.trees, d > WHOLE_BLOCKS);
+            block.drawn = draw(&mut commands, *key, &block.trees, d > WHOLE_BLOCKS);
         }
         // (with 80 m of hysteresis)
         let whole = matches!(block.drawn, Drawn::Whole(_));
@@ -5460,7 +5491,7 @@ pub fn stream_trees(
             if stream_log() {
                 info!("STREAM_LOG: block {key:?} drawn {} from here on, {d:.0} m away", if whole { "cell by cell" } else { "as one" });
             }
-            let drawn = draw(&mut commands, &block.trees, !whole);
+            let drawn = draw(&mut commands, *key, &block.trees, !whole);
             leaving.push((4, std::mem::replace(&mut block.drawn, drawn)));
         }
         // Near by, the bark comes and goes with distance, cell by cell; nearer still, the twigs
@@ -5468,10 +5499,12 @@ pub fn stream_trees(
             for (k, [_, wood, fine]) in cells.iter_mut().enumerate() {
                 let d = distance(cell_corner(*key, k), TREE_CELL);
                 if wood.is_empty() && d < LEAVES_ONLY {
-                    *wood = block.trees[k].iter().map(|(kind, t)| bark(&mut commands, *kind, t.clone())).collect();
+                    let near = near_shore(*key, k);
+                    *wood = block.trees[k].iter().map(|(kind, t)| bark(&mut commands, *kind, t.clone(), near)).collect();
                 }
                 if fine.is_empty() && d < TWIGS_OUT.1 + 25.0 {
-                    *fine = block.trees[k].iter().filter_map(|(kind, t)| twigs(&mut commands, *kind, t.clone())).collect();
+                    let near = near_shore(*key, k);
+                    *fine = block.trees[k].iter().filter_map(|(kind, t)| twigs(&mut commands, *kind, t.clone(), near)).collect();
                 }
                 for (drawn, reach) in [(wood, LEAVES_ONLY + 60.0), (fine, TWIGS_OUT.1 + 60.0)] {
                     if d > reach {
@@ -5503,7 +5536,7 @@ pub fn stream_trees(
         if let Some(coarse) = forest.blocks.remove(&key) {
             leaving.push((4, coarse.drawn));
         }
-        let drawn = draw(&mut commands, &trees, distance(block_corner(key), BLOCK) > WHOLE_BLOCKS);
+        let drawn = draw(&mut commands, key, &trees, distance(block_corner(key), BLOCK) > WHOLE_BLOCKS);
         let top = trees.iter().flatten().flat_map(|(_, t)| t.instances.iter()).map(|t| t.translation.y).fold(f32::MIN, f32::max);
         forest.blocks.insert(key, Block { trees, fine, drawn, top });
     }

@@ -8,21 +8,27 @@ import package::meshlet::bindings::{
     meshlet_instance_uniforms,
 };
 import bevy_render::maths::affine3_to_square;
+import package::render::mesh_types::MESH_FLAGS_MESHLET_NEAR_DETAIL_BIT;
 
 /// Metres of simplification error treated as none (see `lod_error_is_imperceptible`).
 const MESHLET_ERROR_FLOOR: f32 = 0.025;
-/// A perspective camera's allowed error is this share of its pixel error out to
-/// `MESHLET_NEAR_FROM` metres, the whole of it from `MESHLET_NEAR_TO` on: within 120 m the forest
-/// keeps the detail it had at 60 m, its single leaves, instead of their coarser levels (voxel
-/// faces, blocky) (Trade Wind's user: "more generous in the 30m - 400m area, less blocky", then
-/// "lets try 120m"). Past that the leaves are about a pixel and finer only costs.
+/// For instances with `MeshletNearDetail`: a perspective camera's allowed error is this share of its
+/// pixel error out to `MESHLET_NEAR_FROM` metres, the whole of it from `MESHLET_NEAR_TO` on. Within
+/// 120 m those trees keep the detail they had at 60 m, their single leaves, instead of their coarser
+/// levels (voxel faces, blocky) (Trade Wind's user: "more generous in the 30m - 400m area, less
+/// blocky", then "lets try 120m", for the trees behind the beaches). Past that the leaves are about
+/// a pixel and finer only costs.
 const MESHLET_NEAR_ERROR: f32 = 0.5;
 const MESHLET_NEAR_FROM: f32 = 120.0;
 const MESHLET_NEAR_TO: f32 = 200.0;
 
-/// The share of the pixel error allowed `d` world units off. It never falls with the distance, so
-/// a coarser level is never let through nearer than a finer one is: the cut stays consistent.
-fn near_error_share(d: f32) -> f32 {
+/// The share of the pixel error allowed `d` world units off for the instance: all of it, unless it
+/// has `MeshletNearDetail`. It never falls with the distance, so a coarser level is never let
+/// through nearer than a finer one is: the cut stays consistent.
+fn near_error_share(d: f32, instance_id: u32) -> f32 {
+    if (meshlet_instance_uniforms[instance_id].flags & MESH_FLAGS_MESHLET_NEAR_DETAIL_BIT) == 0u {
+        return 1.0;
+    }
     return mix(MESHLET_NEAR_ERROR, 1.0, smoothstep(MESHLET_NEAR_FROM, MESHLET_NEAR_TO, d));
 }
 
@@ -67,7 +73,7 @@ fn lod_error_is_imperceptible(lod_sphere: vec4<f32>, simplification_error: f32, 
         let d_pos = world_sphere_center - camera_pos;
         let d = sqrt(dot(d_pos, d_pos)) - world_sphere_radius;
         let norm_error = world_error / max(d, near) * projection[1][1] * 0.5;
-        return norm_error * view.viewport.w < max_pixel_error * near_error_share(d);
+        return norm_error * view.viewport.w < max_pixel_error * near_error_share(d, instance_id);
     }
 }
 
@@ -87,7 +93,7 @@ fn tolerated_error(lod_sphere: vec4<f32>, instance_id: u32, max_pixel_error: f32
         world_error = max(world_error, max_pixel_error * 2.0 / (projection[1][1] * view.viewport.w));
     } else {
         let d = max(distance(world_sphere_center, view.world_position) - radius, projection[3][2]);
-        world_error = max(world_error, max_pixel_error * near_error_share(d) * d * 2.0 / (projection[1][1] * view.viewport.w));
+        world_error = max(world_error, max_pixel_error * near_error_share(d, instance_id) * d * 2.0 / (projection[1][1] * view.viewport.w));
     }
     return (world_error + MESHLET_ERROR_FLOOR) / world_scale;
 }

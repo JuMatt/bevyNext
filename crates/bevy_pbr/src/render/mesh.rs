@@ -751,6 +751,10 @@ bitflags::bitflags! {
         ///
         /// This corresponds to the `MeshletTwoSided` component.
         const MESHLET_TWO_SIDED           = 1 << 26;
+        /// Meshlet meshes only: finer detail near a camera.
+        ///
+        /// This corresponds to the `MeshletNearDetail` component.
+        const MESHLET_NEAR_DETAIL         = 1 << 25;
         /// Disables frustum culling for this mesh.
         ///
         /// This corresponds to the

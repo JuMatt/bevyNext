@@ -221,7 +221,12 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
   finer leaves, rounder crowns, fewer flat facets. 5 ms more a frame low over the forest (39 to 44 ms in the held
   view over Taha'a, `GAME_HOLD=1 GAME_BLUR=0`), nothing over the sea. The user: "when i in a lagoon and look at
   the beach and trees behind the beach it look good and now it does. but yeah its a shame for the framerate. but i ve
-  rad than in game develoment, optimization always come last". On the optimization pass's list: these 5 ms.
+  rad than in game develoment, optimization always come last". Then: "the setting we just change for distance render
+  of the tree would impact only trees that are within 300M from the shore, rest of the islands could use the old
+  setting to keep framerate decent". So it is a mark now, `MeshletNearDetail` (a flag bit read by the meshlet
+  culling), on the trees of each 64 m cell within 300 m of the sea (`SHORE_DETAIL`, 0 for none): inland the held
+  view over Taha'a is back to 38.5 ms (44.1 with every tree marked, 38.8 with none); along the shores the trees
+  behind the beaches keep the finer detail within 120 m of the eye.
 
 ### What remains, in this order
 

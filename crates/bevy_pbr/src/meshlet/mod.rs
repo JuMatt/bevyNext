@@ -369,6 +369,14 @@ impl Default for MeshletLodSettings {
 #[reflect(Component, Default, Clone, PartialEq)]
 pub struct MeshletTwoSided;
 
+/// Keeps a [`MeshletMesh3d`]'s finer detail further from a camera: within some distance its
+/// level of detail is chosen with a share of the pixel error (`near_error_share` in
+/// `cull_shared.wesl`). For what is looked at from close by and seen to be coarse, such as the
+/// trees along a shore; it costs what the finer levels cost, so give it to what needs it.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Clone, PartialEq)]
+pub struct MeshletNearDetail;
+
 /// Wind blowing on meshlet instances that have a [`MeshletWindSway`].
 ///
 /// Vertices move sideways along `direction` by `strength` times the instance's sway, times

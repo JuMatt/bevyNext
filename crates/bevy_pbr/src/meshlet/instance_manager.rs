@@ -1,6 +1,6 @@
 use super::{
     meshlet_mesh_manager::MeshletMeshManager, MeshletCell, MeshletFade, MeshletMesh,
-    MeshletMesh3d, MeshletTwoSided, MeshletWind, MeshletWindSway,
+    MeshletMesh3d, MeshletNearDetail, MeshletTwoSided, MeshletWind, MeshletWindSway,
 };
 use crate::{
     meshlet::asset::MeshletAabb, MeshFlags, MeshTransforms, MeshUniform, PreviousGlobalTransform,
@@ -333,6 +333,7 @@ pub fn extract_meshlet_mesh_entities(
                     Has<NotShadowReceiver>,
                     Has<NotShadowCaster>,
                     Has<MeshletTwoSided>,
+                    Has<MeshletNearDetail>,
                     &InheritedVisibility,
                     Option<&MeshletWindSway>,
                     Option<&MeshletFade>,
@@ -398,6 +399,7 @@ pub fn extract_meshlet_mesh_entities(
         not_shadow_receiver,
         not_shadow_caster,
         two_sided,
+        near_detail,
         inherited_visibility,
         sway,
         fade,
@@ -416,6 +418,9 @@ pub fn extract_meshlet_mesh_entities(
             };
             if two_sided {
                 flags |= MeshFlags::MESHLET_TWO_SIDED;
+            }
+            if near_detail {
+                flags |= MeshFlags::MESHLET_NEAR_DETAIL;
             }
             flags
         };
