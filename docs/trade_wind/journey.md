@@ -219,7 +219,15 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
      Its skin: panel seams and rivet rows as normal maps drawn along the hull's stations and section and the wing's span
      and chord (frames every 52 cm, ribs every 50 cm, the spars' lines, the door, the bow hatch), dirt in the seams and a
      waterline's stain multiplying the paint; cream with a deep blue cheatline, cowl lips, rudder and elevator; the mark
-     F-OTWD (made up, French Polynesia's prefix) laid on the rear hull.
+     F-OTWD (made up, French Polynesia's prefix) laid on the rear hull. Repainted after the user's references (a
+     red-and-white Goose rendered for a film, and one from a flight simulator: "i want that quality"):
+     `docs/trade_wind/goose_textures.py` paints each part's colour, roughness-metal and normal maps along its own
+     coordinates (`goose.py` gives every part them, `GOOSE_TEXTURES=folder` for where the maps are): glossy red over
+     cream, a deep red pinstripe, the belly bare aluminium; red cowls with polished lips, cowl flaps and the carburettors'
+     scoops, red spinners; red floats; the fin red with a cream band; silver wings with red tips, narrow walkways, soot
+     behind the exhausts; "Trade Wind" in Brush Script behind the nose; worn back to the metal along seams and edges,
+     a waterline's stain; the main wheels out at the skin in their painted wells, hubs and spokes. The bow fuller.
+     No clear coat: this engine laid it over the paint like a white veil (the red came out pink).
    - The flight (`seaplane.rs`): the bird's entity carries it (the chase camera follows it farther back); the stick sets a
      bank and the wings level when it is let go, as the bird's; the flap button (Cross, R1, Space) opens the throttles,
      the brake (Circle, L1, Shift) closes them; the barrel rolls' (L2, R2; Q, E), held, are the rudder; the camera button

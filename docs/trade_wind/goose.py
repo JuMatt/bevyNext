@@ -17,7 +17,11 @@ Parts the game moves are separate objects, each with its origin on its hinge or 
 `aileron_right`, `elevator`, `rudder`, and in the cockpit `yoke_left`, `yoke_right`, the
 levers and the instruments' needles (see `cockpit` below).
 
-Usage: Blender -b --factory-startup -P goose.py -- out.glb [preview.png]"""
+Its skin is painted by `goose_textures.py` (colour, roughness and metal, normals, along each
+part's own coordinates, which this script gives them); `GOOSE_TEXTURES=folder` says where they
+are (without it, flat colours).
+
+Usage: GOOSE_TEXTURES=tex Blender -b --factory-startup -P goose.py -- out.glb [preview.png]"""
 import math
 import sys
 
@@ -32,6 +36,11 @@ PREVIEW = argv[1] if len(argv) > 1 else None
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
+import os
+TEX = os.environ.get("GOOSE_TEXTURES")
+if TEX and not os.path.exists(os.path.join(TEX, "hull_colour.png")):
+    print("goose: no textures in", TEX)
+    TEX = None
 
 # ------------------------------------------------------------------------------------------------
 # Units and frame: stations `s` are metres aft of the bow, heights `h` metres above the keel at its
@@ -212,17 +221,17 @@ STEP = 5.25          # the step, metres aft of the bow
 STEP_DEPTH = 0.13
 LENGTH = 11.55
 
-KEEL = [(0.0, 1.02), (0.18, 0.66), (0.45, 0.36), (0.9, 0.12), (1.6, 0.02), (2.4, 0.0), (STEP, 0.0)]
+KEEL = [(0.0, 1.16), (0.18, 0.80), (0.45, 0.46), (0.9, 0.17), (1.6, 0.03), (2.4, 0.0), (STEP, 0.0)]
 KEEL_AFT = [(STEP, STEP_DEPTH), (6.2, 0.32), (7.6, 0.72), (9.0, 1.12), (10.3, 1.46), (11.0, 1.62), (LENGTH, 1.74)]
-CHINE_W = [(0.0, 0.03), (0.2, 0.30), (0.55, 0.52), (1.1, 0.68), (1.9, 0.77), (2.8, 0.80), (4.6, 0.80), (STEP, 0.79),
+CHINE_W = [(0.0, 0.10), (0.2, 0.42), (0.55, 0.62), (1.1, 0.73), (1.9, 0.78), (2.8, 0.80), (4.6, 0.80), (STEP, 0.79),
            (6.4, 0.72), (7.8, 0.58), (9.2, 0.42), (10.4, 0.26), (11.1, 0.15), (LENGTH, 0.05)]
-CHINE_H = [(0.0, 1.05), (0.2, 0.86), (0.55, 0.62), (1.1, 0.46), (1.9, 0.39), (2.8, 0.37), (STEP, 0.37),
+CHINE_H = [(0.0, 1.19), (0.2, 0.93), (0.55, 0.66), (1.1, 0.48), (1.9, 0.40), (2.8, 0.37), (STEP, 0.37),
            (6.4, 0.60), (7.8, 0.92), (9.2, 1.24), (10.4, 1.52), (11.1, 1.66), (LENGTH, 1.76)]
-WIDE_W = [(0.0, 0.04), (0.2, 0.40), (0.55, 0.62), (1.1, 0.77), (1.9, 0.83), (2.8, 0.845), (4.6, 0.845), (STEP, 0.84),
+WIDE_W = [(0.0, 0.13), (0.2, 0.55), (0.55, 0.73), (1.1, 0.81), (1.9, 0.84), (2.8, 0.845), (4.6, 0.845), (STEP, 0.84),
           (6.4, 0.78), (7.8, 0.64), (9.2, 0.47), (10.4, 0.30), (11.1, 0.18), (LENGTH, 0.06)]
-WIDE_H = [(0.0, 1.10), (0.2, 1.05), (0.55, 1.00), (1.1, 0.98), (1.9, 0.99), (STEP, 1.00), (6.4, 1.08), (7.8, 1.22),
+WIDE_H = [(0.0, 1.26), (0.2, 1.14), (0.55, 1.05), (1.1, 1.00), (1.9, 0.99), (STEP, 1.00), (6.4, 1.08), (7.8, 1.22),
           (9.2, 1.40), (10.4, 1.58), (11.1, 1.68), (LENGTH, 1.78)]
-TOP = [(0.0, 1.12), (0.12, 1.30), (0.45, 1.48), (0.95, 1.62), (1.30, 1.72), (1.75, 1.98), (2.25, 2.10), (2.8, 2.13),
+TOP = [(0.0, 1.32), (0.12, 1.50), (0.45, 1.66), (0.95, 1.77), (1.30, 1.84), (1.75, 2.01), (2.25, 2.11), (2.8, 2.13),
        (5.0, 2.13), (6.2, 2.06), (7.6, 1.98), (9.2, 1.90), (10.4, 1.86), (11.1, 1.84), (LENGTH, 1.82)]
 # The bottom's convexity (m, at the middle of the V) and the upper hull's squareness
 BULGE = [(0.0, 0.0), (1.0, 0.03), (STEP, 0.02), (8.0, 0.015), (LENGTH, 0.0)]
@@ -330,6 +339,8 @@ def build_hull():
             # (outward: the ring runs keel, right, top, left; faces wound so their normals point out)
             if in_opening(s_mid, t_mid):
                 key = "glass"
+            elif TEX:
+                key = "hull"
             elif t_mid < T_CHINE + 0.012 and s_mid > 0.15:
                 key = "belly"
             elif T_STRIPE0 <= t_mid <= T_STRIPE1:
@@ -349,7 +360,7 @@ def build_hull():
         for j in range(n):
             a, b = ring_vs[j], ring_vs[(j + 1) % n]
             f = bm.faces.new((c, b, a) if rev else (c, a, b))
-            f.material_index = o_mats.setdefault("paint", len(o_mats))
+            f.material_index = o_mats.setdefault("hull" if TEX else "paint", len(o_mats))
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     # The glazing is its own object (glass), so the hull has real openings there
     glass_bm = bmesh.new()
@@ -361,7 +372,8 @@ def build_hull():
     bmesh.ops.delete(bm, geom=faces_glass, context="FACES_ONLY")
     hull = new_object("hull", bm, smooth_angle=35)
     for key, idx in sorted(o_mats.items(), key=lambda kv: kv[1]):
-        hull.data.materials.append(MAT[key])
+        # ("hull": the painted skin, put on by `paint_skin`)
+        hull.data.materials.append(MAT.get(key, MAT["paint"]))
     glass = new_object("hull_glass", glass_bm)
     glass.data.materials.append(MAT["glass"])
     return hull, glass, stations, ts
@@ -939,11 +951,12 @@ def build_wheels():
     for sgn in (1, -1):
         s, h = 4.55, 0.78
         (x, z), = section(s, [0.36])
-        c = P(sgn * (x - 0.05), s, h)
+        # (its outer face out at the skin, as the Goose's wheels sit in their wells)
+        c = P(sgn * (x + 0.0), s, h)
         tyre = []
         for k in range(32):
             a = 2 * math.pi * k / 32
-            tyre.append((0.06 * math.cos(a), 0.30 + 0.06 * math.sin(a)))
+            tyre.append((0.075 * math.cos(a), 0.29 + 0.07 * math.sin(a)))
         rings = []
         for k in range(32):
             a = 2 * math.pi * k / 32
@@ -1355,6 +1368,216 @@ seats.finish()
 panel_obj = panel.finish(smooth_angle=60)
 
 
+
+# ------------------------------------------------------------------------------------------------
+# The painted skin (`goose_textures.py`): each part's own coordinates, and its textured material
+
+def textured(name, part, coat=0.0, coat_rough=0.06):
+    # (no clear coat: in the game it lay over the paint like a white veil, the red pink; the
+    # paint's own roughness gives its gloss)
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    m.use_backface_culling = True
+    nt = m.node_tree
+    b = nt.nodes["Principled BSDF"]
+    def image(kind, colour):
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        img = bpy.data.images.load(os.path.join(TEX, f"{part}_{kind}.png"))
+        img.colorspace_settings.name = "sRGB" if colour else "Non-Color"
+        img.pack()
+        tex.image = img
+        return tex
+    col = image("colour", True)
+    nt.links.new(col.outputs["Color"], b.inputs["Base Color"])
+    orm = image("orm", False)
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    nt.links.new(orm.outputs["Color"], sep.inputs["Color"])
+    nt.links.new(sep.outputs["Green"], b.inputs["Roughness"])
+    nt.links.new(sep.outputs["Blue"], b.inputs["Metallic"])
+    nrm = image("normal", False)
+    nm = nt.nodes.new("ShaderNodeNormalMap")
+    nt.links.new(nrm.outputs["Color"], nm.inputs["Color"])
+    nt.links.new(nm.outputs["Normal"], b.inputs["Normal"])
+    # (`GOOSE_COAT=0`: no clear coat, to compare)
+    coat = float(os.environ.get("GOOSE_COAT", coat))
+    for key, value in (("Coat Weight", coat), ("Coat Roughness", coat_rough)):
+        if key in b.inputs:
+            b.inputs[key].default_value = value
+    m.diffuse_color = (0.8, 0.1, 0.1, 1.0)
+    return m
+
+
+def set_uv(obj, fn, wrap_u=False):
+    """UVs from each loop's vertex: `fn(co) -> (u, v)`; faces across a wrapped u's seam unwrapped."""
+    me = obj.data
+    uvl = me.uv_layers[0] if me.uv_layers else me.uv_layers.new(name="UVMap")
+    for poly in me.polygons:
+        uvs = [fn(me.vertices[me.loops[li].vertex_index].co) for li in poly.loop_indices]
+        if wrap_u:
+            us = [u for u, _ in uvs]
+            if max(us) - min(us) > 0.5:
+                uvs = [((u + 1.0) if u < 0.5 else u, v) for u, v in uvs]
+        for li, uv in zip(poly.loop_indices, uvs):
+            uvl.data[li].uv = uv
+
+
+def use_material(obj, m):
+    obj.data.materials.clear()
+    obj.data.materials.append(m)
+    for poly in obj.data.polygons:
+        poly.material_index = 0
+
+
+def paint_skin():
+    if not TEX:
+        return
+    hull_m = textured("goose_hull", "hull")
+    for i, m in enumerate(hull.data.materials):
+        if m is not None and m.name != "goose_glass":
+            hull.data.materials[i] = hull_m
+    # the wing and its ailerons: span across, chord round
+    wing_m = textured("goose_wing", "wing")
+    def wing_uv(co):
+        x = co.x
+        c, le, hh, tw, th = wing_station(abs(x))
+        xc = min(max((S0 - co.y - le) / max(c, 1e-3), 0.0), 1.0)
+        upper = (co.z + H0) > hh
+        return ((x + HALF) / SPAN, 0.5 * (1 - xc) if upper else 0.5 + 0.5 * xc)
+    for o in (wing, aileron_l, aileron_r):
+        mw = o.matrix_world
+        set_uv(o, lambda co, mw=mw: wing_uv(mw @ co))
+        use_material(o, wing_m)
+    # nacelles: round them from the outboard side, along them from the cowl's lip
+    nac_m = textured("goose_nacelle", "nacelle")
+    for o, sgn in ((nacelles[0], -1), (nacelles[1], 1)):
+        def nac_uv(co, sgn=sgn):
+            a = (S0 - co.y) - PROP_S
+            xr, zr = (co.x - sgn * ENGINE_X) * sgn, co.z - (ENGINE_H - H0)
+            return ((math.atan2(zr, xr) / (2 * math.pi)) % 1.0, min(max((a - 0.30) / 2.06, 0.0), 1.0))
+        set_uv(o, nac_uv, wrap_u=True)
+        use_material(o, nac_m)
+    # floats: round them from the top, along them from the nose
+    float_m = textured("goose_float", "float")
+    for o, sgn in ((floats[0], -1), (floats[1], 1)):
+        c_w, le, h, tw, th = wing_station(FLOAT_X)
+        zc = h - 0.12 - 1.05 - H0
+        def float_uv(co, sgn=sgn, zc=zc):
+            xr, zr = (co.x - sgn * FLOAT_X) * sgn, co.z - zc
+            return ((math.atan2(xr, zr) / (2 * math.pi) + 0.5) % 1.0, min(max((S0 - co.y - FLOAT_S0) / FLOAT_L, 0.0), 1.0))
+        set_uv(o, float_uv, wrap_u=True)
+        use_material(o, float_m)
+    # fin and rudder: up the height, round the chord
+    fin_m = textured("goose_fin", "fin")
+    def fin_uv(co):
+        h = co.z + H0
+        le, c = fin_station(min(max(h, FIN_ROOT_H), FIN_TOP_H - 1e-3))
+        xc = min(max((S0 - co.y - le) / max(c, 1e-3), 0.0), 1.0)
+        return ((h - (FIN_ROOT_H - 0.25)) / (FIN_TOP_H - FIN_ROOT_H + 0.25), 0.5 * (1 - xc) if co.x >= 0 else 0.5 + 0.5 * xc)
+    for o in (fin, rudder):
+        mw = o.matrix_world
+        set_uv(o, lambda co, mw=mw: fin_uv(mw @ co))
+        use_material(o, fin_m)
+    # tailplane and elevator: span across, chord round
+    tail_m = textured("goose_tail", "tail")
+    def tail_uv(co):
+        x = co.x
+        u = abs(x) / (TAIL_SPAN / 2)
+        c = TAIL_C * (1 - 0.32 * min(u, 1.0))
+        le = TAIL_S + (TAIL_C - c) * 0.6
+        xc = min(max((S0 - co.y - le) / max(c, 1e-3), 0.0), 1.0)
+        upper = (co.z + H0) > TAIL_H
+        return ((x + TAIL_SPAN / 2) / TAIL_SPAN, 0.5 * (1 - xc) if upper else 0.5 + 0.5 * xc)
+    for o in (tailplane, elevator):
+        mw = o.matrix_world
+        set_uv(o, lambda co, mw=mw: tail_uv(mw @ co))
+        use_material(o, tail_m)
+    print("goose: skin painted from", TEX)
+
+
+# The cowls' polished lips, their flaps, the carburettors' scoops, the spinners
+MAT["red"] = material("goose_red", srgb(196, 26, 22), 0.0, 0.18)
+MAT["chrome"] = material("goose_chrome", srgb(230, 232, 235), 1.0, 0.12)
+
+
+def build_cowl_details():
+    for sgn in (-1, 1):
+        axis_pt = P(sgn * ENGINE_X, PROP_S, ENGINE_H)
+        axis = Vector((0, -1, 0))
+        bm = bmesh.new()
+        # the lip: a polished ring round the cowl's mouth
+        lip = [(0.285, 0.545), (0.295, 0.585), (0.315, 0.628), (0.345, 0.652), (0.36, 0.657)]
+        loft(bm, lathe(lip, 64, axis_pt, axis, Vector((1, 0, 0))), closed=True)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+        o = new_object("cowl_lip_left" if sgn < 0 else "cowl_lip_right", bm, smooth_angle=60)
+        o.data.materials.append(MAT["chrome"])
+        bm = bmesh.new()
+        # cowl flaps: fourteen plates at the cowl's trailing edge, a little open
+        for k in range(14):
+            a0 = 2 * math.pi * (k + 0.06) / 14
+            a1 = 2 * math.pi * (k + 0.94) / 14
+            if math.sin(0.5 * (a0 + a1)) > 0.55:
+                continue  # (not over the top, where the nacelle runs on over the wing)
+            pts = []
+            for (ax, r) in ((0.78, COWL_R + 0.002), (0.98, COWL_R + 0.035)):
+                for a in (a0, a1):
+                    pts.append(axis_pt + axis * ax + (Vector((1, 0, 0)) * math.cos(a) + Vector((0, 0, 1)) * math.sin(a)) * r)
+            q = [pts[0], pts[1], pts[3], pts[2]]
+            bm.faces.new([bm.verts.new(v) for v in q])
+        # the carburettor's scoop on top: a short duct, its mouth forward
+        top = axis_pt + Vector((0, 0, 1)) * (COWL_R - 0.02)
+        rings = []
+        for k, (ax, w, hh) in enumerate(((0.62, 0.11, 0.10), (0.68, 0.12, 0.12), (1.05, 0.11, 0.10), (1.35, 0.05, 0.03))):
+            ring = []
+            for q in range(16):
+                a = 2 * math.pi * q / 16
+                ring.append(top + axis * ax + Vector((math.cos(a) * w, 0, max(math.sin(a), -0.2) * hh)))
+            rings.append(ring)
+        loft(bm, rings, closed=True, cap_end=True)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+        o = new_object("cowl_flaps_left" if sgn < 0 else "cowl_flaps_right", bm, smooth_angle=40)
+        o.data.materials.append(MAT["red"])
+        # the spinner over the propeller's hub
+        bm = bmesh.new()
+        dome = [(-0.42, 0.0), (-0.40, 0.06), (-0.34, 0.12), (-0.24, 0.165), (-0.12, 0.185), (0.0, 0.19), (0.06, 0.19), (0.08, 0.0)]
+        loft(bm, lathe(dome, 32, Vector((0, 0, 0)), Vector((0, -1, 0)), Vector((1, 0, 0))), closed=True)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+        o = new_object("spinner_left" if sgn < 0 else "spinner_right", bm, smooth_angle=60)
+        o.data.materials.append(MAT["red"])
+        o.location = axis_pt
+
+
+build_cowl_details()
+
+
+def build_wheel_hubs():
+    """The main wheels' hubs and spokes in their wells, as a working aeroplane's show."""
+    bm = bmesh.new()
+    for sgn in (1, -1):
+        s, h = 4.55, 0.78
+        (x, z), = section(s, [0.36])
+        c = P(sgn * (x + 0.0), s, h)
+        out = Vector((sgn, 0, 0))
+        # hub disc and drum
+        for (off, r0, r1) in ((0.045, 0.0, 0.13), (0.05, 0.13, 0.24)):
+            rings = []
+            for r in (r0, r1):
+                rings.append([c + out * off + (Vector((0, math.cos(2 * math.pi * k / 32), math.sin(2 * math.pi * k / 32)))) * r for k in range(32)])
+            loft(bm, rings, closed=True)
+        # twelve spokes
+        for k in range(12):
+            a = 2 * math.pi * k / 12
+            d = Vector((0, math.cos(a), math.sin(a)))
+            t = Vector((0, -math.sin(a), math.cos(a)))
+            q = [c + out * 0.06 + d * 0.06 + t * 0.012, c + out * 0.06 + d * 0.24 + t * 0.012,
+                 c + out * 0.06 + d * 0.24 - t * 0.012, c + out * 0.06 + d * 0.06 - t * 0.012]
+            bm.faces.new([bm.verts.new(v) for v in q])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    o = new_object("wheel_hubs", bm, smooth_angle=40)
+    o.data.materials.append(MAT["metal"])
+
+
+build_wheel_hubs()
+
 # ------------------------------------------------------------------------------------------------
 # Skin detail: panel seams and rivet heads as normal maps, drawn along the parts' own parameters
 # (the hull's stations and section parameter, the wing's span and chord), so the lines follow the
@@ -1514,8 +1737,11 @@ def wing_detail():
     with_normal_map(wing, img, grime=grime_image("goose_wing_grime", h))
 
 
-hull_detail()
-wing_detail()
+if TEX:
+    paint_skin()
+else:
+    hull_detail()
+    wing_detail()
 
 
 def hull_x(s, z):
@@ -1564,7 +1790,8 @@ def registration(text="F-OTWD", s0=7.55, height=0.30):
     return o
 
 
-registration()
+if not TEX:
+    registration()
 
 # ------------------------------------------------------------------------------------------------
 # Everything under one root, then out
@@ -1584,7 +1811,7 @@ print("goose: written", OUT)
 if PREVIEW:
     scene.render.engine = "BLENDER_WORKBENCH"
     scene.display.shading.light = "STUDIO"
-    scene.display.shading.color_type = "MATERIAL"
+    scene.display.shading.color_type = "TEXTURE" if TEX else "MATERIAL"
     scene.display.shading.show_cavity = True
     scene.display.shading.show_object_outline = False
     scene.render.resolution_x = 1400
