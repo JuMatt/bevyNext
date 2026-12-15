@@ -36,6 +36,24 @@ engine and the code. On the game the design document is right; on the code, this
   can build the branch; updating the public README; deleting the old map kept beside the new one
   (`assets/trade_wind/islands_before_north_sea`, 427 MB) and other caches.
 
+## The first build: the user's decisions
+
+Made on 15 December, after the design document. Where the document says otherwise, these win for the
+first build.
+
+- **It goes to mission 19** ("first build of the game only go to mission 19"). The last mission is
+  Calder's Wager, the race to Bora Bora. Mission 20 (Overdue: Maupiti, the telegram, Iris's last letter)
+  is left out, so Maupiti, which is not on the map, is not needed. How the first build closes after mission
+  19 is not decided yet.
+- **The soundtrack is jazz, for now** ("keep the jazz music as art direction for now, like thats the
+  soundtrack of the game for now"). It is the six 1950s-style jazz pieces the seaplane plays on its radio
+  today (Kevin MacLeod, incompetech.com, CC BY 4.0, credited on screen), and it sets the direction for the
+  game's music. It takes the place of the document's period music (ukulele, guitar, hand drums, a dance
+  band).
+- **Free flight in the Goose stays in the main menu** ("kept the free flight mode that use the goose in
+  the main menu"). The build has it now: FREE FLIGHT, then THE SEAPLANE. The new game's title screen keeps
+  it beside the document's Continue, New game, Options and Quit.
+
 ## The game in brief
 
 From the design document. Its numbers are starting values and estimates.
@@ -44,7 +62,8 @@ You fly a seaplane for hire in the Society Islands in 1936, then build your own 
 at a time.
 
 - **Scope:** parts 1 and 2. A tutorial of three flights as a hired pilot, then your own company, then the
-  airline. It ends on the telegram that Iris is missing. Part 3, the far island, is not designed yet.
+  airline. It ends on the telegram that Iris is missing (the first build stops at mission 19). Part 3, the
+  far island, is not designed yet.
 - **Length:** 20 story missions and free contracts. About 12½ hours of story flying, and 21 to 24 hours
   to the telegram with the company.
 - **Platforms:** Steam on Windows and Mac, made to play well at 30 fps.
@@ -164,7 +183,8 @@ squall line, low overcast, or night. It has one scripted moment and one test of 
 - **Sound:** the engine is the main instrument. Wind, wires and the stall's shake give the speed. You hear
   floats on the water, surf and birds before landfall, rain on the fabric and radio crackle, and each
   place has its own bed of sound.
-- **Music:** at the dock, in the menu, at take-off and at landfall, never in the cruise. One cue carries
+- **Music** (for now the soundtrack is jazz instead, see the first build): at the dock, in the menu, at
+  take-off and at landfall, never in the cruise. One cue carries
   the unease, and the music stops when the black seaplane appears.
 - **Language:** no voice acting. English and French at launch, from one table of strings.
 
@@ -184,7 +204,7 @@ squall line, low overcast, or night. It has one scripted moment and one test of 
 
 | Need | In the build | Missing |
 |---|---|---|
-| The islands | The Society Islands at 1:1, 321 × 173 km: Tahiti, Moorea, Tetiaroa, Maiao, Huahine, Raiatea, Taha'a and Bora Bora, with their reefs, motus and lagoons (Bora Bora's depths read from a satellite picture) | Maupiti (Vai'ea, mission 20) lies at 152.25°W, west of the map's edge at 151.89°W, so the map and its heights must grow. Every 1936 building, pontoon and buoy |
+| The islands | The Society Islands at 1:1, 321 × 173 km: Tahiti, Moorea, Tetiaroa, Maiao, Huahine, Raiatea, Taha'a and Bora Bora, with their reefs, motus and lagoons (Bora Bora's depths read from a satellite picture) | Every 1936 building, pontoon and buoy. Maupiti (Vai'ea, mission 20) lies at 152.25°W, west of the map's edge at 151.89°W; the first build, which stops at mission 19, does not need it |
 | The aircraft | The Grumman G-21 Goose, modelled in detail by script (`goose.py`, `goose_textures.py`), flying and afloat at the G-21's real speeds, with recorded engines (`seaplane.rs`, `recordings.rs`). In the design it is the late game's new twin. Its paint here is red and cream after the user's references; the design's is bare metal with a cream top and a turquoise stripe | The other six, starting with the light floatplane, built by the same kind of script. Each plane's figures (load, fuel and burn, take-off run, ceiling, stall), the twin's single-engine flight, the upgrades |
 | Flight rules | An arcade flight model: it levels itself when the stick is let go, turns are coordinated, the throttle stays where it is put. Afloat it rides the waves, comes up on the step, takes off past 30 m/s and leaves a wake and spray | The double rate offshore (`Dem::coast_distance` and the reef already give the distance to land), fuel and weight, wind drift, the stall's shake, mooring and taxiing to pontoons and buoys, the crash rules (reef, trees, buildings, boats), the saves |
 | Camera | A chase camera (`chase.rs`) with free look, and the seaplane's cockpit view | The design's distances, its half-second lag, a look-round that springs back (the user had it stay where it was left, for the bird), the tilt near the water, the moored three-quarter view. No cockpit view is needed |
@@ -192,8 +212,8 @@ squall line, low overcast, or night. It has one scripted moment and one test of 
 | Water | The FFT ocean, lagoon colours and depths, coral heads, the reef's surf, waves that run up the beaches, ripples, wakes and spray | Lane buoys and the clear strips to land on |
 | Birds alongside | `visitors.rs`, built for the bird on 15 December to the same brief: birds come out to meet her as she comes in to an island from the open sea, enter and leave out of view, and stay half a minute | For the plane: a loose flock of about a dozen off one wing, peeling away toward the land. None join while the stone is aboard (mission 12) |
 | Life and traffic | Dolphins, whales, rays, seabird colonies, and the story's canoe with cloth sails | Schooners, the steamer, whaleboats, Rex's plane, your pilots' planes, the black seaplane |
-| Sound | Recorded radial engines crossfaded over the rpm; the hull's water, wind, sea, surf, lapping, forest and falls, mixed by loudness. A 1950s jazz radio plays in the seaplane | The design has no music in the cruise, and the radio was the user's own ask of 15 December: their call. Radio crackle, rain on fabric, each place's bed, paper sounds, and the period music (ukulele, guitar, hand drums, a dance band) |
-| Interface | Menus, options and bindings, pause, captions, photo mode, the gamepad on the Mac (`interface.rs`, `mac_gamepad.rs`) | All of the design's: the dials, radio and dock cards, paper menus, telegrams, the chart, the ledger; strings in English and French |
+| Sound | Recorded radial engines crossfaded over the rpm; the hull's water, wind, sea, surf, lapping, forest and falls, mixed by loudness. A 1950s jazz radio plays in the seaplane | Radio crackle, rain on fabric, each place's bed, paper sounds. The music is settled for now: the seaplane's jazz is the game's soundtrack |
+| Interface | Menus, options and bindings, pause, captions, photo mode, the gamepad on the Mac (`interface.rs`, `mac_gamepad.rs`) | All of the design's: the dials, radio and dock cards, paper menus, telegrams, the chart, the ledger; strings in English and French. The new title screen keeps free flight in the Goose |
 | Game systems | None | Contracts, the economy, the company, the calendar, saves, story scripts, portraits |
 | Platforms | macOS on the M2 Pro only (Metal, MetalFX upscaling, the DualSense read by `mac_gamepad.rs`) | Windows has never been tried. The fork's meshlet changes were made and measured on Metal only, and MetalFX does not exist on Windows |
 | 30 fps | 25 to 44 ms a frame in flight on the M2 Pro, rendering 900p upscaled to 1440p | Speed comes last (the user's rule); the list is under Performance below |
