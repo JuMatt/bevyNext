@@ -1245,10 +1245,12 @@ fn summit_path(dem: &tahiti::Dem) -> Vec<Vec2> {
     path
 }
 
-/// Free flight's starting spots: five points round the coast (the Papenoo's mouth, where the
+/// Free flight's starting spots: five points round Tahiti's coast (the Papenoo's mouth, where the
 /// time attack starts, and four found along rays from the island's middle), each 700 m out to sea,
-/// 130 m up, facing the island; and the map they are picked on: the island's relief, shaded from
-/// the north-west, its lagoon and the deep sea.
+/// 130 m up, facing the island; one off each other island the map has (Moorea, Tetiaroa, Maiao,
+/// and the Leeward Islands: Huahine, Raiatea, Taha'a, Bora Bora), and one over Tetiaroa's motus;
+/// and the map they are picked on: the islands' relief, shaded from the north-west, their lagoons
+/// and the deep sea.
 fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Image>) -> (Vec<(String, Transform)>, Handle<Image>, Vec4) {
     let half = dem.half_extent();
     // The land's middle and extent
@@ -1300,12 +1302,14 @@ fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Imag
     let yaw = 21.0f32.to_radians();
     let teahupoo = Transform::from_xyz(11_700.0, START_HEIGHT, 18_450.0).looking_to(Vec3::new(yaw.sin(), 0.0, -yaw.cos()), Vec3::Y);
     spots.insert(3, ("Tahiti Iti, Teahupo'o".to_string(), teahupoo));
-    // The other islands, where the map has them: 700 m off the shore that faces Tahiti
-    for (name, lat, lon) in [("Moorea", -17.535, -149.83), ("Tetiaroa", -17.005, -149.56), ("Maiao", -17.655, -150.63)] {
+    // The other islands, where the map has them: 700 m off the shore that faces Tahiti (out
+    // from the island's middle until `open` metres of open sea: the coast is the last land
+    // before it, a motu on the reef where the lagoon is narrower than that), facing the island
+    let off_shore = |name: &str, lat: f64, lon: f64, open: f32| -> Option<(String, Transform)> {
         let centre = dem.world_at(lat, lon);
         let dir = (middle - centre).normalize_or(Vec2::X);
         let (mut coast, mut sea_run, mut d) = (None, 0.0, 0.0);
-        while d < 15_000.0 && sea_run < 1500.0 {
+        while d < 15_000.0 && sea_run < open {
             let p = centre + dir * d;
             if dem.model(p.x, p.y) > 0.5 {
                 coast = Some(p);
@@ -1315,12 +1319,14 @@ fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Imag
             }
             d += 100.0;
         }
-        if let Some(coast) = coast {
-            let at = coast + dir * 700.0;
-            let at = Vec3::new(at.x, START_HEIGHT, at.y);
-            let spot = Transform::from_translation(at).looking_at(Vec3::new(centre.x, START_HEIGHT, centre.y), Vec3::Y);
-            spots.push((name.to_string(), spot));
-        }
+        let at = coast? + dir * 700.0;
+        let at = Vec3::new(at.x, START_HEIGHT, at.y);
+        Some((name.to_string(), Transform::from_translation(at).looking_at(Vec3::new(centre.x, START_HEIGHT, centre.y), Vec3::Y)))
+    };
+    // (Tetiaroa's middle is in its lagoon, 3 km and more from its motus: with 1.5 km of water
+    // taken for the open sea, its ray found no shore and it had no spot)
+    for (name, lat, lon, open) in [("Moorea", -17.535, -149.83, 1500.0), ("Tetiaroa", -17.005, -149.56, 5000.0), ("Maiao", -17.655, -150.63, 1500.0)] {
+        spots.extend(off_shore(name, lat, lon, open));
     }
     // On the atoll itself: over the palms of Tahuna Rahi, one of Tetiaroa's islands of birds, along
     // its beach, with Tahiti and Moorea on the horizon
@@ -1329,6 +1335,14 @@ fn spots_and_map(dem: &tahiti::Dem, papenoo: Transform, images: &mut Assets<Imag
         let yaw = 199.0f32.to_radians();
         let spot = Transform::from_xyz(at.x, 33.0, at.y).looking_to(Vec3::new(yaw.sin(), 0.02, -yaw.cos()), Vec3::Y);
         spots.push(("Tetiaroa, the atoll".to_string(), spot));
+    }
+    // The Leeward Islands, where the map has them (`docs/trade_wind/add_leeward_islands.py`), off
+    // the shore that faces Tahiti too, outside their wide lagoons: across them the ray goes on
+    // to the motus on the reef
+    for (name, lat, lon) in [("Huahine", -16.750, -151.000), ("Raiatea", -16.825, -151.440), ("Taha'a", -16.625, -151.495), ("Bora Bora", -16.500, -151.740)] {
+        if dem.model(dem.world_at(lat, lon).x, dem.world_at(lat, lon).y) > 0.5 {
+            spots.extend(off_shore(name, lat, lon, 3000.0));
+        }
     }
     // The map: the land's extent and 2 km round it, 520 pixels wide; 3 km more to the north, where the
     // atoll lay against the picture's upper edge
@@ -1772,7 +1786,7 @@ fn start_flight(
         return;
     };
     // `GAME_SPOT=n`: free flight from the n-th starting spot (5 Moorea, 6 Tetiaroa, 7 Maiao,
-    // 8 Tetiaroa's lagoon)
+    // 8 Tetiaroa's lagoon, 9 Huahine, 10 Raiatea, 11 Taha'a, 12 Bora Bora)
     if let Ok(spot) = std::env::var("GAME_SPOT")
         && let Ok(i) = spot.parse::<usize>()
     {

@@ -102,19 +102,48 @@ pub struct Dem {
     pub corner: Vec2,
     /// Tahiti's window in the grid: first column and row, columns and rows.
     pub main: (usize, usize, usize, usize),
+    /// The Leeward Islands' barrier reefs and motus, where the map has them.
+    leeward: Option<Leeward>,
 }
 
-/// The map's folder under `assets/trade_wind`: `islands` (Tahiti, Moorea, Tetiaroa and Maiao,
-/// written by `docs/trade_wind/merge_islands.py`) when it is there, or `tahiti` alone
-/// (`MAP=tahiti` forces it).
+/// The Leeward Islands' reefs (`reef_rim.r32` and `motus.u8` beside the map, written by
+/// `docs/trade_wind/add_leeward_islands.py`), over their window of the grid: per cell, metres
+/// from the barrier reef's crest (negative inside it, in the lagoon), and 1 on a motu's land.
+/// Their lagoons are kilometres wide and their motus stand on the reef: the reef made up from
+/// the distance to the nearest land ([`Dem::reef_distance`]) ringed every motu with a reef of
+/// its own and left the ocean's depths in the middle of Bora Bora's lagoon.
+struct Leeward {
+    col: usize,
+    row: usize,
+    width: usize,
+    height: usize,
+    rim: Vec<f32>,
+    motu: Vec<u8>,
+    /// The reef flats' share of each cell, 0 to 255 (`reef_flat.u8`, traced from satellite
+    /// pictures by `docs/trade_wind/leeward_reefs.py`; empty without it).
+    flat: Vec<u8>,
+}
+
+/// The map's folder under `assets/trade_wind`, the first of these that is there: `society` (the
+/// Society Islands: the Windward Islands and the Leeward Islands, Huahine, Raiatea, Taha'a and
+/// Bora Bora, written by `docs/trade_wind/add_leeward_islands.py`), `islands` (Tahiti, Moorea,
+/// Tetiaroa and Maiao, written by `docs/trade_wind/merge_islands.py`), or `tahiti` alone.
+/// `MAP=islands` or `MAP=tahiti` asks for a smaller one.
 fn map_folder(root: &str) -> PathBuf {
     let base = PathBuf::from(root).join("assets/trade_wind");
-    let wanted = super::env_or("MAP", "islands".to_string());
-    if base.join(&wanted).join("height.json").exists() { base.join(wanted) } else { base.join("tahiti") }
+    let wanted = std::env::var("MAP").ok();
+    wanted
+        .iter()
+        .map(String::as_str)
+        .chain(["society", "islands", "tahiti"])
+        .map(|name| base.join(name))
+        .find(|folder| folder.join("height.json").exists())
+        .unwrap_or_else(|| base.join("tahiti"))
 }
 
 impl Dem {
     pub fn load() -> Self {
+        let loading = std::time::Instant::now();
         let root = std::env::var("BEVY_ASSET_ROOT")
             .or_else(|_| std::env::var("CARGO_MANIFEST_DIR"))
             .unwrap_or_else(|_| ".".into());
@@ -220,10 +249,25 @@ impl Dem {
             .map(|data| data.chunks_exact(4).map(|p| p[3]).collect())
             .unwrap_or_default();
         eprintln!("Tahiti: the moss's height map for the crests' thickets: {} texels.", moss.len());
-        let mut dem = Self { width, height, east, south, data, coast, inland, authored, moss, atolls: Vec::new(), rivers, geo, corner, main };
+        let leeward = (|| {
+            let rim = std::fs::read(folder.join("reef_rim.r32")).ok()?;
+            let motu = std::fs::read(folder.join("motus.u8")).ok()?;
+            let (col, row) = (optional("leeward_col", -1.0), optional("leeward_row", -1.0));
+            let (w, h) = (optional("leeward_width", 0.0) as usize, optional("leeward_height", 0.0) as usize);
+            let rim: Vec<f32> = rim.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            if col < 0.0 || row < 0.0 || rim.len() != w * h || motu.len() != w * h {
+                eprintln!("Tahiti: the Leeward Islands' reefs do not match the map: left out.");
+                return None;
+            }
+            let flat = std::fs::read(folder.join("reef_flat.u8")).ok().filter(|f| f.len() == w * h).unwrap_or_default();
+            Some(Leeward { col: col as usize, row: row as usize, width: w, height: h, rim, motu, flat })
+        })();
+        let mut dem = Self { width, height, east, south, data, coast, inland, authored, moss, atolls: Vec::new(), rivers, geo, corner, main, leeward };
         dem.atolls = KNOWN_ATOLLS.iter().filter_map(|&(_, lat, lon)| Atoll::find(&dem, dem.world_at(lat, lon))).collect();
         dem.flatten_motus();
         dem.report_rivers();
+        let name = folder.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        eprintln!("Tahiti: the map `{name}`, {width} x {height} cells, read and worked out in {:.1} s.", loading.elapsed().as_secs_f32());
         dem
     }
 
@@ -240,7 +284,10 @@ impl Dem {
                     continue;
                 }
                 let (x, z) = ((i as f32 + 0.5) * self.east - half.x, (j as f32 + 0.5) * self.south - half.y);
-                let Some(rim) = self.atoll_rim(x, z) else { continue };
+                // (an atoll's ring, or the Leeward Islands' reef: its crest lies `ATOLL_CREST`
+                // outside the ring as an atoll's does)
+                let rim = self.atoll_rim(x, z).or_else(|| self.leeward_motu(x, z).then(|| self.leeward_rim(x, z).unwrap_or(0.0) + ATOLL_CREST));
+                let Some(rim) = rim else { continue };
                 let smooth = |a: f32, b: f32, v: f32| {
                     let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
                     t * t * (3.0 - 2.0 * t)
@@ -260,9 +307,52 @@ impl Dem {
         self.atolls.iter().map(|atoll| atoll.centre).collect()
     }
 
-    /// Whether `x`, `z` belongs to an atoll.
+    /// Whether `x`, `z` belongs to an atoll, or is a motu on the Leeward Islands' reefs.
     pub fn on_atoll(&self, x: f32, z: f32) -> bool {
-        self.atoll_rim(x, z).is_some()
+        self.atoll_rim(x, z).is_some() || self.leeward_motu(x, z)
+    }
+
+    /// Metres from the Leeward Islands' barrier reef's crest at `x`, `z` (negative inside it),
+    /// where the map has their reefs and `x`, `z` lies in their window.
+    fn leeward_rim(&self, x: f32, z: f32) -> Option<f32> {
+        let l = self.leeward.as_ref()?;
+        let g = self.grid(x, z) - Vec2::new(l.col as f32, l.row as f32);
+        if g.x < 0.0 || g.y < 0.0 || g.x > (l.width - 1) as f32 || g.y > (l.height - 1) as f32 {
+            return None;
+        }
+        let (i, j) = ((g.x as usize).min(l.width - 2), (g.y as usize).min(l.height - 2));
+        let (fx, fz) = (g.x - i as f32, g.y - j as f32);
+        let at = |i: usize, j: usize| l.rim[j * l.width + i];
+        let top = at(i, j) * (1.0 - fx) + at(i + 1, j) * fx;
+        let bottom = at(i, j + 1) * (1.0 - fx) + at(i + 1, j + 1) * fx;
+        Some(top * (1.0 - fz) + bottom * fz)
+    }
+
+    /// How much of `x`, `z` is a reef flat in the Leeward Islands' lagoons (0 to 1), where the
+    /// map has them traced.
+    fn leeward_flat(&self, x: f32, z: f32) -> Option<f32> {
+        let l = self.leeward.as_ref().filter(|l| !l.flat.is_empty())?;
+        let g = self.grid(x, z) - Vec2::new(l.col as f32, l.row as f32);
+        if g.x < 0.0 || g.y < 0.0 || g.x > (l.width - 1) as f32 || g.y > (l.height - 1) as f32 {
+            return None;
+        }
+        let (i, j) = ((g.x as usize).min(l.width - 2), (g.y as usize).min(l.height - 2));
+        let (fx, fz) = (g.x - i as f32, g.y - j as f32);
+        let at = |i: usize, j: usize| l.flat[j * l.width + i] as f32 / 255.0;
+        let top = at(i, j) * (1.0 - fx) + at(i + 1, j) * fx;
+        let bottom = at(i, j + 1) * (1.0 - fx) + at(i + 1, j + 1) * fx;
+        Some(top * (1.0 - fz) + bottom * fz)
+    }
+
+    /// Whether `x`, `z` is a motu's land on the Leeward Islands' reefs.
+    fn leeward_motu(&self, x: f32, z: f32) -> bool {
+        let Some(l) = self.leeward.as_ref() else { return false };
+        let g = self.grid(x, z) + Vec2::splat(0.5) - Vec2::new(l.col as f32, l.row as f32);
+        if g.x < 0.0 || g.y < 0.0 {
+            return false;
+        }
+        let (i, j) = (g.x as usize, g.y as usize);
+        i < l.width && j < l.height && l.motu[j * l.width + i] != 0
     }
 
     /// Where the coconuts stand on a motu, 0 to 1: old plantations gone wild and what the sea has
@@ -856,6 +946,25 @@ impl Dem {
         };
         // How open the reef is here: 0, or up to 1 in a pass
         let pass = (self.pass_factor(x, z) - 1.0) / 4.0;
+        // The Leeward Islands' lagoons as satellite pictures have them: the reef flats (white sand
+        // and coral a metre or so down: the turquoise) where traced, and between them and the
+        // shore the lagoon itself, 10 to 17 m deep, the deep blue round the high islands; shoaling
+        // to every beach. (Their lagoons are far wider than Tahiti's, and their flats lie where
+        // the pictures show them, not at a set share of the way out.)
+        if d < reef && let Some(flat) = self.leeward_flat(x, z) {
+            let inside = reef - d;
+            let shallow = 0.6 + 0.5 * smooth(-0.3, 0.3, fbm(x / 210.0 - 3.0, z / 210.0 + 7.0, 2)) + 0.4 * smooth(0.0, 120.0, inside)
+                - 0.35 * smooth(0.15, 0.45, fbm(x / 60.0 + 1.0, z / 60.0 - 5.0, 3));
+            let deep = 10.5 + 3.0 * fbm(x / 420.0 + 1.0, z / 420.0 + 9.0, 2) + 4.0 * smooth(300.0, 1400.0, d.min(inside * 2.0));
+            // Coral heads and holes on the flats' edges and in the lagoon
+            let heads = fbm(x / 38.0 + 4.0, z / 38.0, 3) * 0.7 * flat;
+            let lagoon = (deep + (shallow - deep) * flat + heads).max(0.3);
+            // (to the beach: some 8 m down 100 m out, 1 m at 15)
+            let shore = 0.25 + 0.05 * d + 0.0003 * d * d;
+            // (and up to the crest from inside: the flat's last tens of metres)
+            let crest = 0.4 + 0.012 * inside;
+            return lagoon.min(shore).min(crest.max(0.4));
+        }
         if d < reef {
             // A barrier reef's lagoon, from the shore out, as on Moorea and Tahiti (satellite
             // imagery, and the reef surveys' zones: fringing reef, channel, back reef, crest):
@@ -904,6 +1013,11 @@ impl Dem {
 
     /// Distance from the coast to the reef crest, in metres.
     pub fn reef_distance(&self, x: f32, z: f32) -> f32 {
+        // The Leeward Islands' reefs are where they are (see [`Leeward`]), their edge irregular
+        // as below
+        if let Some(rim) = self.leeward_rim(x, z) {
+            return self.coast_distance(x, z) - rim + fbm(x / 170.0 + 13.0, z / 170.0 - 4.0, 3) * 70.0 + fbm(x / 40.0 - 2.0, z / 40.0 + 9.0, 2) * 18.0;
+        }
         let made_up = 700.0 + 450.0 * fbm(x / 2500.0 + 5.0, z / 2500.0 - 3.0, 2);
         // At Teahupo'o the reef runs close in, about 400 m out (satellite imagery)
         // At Teahupo'o the reef's outer edge meets the pass close in (about 350 m out) and runs
@@ -924,7 +1038,8 @@ impl Dem {
     /// at the real passes of [`KNOWN_PASSES`].
     fn pass_factor(&self, x: f32, z: f32) -> f32 {
         let n = fbm(x / 1800.0 - 11.0, z / 1800.0 + 4.0, 2);
-        let made_up = ((n - 0.32) / 0.1).clamp(0.0, 1.0);
+        // (none made up on the Leeward Islands' reefs, drawn as they are)
+        let made_up = if self.leeward_flat(x, z).is_some() { 0.0 } else { ((n - 0.32) / 0.1).clamp(0.0, 1.0) };
         1.0 + 4.0 * made_up.max(self.known_pass(x, z))
     }
 
@@ -1666,22 +1781,22 @@ fn authored_mask(folder: &std::path::Path, data: &[f32], w: usize, h: usize) -> 
     if orig.len() != data.len() {
         return vec![0.0; w * h];
     }
-    let edited: Vec<f32> = data.iter().zip(&orig).map(|(a, b)| if (a - b).abs() > 0.5 { 1.0 } else { 0.0 }).collect();
-    // Grow by 3 cells
+    // Grow by 3 cells (from each edited cell out: they are few, the map's cells many)
     let mut out = vec![0.0f32; w * h];
-    for j in 0..h {
-        for i in 0..w {
-            let mut m = 0.0f32;
-            for dj in -3i32..=3 {
-                for di in -3i32..=3 {
-                    let (a, b) = (i as i32 + di, j as i32 + dj);
-                    if a >= 0 && b >= 0 && a < w as i32 && b < h as i32 && edited[b as usize * w + a as usize] > 0.0 {
-                        let d = ((di * di + dj * dj) as f32).sqrt();
-                        m = m.max(1.0 - d / 4.0);
-                    }
+    for (k, (a, b)) in data.iter().zip(&orig).enumerate() {
+        if (a - b).abs() <= 0.5 {
+            continue;
+        }
+        let (i, j) = ((k % w) as i32, (k / w) as i32);
+        for dj in -3i32..=3 {
+            for di in -3i32..=3 {
+                let (a, b) = (i + di, j + dj);
+                if a >= 0 && b >= 0 && a < w as i32 && b < h as i32 {
+                    let d = ((di * di + dj * dj) as f32).sqrt();
+                    let m = &mut out[b as usize * w + a as usize];
+                    *m = m.max(1.0 - d / 4.0);
                 }
             }
-            out[j * w + i] = m;
         }
     }
     out
@@ -1695,28 +1810,43 @@ fn sharpen(data: &[f32], w: usize, h: usize) -> Vec<f32> {
         let r = (sigma * 2.5).ceil() as i32;
         let kernel: Vec<f32> = (-r..=r).map(|k| (-(k * k) as f32 / (2.0 * sigma * sigma)).exp()).collect();
         let total: f32 = kernel.iter().sum();
+        // (rows shared out between threads: the Society Islands' map has 61 million cells)
+        let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
+        let rows_per = h.div_ceil(threads);
+        let kernel = &kernel;
         let mut tmp = vec![0.0f32; w * h];
-        for j in 0..h {
-            for i in 0..w {
-                let mut acc = 0.0;
-                for (t, k) in (-r..=r).zip(&kernel) {
-                    let x = (i as i32 + t).clamp(0, w as i32 - 1) as usize;
-                    acc += src[j * w + x] * k;
-                }
-                tmp[j * w + i] = acc / total;
+        std::thread::scope(|scope| {
+            for (t, part) in tmp.chunks_mut(w * rows_per).enumerate() {
+                scope.spawn(move || {
+                    for (k, v) in part.iter_mut().enumerate() {
+                        let (i, j) = (k % w, t * rows_per + k / w);
+                        let mut acc = 0.0;
+                        for (t, k) in (-r..=r).zip(kernel) {
+                            let x = (i as i32 + t).clamp(0, w as i32 - 1) as usize;
+                            acc += src[j * w + x] * k;
+                        }
+                        *v = acc / total;
+                    }
+                });
             }
-        }
+        });
+        let tmp = &tmp;
         let mut out = vec![0.0f32; w * h];
-        for j in 0..h {
-            for i in 0..w {
-                let mut acc = 0.0;
-                for (t, k) in (-r..=r).zip(&kernel) {
-                    let y = (j as i32 + t).clamp(0, h as i32 - 1) as usize;
-                    acc += tmp[y * w + i] * k;
-                }
-                out[j * w + i] = acc / total;
+        std::thread::scope(|scope| {
+            for (t, part) in out.chunks_mut(w * rows_per).enumerate() {
+                scope.spawn(move || {
+                    for (k, v) in part.iter_mut().enumerate() {
+                        let (i, j) = (k % w, t * rows_per + k / w);
+                        let mut acc = 0.0;
+                        for (t, k) in (-r..=r).zip(kernel) {
+                            let y = (j as i32 + t).clamp(0, h as i32 - 1) as usize;
+                            acc += tmp[y * w + i] * k;
+                        }
+                        *v = acc / total;
+                    }
+                });
             }
-        }
+        });
         out
     };
     // Only the broad scale: a cell-sized one amplified the model's noise into rows of spikes
@@ -3273,7 +3403,10 @@ fn spawn_rivers(
 /// Whether the sea is `bevy_fft`'s GPU FFT ocean (`OCEAN=fft`, the default) rather than this
 /// file's own shader (`OCEAN=classic`).
 pub fn fft_ocean() -> bool {
-    super::env_or("OCEAN", "fft".to_string()) != "classic"
+    // (read once: the terrain's chunks ask for every cell they look at, and a map of the
+    // Society Islands has 61 million; reading the environment each time took most of 10 s)
+    static FFT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FFT.get_or_init(|| super::env_or("OCEAN", "fft".to_string()) != "classic")
 }
 
 /// The wind the sea is made for, metres a second: the trade wind's sea, and the stronger,
@@ -3321,34 +3454,41 @@ pub fn reef_surf(dem: &Dem, x: f32, z: f32) -> (f32, f32) {
 
 fn calm_texture(dem: &Dem, sun: &[u8]) -> Image {
     let half = dem.half_extent();
-    let mut data = Vec::with_capacity(dem.width * dem.height);
-    for j in 0..dem.height {
-        for i in 0..dem.width {
-            let x = (i as f32 + 0.5) * dem.east - half.x;
-            let z = (j as f32 + 0.5) * dem.south - half.y;
-            let calm = if dem.data[j * dem.width + i] > 0.5 {
-                0.0
-            } else if dem.coast[j * dem.width + i] > 4000.0 {
-                // (the open sea: nothing to work out)
-                1.0
-            } else {
-                let depth = dem.sea_depth(x, z);
-                let shallow = ((depth - 0.3) / 6.0).clamp(0.0, 1.0);
-                let shallow = shallow * shallow * (3.0 - 2.0 * shallow);
-                let lagoon = dem.reef_offset(x, z) < 0.0;
-                shallow * if lagoon { 0.35 } else { 1.0 }
-            };
-            data.push((calm * 255.0) as u8);
-            // The land's baked shadow on the water (the lighting bake's sun visibility)
-            data.push(sun.get(j * dem.width + i).copied().unwrap_or(255));
-            // The reef, for the waves breaking on it (`water_reef_wave`): metres from its crest
-            // (negative inside, 128 m either way, a metre a step), and how much the swell
-            // breaks there (none in a pass, nor far from any reef)
-            let (offset, exposure) = reef_surf(dem, x, z);
-            data.push(((offset + 128.0).clamp(0.0, 255.0)) as u8);
-            data.push((exposure * 255.0) as u8);
+    let w = dem.width;
+    let mut data = vec![0u8; w * dem.height * 4];
+    // (rows shared out between threads: the Society Islands' map has 61 million cells)
+    let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let rows_per = dem.height.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (t, rows) in data.chunks_mut(w * rows_per * 4).enumerate() {
+            scope.spawn(move || {
+                for (k, texel) in rows.chunks_mut(4).enumerate() {
+                    let (i, j) = (k % w, t * rows_per + k / w);
+                    let x = (i as f32 + 0.5) * dem.east - half.x;
+                    let z = (j as f32 + 0.5) * dem.south - half.y;
+                    let calm = if dem.data[j * w + i] > 0.5 {
+                        0.0
+                    } else if dem.coast[j * w + i] > 4000.0 {
+                        // (the open sea: nothing to work out)
+                        1.0
+                    } else {
+                        let depth = dem.sea_depth(x, z);
+                        let shallow = ((depth - 0.3) / 6.0).clamp(0.0, 1.0);
+                        let shallow = shallow * shallow * (3.0 - 2.0 * shallow);
+                        let lagoon = dem.reef_offset(x, z) < 0.0;
+                        shallow * if lagoon { 0.35 } else { 1.0 }
+                    };
+                    // The land's baked shadow on the water (the lighting bake's sun visibility)
+                    let shade = sun.get(j * w + i).copied().unwrap_or(255);
+                    // The reef, for the waves breaking on it (`water_reef_wave`): metres from its
+                    // crest (negative inside, 128 m either way, a metre a step), and how much the
+                    // swell breaks there (none in a pass, nor far from any reef)
+                    let (offset, exposure) = reef_surf(dem, x, z);
+                    texel.copy_from_slice(&[(calm * 255.0) as u8, shade, ((offset + 128.0).clamp(0.0, 255.0)) as u8, (exposure * 255.0) as u8]);
+                }
+            });
         }
-    }
+    });
     let mut image = Image::new(
         Extent3d { width: dem.width as u32, height: dem.height as u32, depth_or_array_layers: 1 },
         TextureDimension::D2,
@@ -3871,17 +4011,35 @@ fn canopy_sun(dem: &Dem, towards_sun: Vec3, terrain_sun: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The sea texture: depth, coast distance, reef distance and passes, one texel per model cell.
+/// A half-precision float's bits (to the nearest; beyond the largest, the largest).
+fn half_bits(v: f32) -> u16 {
+    let b = v.clamp(-65504.0, 65504.0).to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    let mant = b & 0x7f_ffff;
+    if exp <= 0 {
+        if exp < -10 {
+            return sign;
+        }
+        let m = (mant | 0x80_0000) >> (1 - exp);
+        return sign | ((m + 0x1000) >> 13) as u16;
+    }
+    sign | ((((exp as u32) << 10) | (mant >> 13)) + ((mant >> 12) & 1)) as u16
+}
+
+/// The sea texture: depth, coast distance, reef distance and passes, one texel per model cell,
+/// in half floats (a map of the Society Islands has 61 million cells: in full floats this
+/// texture alone was a gigabyte).
 fn sea_texture(dem: &Dem) -> Image {
     let half = dem.half_extent();
     let (w, h) = (dem.width, dem.height);
-    let mut data = vec![0u8; w * h * 16];
+    let mut data = vec![0u8; w * h * 8];
     let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
     let rows_per = h.div_ceil(threads);
     std::thread::scope(|scope| {
-        for (t, rows) in data.chunks_mut(w * rows_per * 16).enumerate() {
+        for (t, rows) in data.chunks_mut(w * rows_per * 8).enumerate() {
             scope.spawn(move || {
-                for (k, texel) in rows.chunks_mut(16).enumerate() {
+                for (k, texel) in rows.chunks_mut(8).enumerate() {
                     let (i, j) = (k % w, t * rows_per + k / w);
                     let cell = j * w + i;
                     let land = dem.data[cell] > 0.5;
@@ -3896,8 +4054,8 @@ fn sea_texture(dem: &Dem) -> Image {
                         let depth = if land { -dem.data[cell] } else { dem.sea_depth(x, z) };
                         [depth, coast, dem.reef_offset(x, z), if dem.is_pass(x, z) { 1.0f32 } else { 0.0 }]
                     };
-                    for (v, bytes) in values.iter().zip(texel.chunks_mut(4)) {
-                        bytes.copy_from_slice(&v.to_le_bytes());
+                    for (v, bytes) in values.iter().zip(texel.chunks_mut(2)) {
+                        bytes.copy_from_slice(&half_bits(*v).to_le_bytes());
                     }
                 }
             });
@@ -3911,7 +4069,7 @@ fn sea_texture(dem: &Dem) -> Image {
         },
         TextureDimension::D2,
         data,
-        TextureFormat::Rgba32Float,
+        TextureFormat::Rgba16Float,
         RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::nearest());

@@ -995,7 +995,9 @@ pub(super) fn spawn_menu(
                         let (found, total) = journey::sights_found();
                         m.spawn((Text::new(format!("{found} OF {total} SIGHTS")), thin(font, SIZE_ROW), TextColor(white(DIM)), Node { margin: UiRect { left: Val::Px(SIZE_ROW * TRACK), bottom: Val::Px(70.0), ..default() }, ..default() }));
                     }
-                    let size = if items.len() - marks > 8 { SIZE_ROW + 2.0 } else { SIZE_ITEM };
+                    // (smaller rows for longer lists: free flight's thirteen spots, under their map)
+                    let rows = items.len() - marks;
+                    let size = if rows > 13 { SIZE_ROW - 2.0 } else if rows > 8 { SIZE_ROW + 2.0 } else { SIZE_ITEM };
                     for (i, it) in items.iter().enumerate().skip(marks) {
                         list_row(m, font, i, &it.label, size);
                     }

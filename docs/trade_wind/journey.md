@@ -157,8 +157,49 @@ The program at the usual place has all of it (the version before, which they had
 
 Seen once, in a test: the program ended inside Apple's own upscaler ("ANE inference operation failed", MetalFX).
 
+### 15 December: the Leeward Islands
+
+The user sent OpenTopography's SRTM GL1 for the Leeward Islands ("here are the society islands data, please add them to the
+map, and add flying start points for free flight mode on each new islands"; the slope and roughness rasters with it are worked
+out from the same heights, which the game does itself), then four satellite pictures of Bora Bora, Taha'a, Raiatea and Huahine
+"to help". And, for after: a seaplane to fly instead of the bird, "about fulfilling a fantasy, not a pure fly simulator", that "shall
+look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
+
+- **The map** is `assets/trade_wind/society` now (the game takes it first; `MAP=islands` or `MAP=tahiti` the smaller ones):
+  the Windward map as it was, edits and all, and the Leeward Islands west and north of it, 10,898 by 5,636 cells, 321 by 173 km,
+  written by `docs/trade_wind/add_leeward_islands.py`. SRTM's cells are half a cell off Copernicus': its heights are taken at
+  the map's cells' middles (cubic, linear at the coast). The radar's spikes (27), pits (3) and too-sharp cross-sections (46
+  cells) are taken out first. Its summits are low, as 30 m cells make them: Otemanu 590 m (727), Pahia 559 (661), Tefatua 979
+  (1,017), Ohiri 563 (590); Turi on Huahine 745 (669: a radar streak, drawn back from 784). Otemanu's relief above 350 m is
+  stretched until it stands at 660 m, which the game's sharpening takes to about 730 (`OTEMANU=0` leaves it). Bora Bora to Tahiti Iti: 301 km on
+  the map, 302 on the globe (the user's own reference: about 303).
+- **What it costs:** 8.8 GB for the game where it was 7.5 (the sea's texture went to half floats, or it would have been a
+  gigabyte more). Loading as fast as before: the far terrain took 20 s until `fft_ocean()` was read once instead of once a cell
+  (now 9.7 s, where the smaller map took 10.8); the calm water's map, the sharpening and the photographed cells' mask use all
+  the cores now. Streaming the map's data by tiles would cut the memory; not needed at this size (the user asked).
+- **Reefs and motus** (`reef_rim.r32`, `motus.u8`, `reef_flat.u8` beside the map, `Leeward` in `tahiti.rs`): the motus stand
+  on the reef and the lagoons are kilometres wide, so the reef made up from the distance to the nearest land would have ringed
+  every motu and put the ocean's depths in Bora Bora's lagoon. The reef runs round the high islands from motu to motu (a closing
+  of land and motus, `add_leeward_islands.py`), then `docs/trade_wind/leeward_reefs.py` draws it as the user's pictures show it:
+  each laid on the map by its land (correlation 0.82 to 0.92), the crest the outermost pale turquoise along 720 rays from the
+  island's middle, the flats' share of each cell kept. In the game the flats are a metre or so deep, the lagoon between them
+  and the shores 10 to 17 m, shoaling to every beach; the motus are flattened as Tetiaroa's are (sand 1 to 4 m over the sea,
+  coconut groves); no passes are made up there. Where a picture's edge cut the ring (north of Bora Bora, Huahine, Taha'a) the
+  reef worked out from the motus stays. Not there: the real passes (bridged over by the tracing), Lake Fa'una Nui on Huahine
+  (the model has it as low land, made dry ground), Otemanu's sheer walls (it is a steep peak, not the block it is). The
+  pictures and what was traced from them stay on this Mac, beside the map (not in the repository).
+- **Start spots:** Huahine, Raiatea, Taha'a and Bora Bora at the end of free flight's list, 700 m off the shore that faces Tahiti,
+  across their lagoons to the motus (`GAME_SPOT=9` to `12`). Tetiaroa's own spot was missing all along (its middle is in its
+  lagoon, more than the 1.5 km of water the ray took for open sea): back. Thirteen spots; the list's rows are smaller to fit.
+- Looked at: the menu; each new spot at midday; Bora Bora from the air before and after the traced lagoons, Raiatea and Taha'a,
+  Huahine. Not looked at: sunset there, on foot there, the motus close to.
+
+
 ### What remains, in this order
 
+0. **The seaplane** (asked 15 December, after the Leeward Islands): a choice next to the bird in free flight, a Grumman
+   G-21 Goose (twin radial engines on a high wing, a boat hull with a step, floats under the wing tips, a high tail),
+   "about fulfilling a fantasy, not a pure fly simulator", "ultra details (also cockpit view)". Off water and onto it.
 1. **Free flight, after what the user finds in it** with the new light on. Once they are sure of it, what only the
    old light needs can go, or stay as the way for slower machines. (2 to 7 are the story, and wait.)
 2. **Chapter 6, the pass.**
