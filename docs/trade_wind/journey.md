@@ -219,7 +219,9 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
   whole again by 200 m (`near_error_share` in `crates/bevy_pbr/src/meshlet/cull_shared.wesl`; the allowed error
   never falls with distance, so the cut stays consistent), so a tree at 120 m has the detail one at 60 m had:
   finer leaves, rounder crowns, fewer flat facets. 5 ms more a frame low over the forest (39 to 44 ms in the held
-  view over Taha'a, `GAME_HOLD=1 GAME_BLUR=0`), nothing over the sea. For the user to judge in flight.
+  view over Taha'a, `GAME_HOLD=1 GAME_BLUR=0`), nothing over the sea. The user: "when i in a lagoon and look at
+  the beach and trees behind the beach it look good and now it does. but yeah its a shame for the framerate. but i ve
+  rad than in game develoment, optimization always come last". On the optimization pass's list: these 5 ms.
 
 ### What remains, in this order
 
