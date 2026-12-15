@@ -122,6 +122,22 @@ struct Leeward {
     /// The reef flats' share of each cell, 0 to 255 (`reef_flat.u8`, traced from satellite
     /// pictures by `docs/trade_wind/leeward_reefs.py`; empty without it).
     flat: Vec<u8>,
+    /// A lagoon's own depths, finer than the map's cells, where a picture gave them
+    /// (`lagoon_depth.u16`, `docs/trade_wind/lagoon_depth.py`: Bora Bora's).
+    fine: Option<FineDepth>,
+}
+
+/// Depths on their own grid (centimetres; 65535 where there are none): its first texel's middle at
+/// `row0`, `col0` of the map's grid (counted in cells from its north-west corner, a cell's middle at
+/// a half), `row_step` and `col_step` map cells a texel.
+struct FineDepth {
+    row0: f32,
+    col0: f32,
+    rows: usize,
+    cols: usize,
+    row_step: f32,
+    col_step: f32,
+    data: Vec<u16>,
 }
 
 /// The map's folder under `assets/trade_wind`, the first of these that is there: `society` (the
@@ -260,7 +276,30 @@ impl Dem {
                 return None;
             }
             let flat = std::fs::read(folder.join("reef_flat.u8")).ok().filter(|f| f.len() == w * h).unwrap_or_default();
-            Some(Leeward { col: col as usize, row: row as usize, width: w, height: h, rim, motu, flat })
+            let fine = (|| {
+                let text = std::fs::read_to_string(folder.join("lagoon_depth.json")).ok()?;
+                let field = |key: &str| -> Option<f64> {
+                    let at = text.find(&format!("\"{key}\""))?;
+                    let rest = &text[at + key.len() + 3..];
+                    rest[..rest.find([',', '\n', '}'])?].trim().parse().ok()
+                };
+                let (rows, cols) = (field("rows")? as usize, field("cols")? as usize);
+                let bytes = std::fs::read(folder.join("lagoon_depth.u16")).ok()?;
+                let data: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+                (data.len() == rows * cols).then(|| FineDepth {
+                    row0: field("row0").unwrap_or(0.0) as f32,
+                    col0: field("col0").unwrap_or(0.0) as f32,
+                    rows,
+                    cols,
+                    row_step: field("row_step").unwrap_or(1.0) as f32,
+                    col_step: field("col_step").unwrap_or(1.0) as f32,
+                    data,
+                })
+            })();
+            if let Some(f) = &fine {
+                eprintln!("Tahiti: a lagoon's own depths, {} x {} texels of {:.1} m.", f.cols, f.rows, f.col_step * east);
+            }
+            Some(Leeward { col: col as usize, row: row as usize, width: w, height: h, rim, motu, flat, fine })
         })();
         let mut dem = Self { width, height, east, south, data, coast, inland, authored, moss, atolls: Vec::new(), rivers, geo, corner, main, leeward };
         dem.atolls = KNOWN_ATOLLS.iter().filter_map(|&(_, lat, lon)| Atoll::find(&dem, dem.world_at(lat, lon))).collect();
@@ -342,6 +381,29 @@ impl Dem {
         let top = at(i, j) * (1.0 - fx) + at(i + 1, j) * fx;
         let bottom = at(i, j + 1) * (1.0 - fx) + at(i + 1, j + 1) * fx;
         Some(top * (1.0 - fz) + bottom * fz)
+    }
+
+    /// A lagoon's depth at `x`, `z` from its own fine grid (see [`FineDepth`]), where it has one.
+    fn fine_depth(&self, x: f32, z: f32) -> Option<f32> {
+        let f = self.leeward.as_ref()?.fine.as_ref()?;
+        // (the map's grid as `lagoon_depth.py` counts it: a cell's middle at a half)
+        let g = self.grid(x, z) + Vec2::splat(0.5);
+        let (tc, tr) = ((g.x - f.col0) / f.col_step, (g.y - f.row0) / f.row_step);
+        if tc < 0.0 || tr < 0.0 || tc >= (f.cols - 1) as f32 || tr >= (f.rows - 1) as f32 {
+            return None;
+        }
+        let (i, j) = (tc as usize, tr as usize);
+        let (fx, fz) = (tc - i as f32, tr - j as f32);
+        let mut sum = 0.0;
+        let mut weight = 0.0;
+        for (di, dj, w) in [(0, 0, (1.0 - fx) * (1.0 - fz)), (1, 0, fx * (1.0 - fz)), (0, 1, (1.0 - fx) * fz), (1, 1, fx * fz)] {
+            let v = f.data[(j + dj) * f.cols + i + di];
+            if v != u16::MAX {
+                sum += v as f32 / 100.0 * w;
+                weight += w;
+            }
+        }
+        (weight > 0.5).then(|| sum / weight)
     }
 
     /// Whether `x`, `z` is a motu's land on the Leeward Islands' reefs.
@@ -953,6 +1015,14 @@ impl Dem {
         // the pictures show them, not at a set share of the way out.)
         if d < reef && let Some(flat) = self.leeward_flat(x, z) {
             let inside = reef - d;
+            // A lagoon's own depths, from a picture of it, where it has them: coral heads on its
+            // flats finer than its texels, and shoaling to the beaches as below
+            if let Some(fine) = self.fine_depth(x, z) {
+                let heads = fbm(x / 38.0 + 4.0, z / 38.0, 3) * 0.5 * (1.0 - smooth(1.5, 4.0, fine));
+                let shore = 0.25 + 0.05 * d + 0.0003 * d * d;
+                let crest = 0.4 + 0.012 * inside;
+                return (fine + heads).max(0.3).min(shore).min(crest.max(0.4));
+            }
             let shallow = 0.6 + 0.5 * smooth(-0.3, 0.3, fbm(x / 210.0 - 3.0, z / 210.0 + 7.0, 2)) + 0.4 * smooth(0.0, 120.0, inside)
                 - 0.35 * smooth(0.15, 0.45, fbm(x / 60.0 + 1.0, z / 60.0 - 5.0, 3));
             let deep = 10.5 + 3.0 * fbm(x / 420.0 + 1.0, z / 420.0 + 9.0, 2) + 4.0 * smooth(300.0, 1400.0, d.min(inside * 2.0));
@@ -1038,8 +1108,15 @@ impl Dem {
     /// at the real passes of [`KNOWN_PASSES`].
     fn pass_factor(&self, x: f32, z: f32) -> f32 {
         let n = fbm(x / 1800.0 - 11.0, z / 1800.0 + 4.0, 2);
-        // (none made up on the Leeward Islands' reefs, drawn as they are)
-        let made_up = if self.leeward_flat(x, z).is_some() { 0.0 } else { ((n - 0.32) / 0.1).clamp(0.0, 1.0) };
+        // (none made up on the Leeward Islands' reefs, drawn as they are; where a lagoon's own
+        // depths come up to its reef deep, the reef is open: a pass, as Bora Bora's Teavanui)
+        let made_up = if self.leeward_flat(x, z).is_some() {
+            let near_crest = self.leeward_rim(x, z).map_or(0.0, |rim| 1.0 - ((rim.abs() - 150.0) / 250.0).clamp(0.0, 1.0));
+            let deep = self.fine_depth(x, z).map_or(0.0, |d| ((d - 5.0) / 6.0).clamp(0.0, 1.0));
+            near_crest * deep
+        } else {
+            ((n - 0.32) / 0.1).clamp(0.0, 1.0)
+        };
         1.0 + 4.0 * made_up.max(self.known_pass(x, z))
     }
 

@@ -188,6 +188,15 @@ look like a Grumman G-21 Goose", "ultra details (also cockpit view)".
   reef worked out from the motus stays. Not there: the real passes (bridged over by the tracing), Lake Fa'una Nui on Huahine
   (the model has it as low land, made dry ground), Otemanu's sheer walls (it is a steep peak, not the block it is). The
   pictures and what was traced from them stay on this Mac, beside the map (not in the repository).
+- **Bora Bora's lagoon, deep and shallow, from a picture** (a Pleiades picture the user sent, half a metre a pixel, CNES
+  2014 / Airbus DS): `docs/trade_wind/lagoon_depth.py` lays it on the map by its vegetation (correlation 0.89) and reads
+  the depth from the water's green over the white sand (Lyzenga: ln((Gb - Gd)/(G - Gd)) / 0.13 m, Gb and Gd the
+  picture's own brightest and darkest lagoon; dark-bottomed patches, coral, taken as shallow), on a grid of 4 m
+  (`lagoon_depth.u16`, `.json`): flats under a metre, the basin west of the main island and the channel down its east
+  side 20 to 25 m. In the game (`FineDepth`) it is the lagoon's depth there, coral heads on top, still shoaling to the
+  beaches; where it comes up to the reef deep (the Teavanui pass) the reef is open. The picture and the depths stay
+  on this Mac. The water draws such a lagoon paler than the picture's turquoise (as Tahiti's): the water's colour, not
+  the depths.
 - **Start spots:** Huahine, Raiatea, Taha'a and Bora Bora at the end of free flight's list, 700 m off the shore that faces Tahiti,
   across their lagoons to the motus (`GAME_SPOT=9` to `12`). Tetiaroa's own spot was missing all along (its middle is in its
   lagoon, more than the 1.5 km of water the ray took for open sea): back. Thirteen spots; the list's rows are smaller to fit.
